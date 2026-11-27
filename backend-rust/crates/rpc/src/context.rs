@@ -50,6 +50,11 @@ pub struct Identity {
     /// `:uid` of the session claims, or the access-token profile.
     pub profile_id: Option<Uuid>,
     pub auth_type: Option<AuthType>,
+    /// `http_session_v2.id` when the credential is a session token.
+    ///
+    /// This is separate from [`CommandContext::session_id`], which carries
+    /// the client's per-tab `x-session-id`.
+    pub auth_session_id: Option<Uuid>,
     /// `::actoken/perms` of an access token.
     pub token_perms: BTreeSet<String>,
     /// `::http/auth-key-id` of a management request.
@@ -66,6 +71,12 @@ impl Identity {
     pub fn with_profile(mut self, profile_id: Uuid, auth_type: AuthType) -> Self {
         self.profile_id = Some(profile_id);
         self.auth_type = Some(auth_type);
+        self
+    }
+
+    #[must_use]
+    pub fn with_auth_session(mut self, session_id: Uuid) -> Self {
+        self.auth_session_id = Some(session_id);
         self
     }
 }

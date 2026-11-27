@@ -1,0 +1,225 @@
+//! Live settings profile writes for M25.
+//!
+//! ```text
+//! PENPOT_TEST_DATABASE_URL=postgres://penpot:penpot@127.0.0.1:5432/penpot_rust_live \
+//!   cargo test -p pg --test profile_live -- --ignored
+//! ```
+
+use std::time::Duration;
+
+use pg::PgProfileSettingsStore;
+use rpc::commands::profile::ProfileSettingsStore;
+use sqlx::Row;
+use transit::Value;
+use uuid::Uuid;
+
+const OLD_PASSWORD: &str = "Penpot-old-123!";
+const NEW_PASSWORD: &str = "Penpot-new-456!";
+
+fn database() -> db::Database {
+    let url = std::env::var("PENPOT_TEST_DATABASE_URL").expect("PENPOT_TEST_DATABASE_URL");
+    let mut options = db::DbOptions::new(url);
+    options.max_connections = 2;
+    options.min_connections = 0;
+    options.acquire_timeout = Duration::from_secs(5);
+    db::Database::connect(options).expect("pool")
+}
+
+fn error_code(cause: &rpc::errors::Cause) -> Option<&str> {
+    cause
+        .data()
+        .and_then(Value::as_map)
+        .and_then(|data| data.get_kw("code"))
+        .and_then(Value::as_keyword)
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end settings round trip")]
+async fn settings_profile_writes_round_trip() {
+    let database = database();
+    let id = Uuid::new_v4();
+    let email = format!("rust-settings-{id}@example.com");
+    let props = transit::encode_verbose(&Value::map([
+        (Value::kw("renderer"), Value::kw("svg")),
+        (Value::kw("plugins"), Value::str("system")),
+    ]));
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active, props) \
+         VALUES ($1, $2, $3, $4, true, $5::jsonb)",
+    )
+    .bind(id)
+    .bind(&email)
+    .bind("Before")
+    .bind(password::derive(OLD_PASSWORD).expect("derive"))
+    .bind(props)
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+
+    let store = PgProfileSettingsStore::new(database.clone());
+
+    let updated = store
+        .update_profile(id, "After Name", Some("es".to_owned()), None)
+        .await
+        .expect("update profile");
+    assert_eq!(updated.fullname, "After Name");
+    assert_eq!(updated.lang.as_deref(), Some("es"));
+    assert_eq!(updated.theme, None);
+
+    let updated = store
+        .update_profile(id, "After Name", None, Some("light".to_owned()))
+        .await
+        .expect("update profile again");
+    assert_eq!(updated.lang.as_deref(), Some("es"));
+    assert_eq!(updated.theme.as_deref(), Some("light"));
+
+    let row = sqlx::query("SELECT fullname, lang, theme FROM profile WHERE id = $1")
+        .bind(id)
+        .fetch_one(database.pool())
+        .await
+        .expect("profile row");
+    assert_eq!(row.get::<String, _>("fullname"), "After Name");
+    assert_eq!(row.get::<Option<String>, _>("lang").as_deref(), Some("es"));
+    assert_eq!(
+        row.get::<Option<String>, _>("theme").as_deref(),
+        Some("light")
+    );
+
+    let merged = store
+        .merge_profile_props(
+            id,
+            Value::map([
+                (Value::kw("renderer"), Value::kw("wasm")),
+                (Value::kw("mcp-enabled"), Value::Bool(true)),
+                // System-managed keys never move through the user writer.
+                (Value::kw("plugins"), Value::Nil),
+            ]),
+            2 * 1024 * 1024,
+        )
+        .await
+        .expect("merge props");
+    assert_eq!(
+        merged.get_kw("renderer").and_then(Value::as_keyword),
+        Some("wasm")
+    );
+    assert_eq!(
+        merged.get_kw("plugins").and_then(Value::as_str),
+        Some("system")
+    );
+
+    let stored: String = sqlx::query("SELECT props::text AS props FROM profile WHERE id = $1")
+        .bind(id)
+        .fetch_one(database.pool())
+        .await
+        .expect("props row")
+        .get("props");
+    let stored = transit::decode(&stored).expect("stored props");
+    assert_eq!(
+        stored.get_kw("mcp-enabled"),
+        Some(&Value::Bool(true)),
+        "props are stored as verbose transit"
+    );
+
+    let current = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    for session in [current, other] {
+        sqlx::query("INSERT INTO http_session_v2 (id, profile_id) VALUES ($1, $2)")
+            .bind(session)
+            .bind(id)
+            .execute(database.pool())
+            .await
+            .expect("insert session");
+    }
+
+    let cause = store
+        .change_password(id, Some("wrong"), NEW_PASSWORD, Some(current))
+        .await
+        .expect_err("wrong old password");
+    assert_eq!(error_code(&cause), Some("old-password-not-match"));
+
+    let cause = store
+        .change_password(id, Some(OLD_PASSWORD), &email, Some(current))
+        .await
+        .expect_err("email as password");
+    assert_eq!(error_code(&cause), Some("email-as-password"));
+
+    let cause = store
+        .change_password(id, Some(OLD_PASSWORD), "shorter1", Some(current))
+        .await
+        .expect_err("weak password");
+    assert_eq!(error_code(&cause), Some("weak-password"));
+
+    let change = store
+        .change_password(id, Some(OLD_PASSWORD), NEW_PASSWORD, Some(current))
+        .await
+        .expect("change password");
+    assert_eq!(change.email, email);
+    assert_eq!(change.fullname, "After Name");
+
+    let hash: String = sqlx::query("SELECT password FROM profile WHERE id = $1")
+        .bind(id)
+        .fetch_one(database.pool())
+        .await
+        .expect("password row")
+        .get("password");
+    assert!(password::verify(NEW_PASSWORD, &hash).expect("verify"));
+    assert!(!password::verify(OLD_PASSWORD, &hash).expect("verify old"));
+
+    let remaining: Vec<Uuid> = sqlx::query("SELECT id FROM http_session_v2 WHERE profile_id = $1")
+        .bind(id)
+        .fetch_all(database.pool())
+        .await
+        .expect("sessions")
+        .into_iter()
+        .map(|row| row.get("id"))
+        .collect();
+    assert_eq!(
+        remaining,
+        vec![current],
+        "only the current session survives"
+    );
+
+    // An access-token caller has no authenticated session, so the id <> NULL
+    // filter removes nothing.
+    let token_session = Uuid::new_v4();
+    sqlx::query("INSERT INTO http_session_v2 (id, profile_id) VALUES ($1, $2)")
+        .bind(token_session)
+        .bind(id)
+        .execute(database.pool())
+        .await
+        .expect("insert session");
+    store
+        .change_password(id, Some(NEW_PASSWORD), NEW_PASSWORD, None)
+        .await
+        .expect("token password change");
+    let count: i64 =
+        sqlx::query("SELECT count(*) AS count FROM http_session_v2 WHERE profile_id = $1")
+            .bind(id)
+            .fetch_one(database.pool())
+            .await
+            .expect("session count")
+            .get("count");
+    assert_eq!(count, 2);
+
+    // Penpot guards profile rows with a deletion-protection trigger; the
+    // cleanup turns it off for this transaction only.
+    let mut tx = database.begin().await.expect("cleanup transaction");
+    sqlx::query("SET LOCAL rules.deletion_protection TO off")
+        .execute(&mut *tx)
+        .await
+        .expect("disable deletion protection");
+    sqlx::query("DELETE FROM http_session_v2 WHERE profile_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .expect("delete sessions");
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .expect("delete profile");
+    tx.commit().await.expect("commit cleanup");
+    database.close().await;
+}

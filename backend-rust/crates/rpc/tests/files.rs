@@ -1,0 +1,1059 @@
+//! File metadata writes and the public file probe through the real router
+//! (M22).
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, Response, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use rpc::commands::auth::{
+    AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
+};
+use rpc::commands::files::{
+    DeletedFileRow, FileCommands, FileInfoRow, FileProjectRow, FileStore, RenamedFile,
+    FILE_NAME_MAX,
+};
+use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
+use rpc::errors::Cause;
+use rpc::{
+    build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
+};
+use tower::ServiceExt;
+use transit::Value;
+use uuid::Uuid;
+
+const NOW: i64 = 1_700_000_000_000;
+const SECRET: &str = "file-test-secret";
+const EMAIL: &str = "user@example.com";
+const PASSWORD: &str = "Penpot-test-123!";
+const TENANT: &str = "acme";
+const PROFILE: Uuid = Uuid::from_u128(1);
+const SESSION: Uuid = Uuid::from_u128(2);
+const TEAM: Uuid = Uuid::from_u128(3);
+const OTHER_TEAM: Uuid = Uuid::from_u128(4);
+const SOURCE_PROJECT: Uuid = Uuid::from_u128(5);
+const DEST_PROJECT: Uuid = Uuid::from_u128(6);
+const FILE_A: Uuid = Uuid::from_u128(7);
+const FILE_B: Uuid = Uuid::from_u128(8);
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+struct Profiles;
+
+#[async_trait::async_trait]
+impl ProfileStore for Profiles {
+    async fn find_by_email(&self, email: &str) -> Result<Option<AuthProfile>, Cause> {
+        Ok((email == EMAIL).then(profile))
+    }
+
+    async fn read(&self, id: Uuid) -> Result<Option<AuthProfile>, Cause> {
+        Ok((id == PROFILE).then(profile))
+    }
+}
+
+struct NewSessions;
+
+#[async_trait::async_trait]
+impl SessionCreator for NewSessions {
+    async fn create_session(
+        &self,
+        _profile_id: Uuid,
+        _user_agent: Option<&str>,
+    ) -> Result<CreatedSession, Cause> {
+        Ok(CreatedSession {
+            id: SESSION,
+            created_at_ms: NOW,
+            modified_at_ms: NOW,
+        })
+    }
+}
+
+struct SessionRows;
+
+#[async_trait::async_trait]
+impl SessionStore for SessionRows {
+    async fn read_session(&self, id: Uuid) -> Result<Option<SessionRecord>, Cause> {
+        Ok((id == SESSION).then_some(SessionRecord {
+            id: SESSION,
+            profile_id: PROFILE,
+            modified_at_ms: NOW,
+        }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Call {
+    Rename {
+        file_id: Uuid,
+        name: String,
+        now_ms: i64,
+    },
+    Delete {
+        file_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: String,
+    },
+    Move {
+        file_ids: Vec<Uuid>,
+        project_id: Uuid,
+        source_projects: Vec<Uuid>,
+        now_ms: i64,
+    },
+    DeletedFiles {
+        team_id: Uuid,
+        now_ms: i64,
+    },
+    PermanentlyDelete {
+        team_id: Uuid,
+        ids: Vec<Uuid>,
+        request_at_ms: i64,
+        queue: String,
+    },
+    Restore {
+        team_id: Uuid,
+        ids: Vec<Uuid>,
+    },
+}
+
+fn editor() -> RoleFlags {
+    RoleFlags {
+        is_owner: true,
+        ..RoleFlags::default()
+    }
+}
+
+#[derive(Clone)]
+struct Files {
+    permissions: Option<RoleFlags>,
+    rows: Vec<FileProjectRow>,
+    file_alive: bool,
+    info: Option<Uuid>,
+    trash_rows: Vec<DeletedFileRow>,
+    deleted_candidates: Vec<Uuid>,
+    restored: Vec<Uuid>,
+    calls: Arc<Mutex<Vec<Call>>>,
+}
+
+impl Files {
+    fn editor() -> Self {
+        Self {
+            permissions: Some(editor()),
+            rows: vec![
+                FileProjectRow {
+                    id: FILE_A,
+                    project_id: SOURCE_PROJECT,
+                },
+                FileProjectRow {
+                    id: FILE_B,
+                    project_id: SOURCE_PROJECT,
+                },
+            ],
+            file_alive: true,
+            info: Some(FILE_A),
+            trash_rows: Vec::new(),
+            deleted_candidates: Vec::new(),
+            restored: Vec::new(),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl FileStore for Files {
+    async fn file_permissions(
+        &self,
+        profile_id: Uuid,
+        _file_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok((profile_id == PROFILE)
+            .then_some(self.permissions)
+            .flatten())
+    }
+
+    async fn file_projects(&self, ids: &[Uuid]) -> Result<Vec<FileProjectRow>, Cause> {
+        Ok(self
+            .rows
+            .iter()
+            .filter(|row| ids.contains(&row.id))
+            .cloned()
+            .collect())
+    }
+
+    async fn rename_file(
+        &self,
+        file_id: Uuid,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<Option<RenamedFile>, Cause> {
+        self.calls.lock().expect("calls").push(Call::Rename {
+            file_id,
+            name: name.to_owned(),
+            now_ms,
+        });
+        Ok(self.file_alive.then_some(RenamedFile {
+            id: file_id,
+            name: name.to_owned(),
+            created_at_ms: NOW - 1_000,
+            modified_at_ms: now_ms,
+        }))
+    }
+
+    async fn delete_file(
+        &self,
+        file_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<bool, Cause> {
+        self.calls.lock().expect("calls").push(Call::Delete {
+            file_id,
+            deleted_at_ms,
+            now_ms,
+            queue: queue.to_owned(),
+        });
+        Ok(self.file_alive)
+    }
+
+    async fn move_files(
+        &self,
+        file_ids: &[Uuid],
+        project_id: Uuid,
+        source_projects: &[Uuid],
+        now_ms: i64,
+    ) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Move {
+            file_ids: file_ids.to_vec(),
+            project_id,
+            source_projects: source_projects.to_vec(),
+            now_ms,
+        });
+        Ok(())
+    }
+
+    async fn file_info(&self, file_id: Uuid) -> Result<Option<FileInfoRow>, Cause> {
+        Ok(self
+            .info
+            .filter(|known| *known == file_id)
+            .map(|id| FileInfoRow { id }))
+    }
+
+    async fn team_deleted_files(
+        &self,
+        team_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Vec<DeletedFileRow>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::DeletedFiles { team_id, now_ms });
+        Ok(self.trash_rows.clone())
+    }
+
+    async fn permanently_delete_team_files(
+        &self,
+        team_id: Uuid,
+        ids: &[Uuid],
+        request_at_ms: i64,
+        queue: &str,
+    ) -> Result<Vec<Uuid>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::PermanentlyDelete {
+                team_id,
+                ids: ids.to_vec(),
+                request_at_ms,
+                queue: queue.to_owned(),
+            });
+        Ok(self.deleted_candidates.clone())
+    }
+
+    async fn restore_deleted_team_files(
+        &self,
+        team_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<Uuid>, Cause> {
+        self.calls.lock().expect("calls").push(Call::Restore {
+            team_id,
+            ids: ids.to_vec(),
+        });
+        Ok(self.restored.clone())
+    }
+}
+
+#[derive(Clone)]
+struct Projects {
+    source_flags: Option<RoleFlags>,
+    dest_flags: Option<RoleFlags>,
+    team_flags: Option<RoleFlags>,
+    source_team: Uuid,
+    dest_team: Uuid,
+}
+
+impl Projects {
+    fn same_team() -> Self {
+        Self {
+            source_flags: Some(editor()),
+            dest_flags: Some(editor()),
+            team_flags: Some(editor()),
+            source_team: TEAM,
+            dest_team: TEAM,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ProjectStore for Projects {
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        _team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok((profile_id == PROFILE).then_some(self.team_flags).flatten())
+    }
+
+    async fn project_permissions(
+        &self,
+        profile_id: Uuid,
+        project_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        if profile_id != PROFILE {
+            return Ok(None);
+        }
+        Ok(if project_id == SOURCE_PROJECT {
+            self.source_flags
+        } else if project_id == DEST_PROJECT {
+            self.dest_flags
+        } else {
+            None
+        })
+    }
+
+    async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        Ok(if project_id == SOURCE_PROJECT {
+            Some(self.source_team)
+        } else if project_id == DEST_PROJECT {
+            Some(self.dest_team)
+        } else {
+            None
+        })
+    }
+
+    async fn project_files(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Vec<rpc::commands::projects::ProjectFileRow>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn all_projects(&self, _profile_id: Uuid) -> Result<Vec<AllProjectRow>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn create_project(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+        _name: &str,
+        _now_ms: i64,
+    ) -> Result<rpc::commands::dashboard::ProjectRow, Cause> {
+        unimplemented!("not used by the file tests")
+    }
+
+    async fn set_project_pin(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+        _project_id: Uuid,
+        _is_pinned: bool,
+    ) -> Result<bool, Cause> {
+        unimplemented!("not used by the file tests")
+    }
+
+    async fn rename_project(&self, _project_id: Uuid, _name: &str) -> Result<(), Cause> {
+        unimplemented!("not used by the file tests")
+    }
+
+    async fn delete_project(
+        &self,
+        _project_id: Uuid,
+        _deleted_at_ms: i64,
+        _now_ms: i64,
+        _queue: &str,
+    ) -> Result<(), Cause> {
+        unimplemented!("not used by the file tests")
+    }
+}
+
+fn profile() -> AuthProfile {
+    AuthProfile {
+        id: PROFILE,
+        email: EMAIL.to_owned(),
+        fullname: "Test User".to_owned(),
+        password_hash: password::derive(PASSWORD).expect("derive"),
+        is_active: true,
+        is_blocked: false,
+        is_demo: false,
+        is_muted: false,
+        photo_id: None,
+        lang: None,
+        theme: None,
+        auth_backend: Some("penpot".to_owned()),
+        default_project_id: Some(SOURCE_PROJECT),
+        default_team_id: Some(TEAM),
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+        props: Value::map([]),
+    }
+}
+
+fn app(files: Files, projects: Projects) -> Router {
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+    }
+    .register(&mut registry);
+    FileCommands::new(
+        Arc::new(files),
+        Arc::new(projects),
+        TENANT,
+        Duration::from_millis((7 * DAY_MS) as u64),
+    )
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
+
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+}
+
+fn login_request() -> Request<Body> {
+    let body = transit::encode(&Value::map([
+        (Value::kw("email"), Value::str(EMAIL)),
+        (Value::kw("password"), Value::str(PASSWORD)),
+    ]));
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/main/methods/login-with-password")
+        .header(header::CONTENT_TYPE, "application/transit+json")
+        .body(Body::from(body))
+        .expect("request")
+}
+
+fn post(uri: &str, cookie: Option<&str>, params: Value) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/transit+json");
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request
+        .body(Body::from(transit::encode(&params)))
+        .expect("request")
+}
+
+fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder().method(Method::GET).uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request.body(Body::empty()).expect("request")
+}
+
+async fn send(router: &Router, request: Request<Body>) -> Response<Body> {
+    router.clone().oneshot(request).await.expect("response")
+}
+
+async fn body(response: Response<Body>) -> Value {
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    transit::decode(text).unwrap_or_else(|error| panic!("bad transit `{text}`: {error}"))
+}
+
+async fn sse(response: Response<Body>) -> Vec<(String, Value)> {
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .expect("content-type"),
+        "text/event-stream;charset=UTF-8"
+    );
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    text.split("\n\n")
+        .filter(|block| !block.is_empty())
+        .map(|block| {
+            let mut event = None;
+            let mut data = None;
+            for line in block.lines() {
+                if let Some(value) = line.strip_prefix("event: ") {
+                    event = Some(value.to_owned());
+                } else if let Some(value) = line.strip_prefix("data: ") {
+                    data = Some(
+                        transit::decode(value)
+                            .unwrap_or_else(|error| panic!("bad transit `{value}`: {error}")),
+                    );
+                }
+            }
+            (event.expect("event"), data.expect("data"))
+        })
+        .collect()
+}
+
+async fn login_cookie(router: &Router) -> String {
+    let response = send(router, login_request()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .to_owned()
+}
+
+fn code(value: &Value) -> Option<&str> {
+    value.get_kw("code").and_then(Value::as_keyword)
+}
+
+fn id_set(ids: &[Uuid]) -> Value {
+    Value::Set(ids.iter().copied().map(Value::Uuid).collect())
+}
+
+#[tokio::test]
+async fn rename_file_answers_the_simplified_row_and_touches_the_file() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/rename-file",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(FILE_A)),
+                (Value::kw("name"), Value::str("Renamed")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let file = body(response).await;
+    assert_eq!(file.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(file.get_kw("name").and_then(Value::as_str), Some("Renamed"));
+    assert_eq!(
+        file.get_kw("created-at").and_then(Value::as_i64),
+        Some(NOW - 1_000)
+    );
+    assert_eq!(
+        file.get_kw("modified-at").and_then(Value::as_i64),
+        Some(NOW)
+    );
+    assert_eq!(
+        files.calls(),
+        vec![Call::Rename {
+            file_id: FILE_A,
+            name: "Renamed".to_owned(),
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn rename_file_hides_the_file_from_a_read_only_member() {
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/rename-file",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(FILE_A)),
+                (Value::kw("name"), Value::str("Renamed")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn rename_file_rejects_an_empty_or_overlong_name() {
+    let router = app(Files::editor(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    for name in [String::new(), "x".repeat(FILE_NAME_MAX + 1)] {
+        let response = send(
+            &router,
+            post(
+                "/api/main/methods/rename-file",
+                Some(&cookie),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(FILE_A)),
+                    (Value::kw("name"), Value::str(name)),
+                ]),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code(&body(response).await), Some("params-validation"));
+    }
+}
+
+#[tokio::test]
+async fn rename_file_accepts_a_name_after_utf16_width_is_checked() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    // Each emoji is one code point but two UTF-16 units, and the schema counts
+    // UTF-16 units like Clojure's `count`.
+    let name = "\u{1F600}".repeat(FILE_NAME_MAX / 2);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/rename-file",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(FILE_A)),
+                (Value::kw("name"), Value::str(name)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn delete_file_schedules_the_object_task_and_answers_empty() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.calls(),
+        vec![Call::Delete {
+            file_id: FILE_A,
+            deleted_at_ms: NOW + 7 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn delete_file_answers_not_found_when_the_row_vanished() {
+    let mut files = Files::editor();
+    files.file_alive = false;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn move_files_rejects_the_current_project() {
+    let router = app(Files::editor(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("ids"), id_set(&[FILE_A])),
+                (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("cant-move-to-same-project")
+    );
+}
+
+#[tokio::test]
+async fn move_files_rejects_a_cross_team_destination() {
+    let mut projects = Projects::same_team();
+    projects.source_team = OTHER_TEAM;
+    let router = app(Files::editor(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("ids"), id_set(&[FILE_A])),
+                (Value::kw("project-id"), Value::Uuid(DEST_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("cross-team-move-unsupported")
+    );
+}
+
+#[tokio::test]
+async fn move_files_needs_edition_rights_on_the_destination() {
+    let mut projects = Projects::same_team();
+    projects.dest_flags = Some(RoleFlags::default());
+    let files = Files::editor();
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("ids"), id_set(&[FILE_A])),
+                (Value::kw("project-id"), Value::Uuid(DEST_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn move_files_sorts_the_ids_and_passes_one_source_project() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("ids"), id_set(&[FILE_B, FILE_A])),
+                (Value::kw("project-id"), Value::Uuid(DEST_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.calls(),
+        vec![Call::Move {
+            file_ids: vec![FILE_A, FILE_B],
+            project_id: DEST_PROJECT,
+            source_projects: vec![SOURCE_PROJECT],
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn move_files_needs_edition_rights_on_every_source_project() {
+    let mut projects = Projects::same_team();
+    projects.source_flags = Some(RoleFlags::default());
+    let files = Files::editor();
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("ids"), id_set(&[FILE_A])),
+                (Value::kw("project-id"), Value::Uuid(DEST_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn get_file_info_is_public() {
+    let router = app(Files::editor(), Projects::same_team());
+    let uri = format!("/api/main/methods/get-file-info?id={FILE_A}");
+    let response = send(&router, get(&uri, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let info = body(response).await;
+    assert_eq!(info.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(info.get_kw("deleted-at"), Some(&Value::Nil));
+}
+
+#[tokio::test]
+async fn get_file_info_hides_a_missing_file() {
+    let router = app(Files::editor(), Projects::same_team());
+    let uri = format!("/api/main/methods/get-file-info?id={}", Uuid::from_u128(99));
+    let response = send(&router, get(&uri, None)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn get_team_deleted_files_returns_the_trash_rows_for_a_reader() {
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    files.trash_rows = vec![DeletedFileRow {
+        id: FILE_A,
+        revn: 12,
+        vern: 3,
+        project_id: SOURCE_PROJECT,
+        created_at_ms: NOW - 10_000,
+        modified_at_ms: NOW - 1_000,
+        name: "Trashed".to_owned(),
+        will_be_deleted_at_ms: Some(NOW + 7 * DAY_MS),
+        thumbnail_id: Some(Uuid::from_u128(30)),
+        row_num: 1,
+        team_id: TEAM,
+    }];
+    let mut projects = Projects::same_team();
+    projects.team_flags = Some(RoleFlags::default());
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-deleted-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows = body(response).await;
+    let Value::List(rows) = rows else {
+        panic!("expected a vector");
+    };
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(row.get_kw("revn").and_then(Value::as_i64), Some(12));
+    assert_eq!(row.get_kw("vern").and_then(Value::as_i64), Some(3));
+    assert_eq!(row.get_kw("row-num").and_then(Value::as_i64), Some(1));
+    assert_eq!(
+        row.get_kw("will-be-deleted-at").and_then(Value::as_i64),
+        Some(NOW + 7 * DAY_MS)
+    );
+    assert_eq!(
+        files.calls(),
+        vec![Call::DeletedFiles {
+            team_id: TEAM,
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn get_team_deleted_files_hides_a_foreign_team() {
+    let mut projects = Projects::same_team();
+    projects.team_flags = None;
+    let files = Files::editor();
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-deleted-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(OTHER_TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn permanently_delete_team_files_streams_progress_and_the_end_set() {
+    let mut files = Files::editor();
+    files.deleted_candidates = vec![FILE_A, FILE_B];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/permanently-delete-team-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("ids"), id_set(&[FILE_B, FILE_A])),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let events = sse(response).await;
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].0, "progress");
+    assert_eq!(
+        events[0].1.get_kw("file-id").and_then(Value::as_uuid),
+        Some(FILE_A)
+    );
+    assert_eq!(events[0].1.get_kw("index").and_then(Value::as_i64), Some(1));
+    assert_eq!(events[0].1.get_kw("total").and_then(Value::as_i64), Some(2));
+    assert_eq!(events[1].0, "progress");
+    assert_eq!(
+        events[1].1.get_kw("file-id").and_then(Value::as_uuid),
+        Some(FILE_B)
+    );
+    assert_eq!(events[2].0, "end");
+    assert_eq!(
+        events[2].1,
+        Value::Set([FILE_A, FILE_B].into_iter().map(Value::Uuid).collect())
+    );
+    assert_eq!(
+        files.calls(),
+        vec![Call::PermanentlyDelete {
+            team_id: TEAM,
+            ids: vec![FILE_A, FILE_B],
+            request_at_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn permanently_delete_team_files_needs_edition_rights() {
+    let mut projects = Projects::same_team();
+    projects.team_flags = Some(RoleFlags::default());
+    let files = Files::editor();
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/permanently-delete-team-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("ids"), id_set(&[FILE_A])),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn restore_deleted_team_files_uses_the_request_size_for_progress() {
+    let mut files = Files::editor();
+    files.restored = vec![FILE_A];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/restore-deleted-team-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("ids"), id_set(&[FILE_A, FILE_B])),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let events = sse(response).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].1.get_kw("total").and_then(Value::as_i64), Some(2));
+    assert_eq!(events[1].0, "end");
+    assert_eq!(
+        events[1].1,
+        Value::Set([FILE_A].into_iter().map(Value::Uuid).collect())
+    );
+    assert_eq!(
+        files.calls(),
+        vec![Call::Restore {
+            team_id: TEAM,
+            ids: vec![FILE_A, FILE_B],
+        }]
+    );
+}
+
+#[tokio::test]
+async fn trash_commands_require_a_session() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    for (uri, params) in [
+        (
+            "/api/main/methods/get-team-deleted-files",
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+        (
+            "/api/main/methods/restore-deleted-team-files",
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("ids"), id_set(&[FILE_A])),
+            ]),
+        ),
+    ] {
+        let response = send(&router, post(uri, None, params)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(code(&body(response).await), Some("authentication-required"));
+    }
+    assert!(files.calls().is_empty());
+}

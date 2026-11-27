@@ -11,10 +11,14 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::dashboard::ProjectRow;
-use rpc::commands::projects::{non_deletable_project, ProjectFileRow, ProjectStore, RoleFlags};
+use rpc::commands::projects::{
+    non_deletable_project, AllProjectRow, ProjectFileRow, ProjectStore, RoleFlags,
+};
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
+
+use crate::task;
 
 /// `sql:team-permissions` folded into one row.
 const SQL_TEAM_PERMISSIONS: &str = "SELECT count(*) AS row_count, \
@@ -65,6 +69,37 @@ const SQL_PROJECT_FILES: &str = "SELECT f.id, f.project_id, \
     AND f.deleted_at IS NULL \
   ORDER BY f.modified_at DESC";
 
+/// `sql:all-projects`: live projects the profile may edit through either the
+/// team relation or a direct project relation.
+const SQL_ALL_PROJECTS: &str = "SELECT p.id, p.name, p.team_id, p.is_default, \
+        (extract(epoch FROM p.created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM p.modified_at) * 1000)::bigint AS modified_at_ms, \
+        (extract(epoch FROM p.deleted_at) * 1000)::bigint AS deleted_at_ms, \
+        t.name AS team_name, t.is_default AS is_default_team \
+   FROM project AS p \
+   JOIN team AS t ON (t.id = p.team_id) \
+  WHERE t.id IN (SELECT tpr.team_id \
+                   FROM team_profile_rel AS tpr \
+                  WHERE tpr.profile_id = $1 \
+                    AND (tpr.can_edit OR tpr.is_owner OR tpr.is_admin)) \
+    AND t.deleted_at IS NULL \
+    AND p.deleted_at IS NULL \
+  UNION \
+ SELECT p.id, p.name, p.team_id, p.is_default, \
+        (extract(epoch FROM p.created_at) * 1000)::bigint, \
+        (extract(epoch FROM p.modified_at) * 1000)::bigint, \
+        (extract(epoch FROM p.deleted_at) * 1000)::bigint, \
+        t.name, t.is_default \
+   FROM project AS p \
+   JOIN team AS t ON (t.id = p.team_id) \
+  WHERE p.id IN (SELECT ppr.project_id \
+                   FROM project_profile_rel AS ppr \
+                  WHERE ppr.profile_id = $1 \
+                    AND (ppr.can_edit OR ppr.is_owner OR ppr.is_admin)) \
+    AND t.deleted_at IS NULL \
+    AND p.deleted_at IS NULL \
+  ORDER BY team_name, name";
+
 /// `teams/create-project` insert, returning the row `project_map` wants.
 const SQL_INSERT_PROJECT: &str = "INSERT INTO project \
         (id, team_id, name, is_default, created_at, modified_at) \
@@ -97,15 +132,6 @@ const SQL_UPSERT_PROJECT_PIN: &str = "INSERT INTO team_project_profile_rel \
       AND p.team_id = $1 \
    ON CONFLICT (team_id, project_id, profile_id) \
    DO UPDATE SET is_pinned = $4";
-
-/// `sql:insert-new-task` (the `delete-object` enqueue).
-const SQL_INSERT_TASK: &str = "INSERT INTO task \
-        (id, name, props, queue, label, priority, max_retries, \
-         created_at, modified_at, scheduled_at) \
-   VALUES ($1, $2, $3::text::jsonb, $4, $5, $6, $7, \
-           to_timestamp($8::bigint::double precision / 1000.0), \
-           to_timestamp($9::bigint::double precision / 1000.0), \
-           to_timestamp($10::bigint::double precision / 1000.0))";
 
 /// PostgreSQL project store.
 #[derive(Debug, Clone)]
@@ -182,6 +208,20 @@ impl ProjectStore for PgProjectStore {
         }))
     }
 
+    async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        let row = sqlx::query(
+            "SELECT team_id FROM project \
+              WHERE id = $1 \
+                AND deleted_at IS NULL",
+        )
+        .bind(project_id)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("team_id").map_err(db::map_sqlx))
+            .transpose()
+    }
+
     async fn project_files(&self, project_id: Uuid) -> Result<Vec<ProjectFileRow>, Cause> {
         let rows = sqlx::query(SQL_PROJECT_FILES)
             .bind(project_id)
@@ -201,6 +241,28 @@ impl ProjectStore for PgProjectStore {
                 thumbnail_id: row.get("thumbnail_id"),
                 created_at_ms: row.get("created_at_ms"),
                 modified_at_ms: row.get("modified_at_ms"),
+            })
+            .collect())
+    }
+
+    async fn all_projects(&self, profile_id: Uuid) -> Result<Vec<AllProjectRow>, Cause> {
+        let rows = sqlx::query(SQL_ALL_PROJECTS)
+            .bind(profile_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| AllProjectRow {
+                id: row.get("id"),
+                name: row.get("name"),
+                team_id: row.get("team_id"),
+                is_default: row.get("is_default"),
+                created_at_ms: row.get("created_at_ms"),
+                modified_at_ms: row.get("modified_at_ms"),
+                deleted_at_ms: row.get("deleted_at_ms"),
+                team_name: row.get("team_name"),
+                is_default_team: row.get("is_default_team"),
             })
             .collect())
     }
@@ -332,23 +394,7 @@ impl ProjectStore for PgProjectStore {
             return Err(non_deletable_project());
         }
 
-        let props = Value::map([
-            (Value::kw("object"), Value::kw("project")),
-            (Value::kw("deleted-at"), Value::Instant(deleted_at_ms)),
-            (Value::kw("id"), Value::Uuid(project_id)),
-        ]);
-        sqlx::query(SQL_INSERT_TASK)
-            .bind(Uuid::new_v4())
-            .bind("delete-object")
-            .bind(transit::encode_verbose(&props))
-            .bind(queue)
-            .bind("")
-            .bind(100_i16)
-            .bind(3_i16)
-            .bind(now_ms)
-            .bind(now_ms)
-            .bind(now_ms)
-            .execute(&mut *tx)
+        task::enqueue_delete_object(&mut tx, "project", project_id, deleted_at_ms, now_ms, queue)
             .await
             .map_err(db::map_sqlx)?;
 

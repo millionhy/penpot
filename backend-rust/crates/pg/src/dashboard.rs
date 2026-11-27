@@ -11,7 +11,7 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::dashboard::{
     CommentThreadRow, DashboardStore, FontScope, FontVariantRow, ProjectRow, RecentFileRow,
-    TeamMemberRow, TeamRow,
+    SearchFileRow, TeamMemberRow, TeamRow,
 };
 use sqlx::Row;
 use transit::Value;
@@ -81,6 +81,34 @@ const SQL_TEAM_RECENT_FILES: &str = "WITH recent_files AS ( \
            (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms \
       FROM recent_files \
      WHERE row_num <= 10";
+
+const SQL_SEARCH_FILES: &str = "WITH projects AS ( \
+        SELECT p.id \
+          FROM project AS p \
+          INNER JOIN team_profile_rel AS tpr ON (tpr.team_id = p.team_id) \
+         WHERE tpr.profile_id = $1 \
+           AND p.team_id = $2 \
+           AND p.deleted_at IS NULL \
+           AND (tpr.is_admin = true OR tpr.is_owner = true OR tpr.can_edit = true) \
+        UNION \
+        SELECT p.id \
+          FROM project AS p \
+          INNER JOIN project_profile_rel AS ppr ON (ppr.project_id = p.id) \
+         WHERE ppr.profile_id = $3 \
+           AND p.team_id = $4 \
+           AND p.deleted_at IS NULL \
+           AND (ppr.is_admin = true OR ppr.is_owner = true OR ppr.can_edit = true) \
+    ) \
+    SELECT DISTINCT f.id, f.revn, f.project_id, \
+           (extract(epoch FROM f.created_at) * 1000)::bigint AS created_at_ms, \
+           (extract(epoch FROM f.modified_at) * 1000)::bigint AS modified_at_ms, \
+           f.name, f.is_shared, ft.media_id AS thumbnail_id \
+      FROM file AS f \
+      LEFT JOIN file_thumbnail AS ft ON (ft.file_id = f.id AND ft.revn = f.revn) \
+     INNER JOIN projects AS pr ON (f.project_id = pr.id) \
+     WHERE f.name ILIKE ('%' || $5 || '%') \
+       AND f.deleted_at IS NULL \
+     ORDER BY created_at_ms ASC";
 
 const SQL_FONT_VARIANTS: &str = "SELECT id, team_id, profile_id, font_id, font_family, \
         font_weight, font_style, variant_name, \
@@ -308,6 +336,45 @@ impl DashboardStore for PgDashboardStore {
                     row_num: row.get("row_num"),
                     created_at_ms: row.get("created_at_ms"),
                     modified_at_ms: row.get("modified_at_ms"),
+                })
+                .collect(),
+        ))
+    }
+
+    async fn search_files(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+        search_term: Option<&str>,
+    ) -> Result<Option<Vec<SearchFileRow>>, Cause> {
+        if !self.can_read_team(profile_id, team_id).await? {
+            return Ok(None);
+        }
+        let Some(search_term) = search_term else {
+            return Ok(Some(Vec::new()));
+        };
+
+        let rows = sqlx::query(SQL_SEARCH_FILES)
+            .bind(profile_id)
+            .bind(team_id)
+            .bind(profile_id)
+            .bind(team_id)
+            .bind(search_term)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+
+        Ok(Some(
+            rows.into_iter()
+                .map(|row| SearchFileRow {
+                    id: row.get("id"),
+                    revn: row.get("revn"),
+                    project_id: row.get("project_id"),
+                    created_at_ms: row.get("created_at_ms"),
+                    modified_at_ms: row.get("modified_at_ms"),
+                    name: row.get("name"),
+                    is_shared: row.get("is_shared"),
+                    thumbnail_id: row.get("thumbnail_id"),
                 })
                 .collect(),
         ))

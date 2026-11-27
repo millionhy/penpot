@@ -14,8 +14,9 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::postgres::types::PgInterval;
-use sqlx::postgres::{PgExecutor, PgRow};
+use sqlx::postgres::{PgExecutor, PgRow, Postgres};
 use sqlx::Row;
+use sqlx::Transaction;
 use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{
@@ -413,6 +414,40 @@ pub(crate) fn interval(duration: TimeDelta) -> PgInterval {
         days: 0,
         microseconds: duration.num_microseconds().unwrap_or(i64::MAX),
     }
+}
+
+/// Enqueue the logical-deletion task inside the caller's transaction.
+///
+/// `delete-project` and `delete-file` both soften a domain row and submit
+/// `delete-object` in the same transaction, so the task cannot outlive a
+/// rolled-back write or get lost after a committed one.
+pub(crate) async fn enqueue_delete_object(
+    tx: &mut Transaction<'_, Postgres>,
+    object: &str,
+    object_id: Uuid,
+    deleted_at_ms: i64,
+    now_ms: i64,
+    queue: &str,
+) -> std::result::Result<(), sqlx::Error> {
+    let props = Value::map([
+        (Value::kw("object"), Value::kw(object)),
+        (Value::kw("deleted-at"), Value::Instant(deleted_at_ms)),
+        (Value::kw("id"), Value::Uuid(object_id)),
+    ]);
+    sqlx::query(SQL_INSERT_TASK)
+        .bind(Uuid::new_v4())
+        .bind("delete-object")
+        .bind(transit::encode_verbose(&props))
+        .bind(queue)
+        .bind("")
+        .bind(100_i16)
+        .bind(3_i16)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
-use super::{authentication_required, cause, not_found};
+use super::{authentication_required, cause, not_found, params_validation};
 
 /// One `team_profile_rel` row joined with its team, as `get-teams` returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +70,19 @@ pub struct RecentFileRow {
     pub row_num: i64,
     pub created_at_ms: i64,
     pub modified_at_ms: i64,
+}
+
+/// One `sql:search-files` row: a live file in a project the profile may edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchFileRow {
+    pub id: Uuid,
+    pub revn: i64,
+    pub project_id: Uuid,
+    pub created_at_ms: i64,
+    pub modified_at_ms: i64,
+    pub name: String,
+    pub is_shared: bool,
+    pub thumbnail_id: Option<Uuid>,
 }
 
 /// One `team_font_variant` row as `get-font-variants` returns it.
@@ -168,6 +181,17 @@ pub trait DashboardStore: Send + Sync {
         team_id: Uuid,
     ) -> Result<Option<Vec<RecentFileRow>>, Cause>;
 
+    /// `None` when `profile_id` cannot read the team. The SQL itself keeps
+    /// only projects the profile may edit. A `None` term returns an empty
+    /// vector after the permission check, which is how the Clojure command
+    /// skips the query while still answering 404 for a foreign team.
+    async fn search_files(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+        search_term: Option<&str>,
+    ) -> Result<Option<Vec<SearchFileRow>>, Cause>;
+
     /// `None` when the scope names something `profile_id` cannot read.
     async fn font_variants(
         &self,
@@ -223,6 +247,17 @@ impl DashboardCommands {
                 "team-id",
                 ParamKind::Uuid,
             )])),
+        );
+
+        let search = Arc::clone(&self.store);
+        registry.register(
+            Command::new("search-files", move |ctx| {
+                search_files(Arc::clone(&search), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::optional("search-term", ParamKind::Str),
+            ])),
         );
 
         let fonts = Arc::clone(&self.store);
@@ -295,6 +330,34 @@ fn get_team_recent_files(store: Arc<dyn DashboardStore>, ctx: CommandContext) ->
         };
         Ok(CommandResult::ok(Value::vector(
             rows.iter().map(recent_file_map),
+        )))
+    })
+}
+
+fn search_files(store: Arc<dyn DashboardStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let team_id = required_uuid(&ctx, "team-id")?;
+        let term = ctx.param("search-term").and_then(Value::as_str);
+        if let Some(term) = term {
+            if term.encode_utf16().count() > 250 {
+                return Err(params_validation());
+            }
+        }
+        let term = term.map(str::to_owned);
+        let Some(rows) = store
+            .search_files(profile_id, team_id, term.as_deref())
+            .await?
+        else {
+            return Err(not_found());
+        };
+        if term.is_none() {
+            // `some->>` in `search-files` skips the query without a term, and
+            // the Clojure RPC layer turns that nil result into a 204.
+            return Ok(CommandResult::empty());
+        }
+        Ok(CommandResult::ok(Value::vector(
+            rows.iter().map(search_file_map),
         )))
     })
 }
@@ -419,6 +482,22 @@ fn recent_file_map(row: &RecentFileRow) -> Value {
         (Value::kw("row-num"), Value::Integer(row.row_num)),
         (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
         (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+    ])
+}
+
+fn search_file_map(row: &SearchFileRow) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(row.id)),
+        (Value::kw("revn"), Value::Integer(row.revn)),
+        (Value::kw("project-id"), Value::Uuid(row.project_id)),
+        (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+        (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+        (Value::kw("name"), Value::str(row.name.clone())),
+        (Value::kw("is-shared"), Value::Bool(row.is_shared)),
+        (
+            Value::kw("thumbnail-id"),
+            row.thumbnail_id.map_or(Value::Nil, Value::Uuid),
+        ),
     ])
 }
 

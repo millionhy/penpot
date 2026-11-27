@@ -226,6 +226,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "profile-props-max-size",
+        kind: ValueKind::Int,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "public-uri",
         kind: ValueKind::Uri,
         default: Some("http://localhost:3449"),

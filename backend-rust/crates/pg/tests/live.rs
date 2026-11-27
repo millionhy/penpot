@@ -17,10 +17,11 @@ use std::{sync::Arc, time::Duration};
 use chrono::Utc;
 use httpclient::{HttpRequest, HttpResponse, Transport, TransportError};
 use pg::{
-    PgAccessTokenStore, PgObjectsGc, PgProjectStore, PgSessionGc, PgSessionStore,
+    PgAccessTokenStore, PgFileStore, PgObjectsGc, PgProjectStore, PgSessionGc, PgSessionStore,
     PgStorageGcRepository, PgStorageRepository, PgTaskRepository, PgTasksGc, PgWebhookRunner,
 };
 use rpc::auth::{AccessTokenStore, SessionStore};
+use rpc::commands::files::FileStore;
 use rpc::commands::projects::ProjectStore;
 use sqlx::Row;
 use storage::{
@@ -783,6 +784,14 @@ async fn project_writes_round_trip_and_enqueue_the_delete_task() {
     assert_eq!(files[0].team_id, team);
     assert!(files[0].thumbnail_id.is_none());
 
+    let all = store.all_projects(profile).await.expect("all projects");
+    let listed = all
+        .iter()
+        .find(|row| row.id == draft)
+        .expect("the draft project is editable");
+    assert_eq!(listed.team_name, "rust-live-project");
+    assert!(!listed.is_default_team);
+
     let now_ms = now.timestamp_millis();
     let created = store
         .create_project(profile, team, "Live", now_ms)
@@ -916,5 +925,574 @@ async fn project_writes_round_trip_and_enqueue_the_delete_task() {
         .await
         .expect("cleanup task");
     delete_team_rows(&database, team, profile).await;
+    database.close().await;
+}
+
+/// Remove the M22 fixture: library links first (`library_file_id` is
+/// `ON DELETE RESTRICT`), then files, projects, the team and both profiles.
+async fn delete_file_rows(database: &db::Database, team: Uuid, profiles: &[Uuid]) {
+    let mut tx = database.begin().await.expect("cleanup transaction");
+    sqlx::query("SET LOCAL rules.deletion_protection = 'off'")
+        .execute(&mut *tx)
+        .await
+        .expect("lift deletion protection");
+    sqlx::query(
+        "DELETE FROM file_library_rel \
+          WHERE file_id IN (SELECT id FROM file WHERE project_id IN \
+                            (SELECT id FROM project WHERE team_id = $1)) \
+             OR library_file_id IN (SELECT id FROM file WHERE project_id IN \
+                                    (SELECT id FROM project WHERE team_id = $1))",
+    )
+    .bind(team)
+    .execute(&mut *tx)
+    .await
+    .expect("cleanup library links");
+    sqlx::query("DELETE FROM file WHERE project_id IN (SELECT id FROM project WHERE team_id = $1)")
+        .bind(team)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup files");
+    sqlx::query("DELETE FROM project WHERE team_id = $1")
+        .bind(team)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup projects");
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup team");
+    for profile in profiles {
+        sqlx::query("DELETE FROM profile WHERE id = $1")
+            .bind(profile)
+            .execute(&mut *tx)
+            .await
+            .expect("cleanup profile");
+    }
+    tx.commit().await.expect("cleanup commit");
+}
+
+async fn delete_trash_rows(database: &db::Database, team: Uuid, storage: Uuid) {
+    let mut tx = database.begin().await.expect("trash cleanup transaction");
+    sqlx::query("SET LOCAL rules.deletion_protection = 'off'")
+        .execute(&mut *tx)
+        .await
+        .expect("lift deletion protection");
+    for sql in [
+        "DELETE FROM file_tagged_object_thumbnail WHERE file_id IN \
+         (SELECT id FROM file WHERE project_id IN \
+          (SELECT id FROM project WHERE team_id = $1))",
+        "DELETE FROM file_thumbnail WHERE file_id IN \
+         (SELECT id FROM file WHERE project_id IN \
+          (SELECT id FROM project WHERE team_id = $1))",
+        "DELETE FROM file_data WHERE file_id IN \
+         (SELECT id FROM file WHERE project_id IN \
+          (SELECT id FROM project WHERE team_id = $1))",
+        "DELETE FROM file_change WHERE file_id IN \
+         (SELECT id FROM file WHERE project_id IN \
+          (SELECT id FROM project WHERE team_id = $1))",
+        "DELETE FROM file_media_object WHERE file_id IN \
+         (SELECT id FROM file WHERE project_id IN \
+          (SELECT id FROM project WHERE team_id = $1))",
+    ] {
+        sqlx::query(sql)
+            .bind(team)
+            .execute(&mut *tx)
+            .await
+            .expect("delete trash child rows");
+    }
+    sqlx::query("DELETE FROM storage_object WHERE id = $1")
+        .bind(storage)
+        .execute(&mut *tx)
+        .await
+        .expect("delete storage object");
+    tx.commit().await.expect("trash cleanup commit");
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end file round trip")]
+async fn file_writes_round_trip_and_enqueue_the_delete_task() {
+    let database = database();
+    let now = Utc::now();
+    let now_ms = now.timestamp_millis();
+    let profile = Uuid::new_v4();
+    let file_member = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let source = Uuid::new_v4();
+    let dest = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let consumer = Uuid::new_v4();
+    let queue = format!("rust-live-{}:default", Uuid::new_v4());
+
+    for (id, fullname) in [(profile, "owner"), (file_member, "member")] {
+        sqlx::query(
+            "INSERT INTO profile (id, email, password, fullname) \
+             VALUES ($1, $2, '!', $3)",
+        )
+        .bind(id)
+        .bind(format!("rust-live-{id}@example.invalid"))
+        .bind(fullname)
+        .execute(database.pool())
+        .await
+        .expect("insert profile");
+    }
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-file')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query(
+        "INSERT INTO team_profile_rel (team_id, profile_id, is_owner) VALUES ($1, $2, true)",
+    )
+    .bind(team)
+    .bind(profile)
+    .execute(database.pool())
+    .await
+    .expect("insert team relation");
+    for (id, name) in [(source, "Source"), (dest, "Dest")] {
+        sqlx::query(
+            "INSERT INTO project (id, team_id, name, created_at, modified_at) \
+             VALUES ($1, $2, $3, to_timestamp($4::bigint / 1000.0), \
+                     to_timestamp($4::bigint / 1000.0))",
+        )
+        .bind(id)
+        .bind(team)
+        .bind(name)
+        .bind(now_ms)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+    }
+    for (id, project, name) in [
+        (file, source, "Landing"),
+        (library, source, "Library"),
+        (consumer, source, "Consumer"),
+    ] {
+        sqlx::query("INSERT INTO file (id, project_id, name) VALUES ($1, $2, $3)")
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .execute(database.pool())
+            .await
+            .expect("insert file");
+    }
+    sqlx::query("INSERT INTO file_library_rel (file_id, library_file_id) VALUES ($1, $2)")
+        .bind(consumer)
+        .bind(library)
+        .execute(database.pool())
+        .await
+        .expect("insert library link");
+    sqlx::query(
+        "INSERT INTO file_profile_rel (file_id, profile_id, can_edit) VALUES ($1, $2, true)",
+    )
+    .bind(file)
+    .bind(file_member)
+    .execute(database.pool())
+    .await
+    .expect("insert file relation");
+
+    let store = PgFileStore::new(database.clone());
+
+    let team_flags = store
+        .file_permissions(profile, file)
+        .await
+        .expect("team permissions")
+        .expect("team relation grants the file");
+    assert!(team_flags.edits());
+    let file_flags = store
+        .file_permissions(file_member, file)
+        .await
+        .expect("file permissions")
+        .expect("direct file relation");
+    assert!(file_flags.edits());
+    assert!(
+        store
+            .file_permissions(Uuid::new_v4(), file)
+            .await
+            .expect("foreign permissions")
+            .is_none(),
+        "a stranger has no file relation"
+    );
+
+    let rows = store
+        .file_projects(&[file, library])
+        .await
+        .expect("file projects");
+    assert_eq!(rows.len(), 2);
+
+    let renamed = store
+        .rename_file(file, "Renamed", now_ms + 1_000)
+        .await
+        .expect("rename")
+        .expect("live row");
+    assert_eq!(renamed.name, "Renamed");
+    assert_eq!(renamed.modified_at_ms, now_ms + 1_000);
+
+    store
+        .move_files(&[file], dest, &[source], now_ms + 2_000)
+        .await
+        .expect("move");
+    let project_id: Uuid = sqlx::query_scalar("SELECT project_id FROM file WHERE id = $1")
+        .bind(file)
+        .fetch_one(database.pool())
+        .await
+        .expect("project probe");
+    assert_eq!(project_id, dest);
+    let modified: Vec<i64> = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM modified_at) * 1000)::bigint \
+           FROM project WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(vec![source, dest])
+    .fetch_all(database.pool())
+    .await
+    .expect("modified probe");
+    let dest_at = if dest < source {
+        modified[0]
+    } else {
+        modified[1]
+    };
+    let source_at = if source < dest {
+        modified[0]
+    } else {
+        modified[1]
+    };
+    assert_eq!(dest_at, now_ms + 2_000);
+    assert_eq!(source_at, now_ms + 2_010);
+    let rels: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM file_library_rel WHERE file_id = $1 AND library_file_id = $2",
+    )
+    .bind(consumer)
+    .bind(library)
+    .fetch_one(database.pool())
+    .await
+    .expect("relation probe");
+    assert_eq!(rels, 1, "a same-team move keeps the library link");
+
+    assert!(store.file_info(file).await.expect("file info").is_some());
+
+    let deleted_at_ms = now_ms + 7 * 24 * 3600 * 1000;
+    assert!(store
+        .delete_file(library, deleted_at_ms, now_ms, &queue)
+        .await
+        .expect("delete file"));
+    let deleted: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM deleted_at) * 1000)::bigint FROM file WHERE id = $1",
+    )
+    .bind(library)
+    .fetch_one(database.pool())
+    .await
+    .expect("deleted_at probe");
+    assert_eq!(deleted, deleted_at_ms);
+    let rels: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM file_library_rel WHERE library_file_id = $1")
+            .bind(library)
+            .fetch_one(database.pool())
+            .await
+            .expect("link cleanup probe");
+    assert_eq!(rels, 0, "delete-file drops the library links");
+    assert!(
+        store
+            .file_info(library)
+            .await
+            .expect("deleted info")
+            .is_none(),
+        "a soft-deleted file is not reported"
+    );
+    assert!(
+        store
+            .rename_file(library, "Gone", now_ms)
+            .await
+            .expect("rename deleted")
+            .is_none(),
+        "a soft-deleted file is not renamed"
+    );
+    assert!(
+        !store
+            .delete_file(library, deleted_at_ms, now_ms, &queue)
+            .await
+            .expect("second delete"),
+        "a soft-deleted file is not deleted twice"
+    );
+
+    let task = sqlx::query("SELECT name, props::text AS props FROM task WHERE queue = $1")
+        .bind(&queue)
+        .fetch_one(database.pool())
+        .await
+        .expect("delete-object task");
+    let task_name: String = task.try_get("name").expect("task name");
+    let props: String = task.try_get("props").expect("task props");
+    assert_eq!(task_name, "delete-object");
+    let decoded = transit::decode(&props).expect("transit props");
+    assert_eq!(
+        decoded.get_kw("object").and_then(Value::as_keyword),
+        Some("file")
+    );
+    assert_eq!(decoded.get_kw("id").and_then(Value::as_uuid), Some(library));
+    assert_eq!(
+        decoded.get_kw("deleted-at").and_then(Value::as_i64),
+        Some(deleted_at_ms)
+    );
+
+    sqlx::query("DELETE FROM task WHERE queue = $1")
+        .bind(&queue)
+        .execute(database.pool())
+        .await
+        .expect("cleanup task");
+    delete_file_rows(&database, team, &[profile, file_member]).await;
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end trash round trip")]
+async fn trash_round_trip_lists_deletes_and_restores_files() {
+    let database = database();
+    let now = Utc::now();
+    let now_ms = now.timestamp_millis();
+    let profile = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project_a = Uuid::new_v4();
+    let project_b = Uuid::new_v4();
+    let file_a = Uuid::new_v4();
+    let file_b = Uuid::new_v4();
+    let storage = Uuid::new_v4();
+    let media = Uuid::new_v4();
+    let change = Uuid::new_v4();
+    let data = Uuid::new_v4();
+    let queue = format!("rust-live-{}:default", Uuid::new_v4());
+    let deleted_at_ms = now_ms + 7 * 24 * 3600 * 1000;
+    let request_at_ms = now_ms + 5_000;
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, password, fullname) \
+         VALUES ($1, $2, '!', 'rust-live-trash')",
+    )
+    .bind(profile)
+    .bind(format!("rust-live-{profile}@example.invalid"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-trash')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query(
+        "INSERT INTO team_profile_rel (team_id, profile_id, is_owner) VALUES ($1, $2, true)",
+    )
+    .bind(team)
+    .bind(profile)
+    .execute(database.pool())
+    .await
+    .expect("insert team relation");
+    for (id, name, modified) in [(project_a, "A", now_ms), (project_b, "B", now_ms + 1_000)] {
+        sqlx::query(
+            "INSERT INTO project \
+                (id, team_id, name, created_at, modified_at, deleted_at) \
+             VALUES ($1, $2, $3, \
+                     to_timestamp($4::bigint::double precision / 1000.0), \
+                     to_timestamp($4::bigint::double precision / 1000.0), \
+                     to_timestamp($5::bigint::double precision / 1000.0))",
+        )
+        .bind(id)
+        .bind(team)
+        .bind(name)
+        .bind(modified)
+        .bind(deleted_at_ms)
+        .execute(database.pool())
+        .await
+        .expect("insert deleted project");
+    }
+    for (id, project, name, modified, deleted) in [
+        (file_a, project_a, "A", now_ms + 2_000, Some(deleted_at_ms)),
+        (file_b, project_b, "B", now_ms + 3_000, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO file \
+                (id, project_id, name, revn, vern, modified_at, deleted_at, \
+                 has_media_trimmed) \
+             VALUES ($1, $2, $3, 4, 2, \
+                     to_timestamp($4::bigint::double precision / 1000.0), \
+                     to_timestamp($5::bigint::double precision / 1000.0), true)",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(modified)
+        .bind(deleted)
+        .execute(database.pool())
+        .await
+        .expect("insert file");
+    }
+    sqlx::query("INSERT INTO storage_object (id, backend) VALUES ($1, 'fs')")
+        .bind(storage)
+        .execute(database.pool())
+        .await
+        .expect("insert storage object");
+    sqlx::query(
+        "INSERT INTO file_media_object \
+            (id, file_id, deleted_at, name, width, height, mtype, is_local, media_id) \
+         VALUES ($1, $2, now(), 'image', 10, 10, 'image/png', false, $3)",
+    )
+    .bind(media)
+    .bind(file_a)
+    .bind(storage)
+    .execute(database.pool())
+    .await
+    .expect("insert media object");
+    sqlx::query(
+        "INSERT INTO file_change (id, file_id, revn, deleted_at) \
+         VALUES ($1, $2, 4, now())",
+    )
+    .bind(change)
+    .bind(file_a)
+    .execute(database.pool())
+    .await
+    .expect("insert file change");
+    sqlx::query(
+        "INSERT INTO file_data (file_id, id, type, deleted_at) \
+         VALUES ($1, $2, 'fragment', now())",
+    )
+    .bind(file_a)
+    .bind(data)
+    .execute(database.pool())
+    .await
+    .expect("insert file data");
+    sqlx::query("INSERT INTO file_thumbnail (file_id, revn, deleted_at) VALUES ($1, 4, now())")
+        .bind(file_a)
+        .execute(database.pool())
+        .await
+        .expect("insert file thumbnail");
+    sqlx::query(
+        "INSERT INTO file_tagged_object_thumbnail \
+            (file_id, tag, object_id, media_id, deleted_at) \
+         VALUES ($1, 'frame', 'frame-1', $2, now())",
+    )
+    .bind(file_a)
+    .bind(storage)
+    .execute(database.pool())
+    .await
+    .expect("insert tagged thumbnail");
+
+    let store = PgFileStore::new(database.clone());
+    let rows = store
+        .team_deleted_files(team, now_ms)
+        .await
+        .expect("deleted files");
+    assert_eq!(rows.len(), 2);
+    let row_a = rows.iter().find(|row| row.id == file_a).expect("file a");
+    let row_b = rows.iter().find(|row| row.id == file_b).expect("file b");
+    assert_eq!(row_a.team_id, team);
+    assert_eq!(row_a.row_num, 1);
+    assert_eq!(row_a.will_be_deleted_at_ms, Some(deleted_at_ms));
+    assert_eq!(row_b.row_num, 1);
+    assert_eq!(row_b.revn, 4);
+    assert_eq!(row_b.vern, 2);
+
+    assert_eq!(
+        store
+            .permanently_delete_team_files(team, &[file_a], request_at_ms, &queue)
+            .await
+            .expect("permanent delete"),
+        vec![file_a]
+    );
+    let deleted: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM deleted_at) * 1000)::bigint \
+           FROM file WHERE id = $1",
+    )
+    .bind(file_a)
+    .fetch_one(database.pool())
+    .await
+    .expect("deleted_at probe");
+    assert_eq!(deleted, request_at_ms);
+    let task = sqlx::query("SELECT props::text AS props FROM task WHERE queue = $1")
+        .bind(&queue)
+        .fetch_one(database.pool())
+        .await
+        .expect("delete-object task");
+    let props: String = task.try_get("props").expect("task props");
+    let decoded = transit::decode(&props).expect("transit props");
+    assert_eq!(
+        decoded.get_kw("object").and_then(Value::as_keyword),
+        Some("file")
+    );
+    assert_eq!(
+        decoded.get_kw("deleted-at").and_then(Value::as_i64),
+        Some(request_at_ms)
+    );
+
+    let mut restored = store
+        .restore_deleted_team_files(team, &[file_a, file_b])
+        .await
+        .expect("restore");
+    restored.sort_unstable();
+    let mut expected = vec![file_a, file_b];
+    expected.sort_unstable();
+    assert_eq!(restored, expected);
+    let files: Vec<(Uuid, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT id, \
+                (extract(epoch FROM deleted_at) * 1000)::bigint, \
+                has_media_trimmed \
+           FROM file WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(vec![file_a, file_b])
+    .fetch_all(database.pool())
+    .await
+    .expect("restored files");
+    assert!(files
+        .iter()
+        .all(|(_, deleted, trimmed)| deleted.is_none() && !trimmed));
+    let projects: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM project WHERE id = ANY($1) AND deleted_at IS NULL",
+    )
+    .bind(vec![project_a, project_b])
+    .fetch_one(database.pool())
+    .await
+    .expect("restored projects");
+    assert_eq!(projects, 2);
+    for (table, sql) in [
+        (
+            "file_media_object",
+            "SELECT count(*) FROM file_media_object \
+              WHERE file_id = $1 AND deleted_at IS NOT NULL",
+        ),
+        (
+            "file_change",
+            "SELECT count(*) FROM file_change \
+              WHERE file_id = $1 AND deleted_at IS NOT NULL",
+        ),
+        (
+            "file_data",
+            "SELECT count(*) FROM file_data \
+              WHERE file_id = $1 AND deleted_at IS NOT NULL",
+        ),
+        (
+            "file_thumbnail",
+            "SELECT count(*) FROM file_thumbnail \
+              WHERE file_id = $1 AND deleted_at IS NOT NULL",
+        ),
+        (
+            "file_tagged_object_thumbnail",
+            "SELECT count(*) FROM file_tagged_object_thumbnail \
+              WHERE file_id = $1 AND deleted_at IS NOT NULL",
+        ),
+    ] {
+        let pending: i64 = sqlx::query_scalar(sql)
+            .bind(file_a)
+            .fetch_one(database.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{table} probe: {error}"));
+        assert_eq!(pending, 0, "{table} deletion mark remains");
+    }
+
+    sqlx::query("DELETE FROM task WHERE queue = $1")
+        .bind(&queue)
+        .execute(database.pool())
+        .await
+        .expect("cleanup task");
+    delete_trash_rows(&database, team, storage).await;
+    delete_file_rows(&database, team, &[profile]).await;
     database.close().await;
 }

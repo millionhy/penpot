@@ -3,9 +3,10 @@
 本文件是阶段 B 的执行计划。2026-10-16 决策已定（见 §8）；M0–M7 代码主干、M9 鉴权接线、
 M10 `db`/`pg` 基础、M11 worker PG 仓储、M12 storage PG 仓储与 M13 storage GC 执行器
 已落地，M14 的 `tasks-gc`/`session-gc`、M15 的 `run-webhook`、M16 的
-`objects-gc`、M17 的 `mailer`、M18 的登录纵切、M19 的仪表盘只读命令与 M20
-的内置模板、M21 的项目写操作也已接上（2026-11-26），live SMTP 验证与 M8
-仍不交付。换机器后的上下文快照见
+`objects-gc`、M17 的 `mailer`、M18 的登录纵切、M19 的仪表盘只读命令、
+M20 的内置模板、M21 的项目写操作、M22 的文件元数据写操作、M23 的团队
+回收站、M24 的文件搜索与 M25 的设置页资料写操作也已接上（2026-11-27），
+live SMTP 验证与 M8 仍不交付。换机器后的上下文快照见
 `backend-rust/HANDOFF.md`。
 
 ## 0. 约束（已确认）
@@ -652,6 +653,155 @@ DoD ✅：rpc 12 条 oneshot；pg 1 条 live 往返（建 profile/team/project/f
 清理）；workspace 501 passed + 30 ignored；fmt/clippy/build/doc 全绿。
 Chrome 登录后 `/dashboard/recent` 完成新建、内联重命名、置顶、删除，
 `/dashboard/files` 正常读取空项目；RPC 无 4xx/5xx。
+
+---
+
+### M22 — 文件元数据写操作（✅ 2026-11-26，浏览器验证）
+
+只承接不读 `file.data` 的写命令：`create-file`、`duplicate-file`、
+`get-file-summary` 与取消发布仍留在 Clojure。
+
+- T22.1 ✅ `rename-file`：校验 `:string {:min 1 :max 250}`（按 UTF-16
+  计长，不 trim），只改 `deleted_at IS NULL` 的行，回
+  id/name/created-at/modified-at。
+- T22.2 ✅ `delete-file`：写未来 `deleted_at`（`deletion-delay` 默认 7 天），
+  删 `file_library_rel WHERE library_file_id = …`，同事务入队
+  `delete-object`（`object=:file`、verbose Transit props）。
+- T22.3 ✅ `move-files`：同项目回 `validation/cant-move-to-same-project`；
+  校验目标与全部源项目的编辑权；更新 `file.project_id`、清跨团队失效库
+  关系，目标项目 `modified_at` 最晚、源项目依次加 10ms。跨团队移动暂回
+  `restriction/cross-team-move-unsupported`，因为团队/文件 feature
+  兼容表未移植。
+- T22.4 ✅ `get-file-info`：公开命令，只回 `{id, deleted-at}`；缺失或
+  已逻辑删除的文件回 `not-found/object-not-found`。
+- T22.5 ✅ `get-all-projects`：文件菜单的移动目标。按团队关系与项目关系
+  的编辑权取并集，只回 live 项目，带 `team-name` 与 `is-default-team`，
+  按团队名、项目名排序。
+- T22.6 ✅ 权限与接线：文件权限按 `file_profile_rel`、`team_profile_rel`、
+  `project_profile_rel` 三表 OR 折叠，owner/admin/can-edit 任一可写；
+  拒绝统一回 `not-found/object-not-found`。`server` 共享一份
+  `Arc<dyn ProjectStore>` 给项目命令和文件命令。
+
+已知偏差：不发 `:file-deleted` msgbus（Rust 服务还没接这个总线）；
+`move-files` 要求每个 id 都存在（Clojure 会静默移动找到的行）。
+
+DoD ✅：rpc 14 条 oneshot；pg 1 条 live 往返（profile/team/两项目/
+三个文件 → 三表权限 → 改名 → 同团队移动与项目时间 → 库关系保留 →
+删除写未来时间、清库关系、任务 props → 删除后探针不可见 → 清理）；
+workspace 515 passed + 31 ignored；fmt/clippy/build/doc 全绿。
+Chrome 登录后 `/dashboard/files` 完成重命名、移动到同团队另一项目、
+删除；`get-all-projects` 供移动菜单使用，RPC 只有缩略图
+`get-file-data-for-thumbnail` 的预期 404。
+
+---
+
+### M23 — 团队回收站（✅ 2026-11-27，浏览器验证）
+
+仪表盘 `/dashboard/deleted` 的三个命令：
+
+- T23.1 ✅ `get-team-deleted-files`：要团队读权限。按
+  `sql:team-deleted-files` 取本团队中项目或文件 `deleted_at > now` 的
+  行，左连同 revn 的缩略图，按项目分区生成 `row_num`，整体按
+  `modified_at` 倒序；回 `will-be-deleted-at`、`thumbnail-id` 与
+  `team-id`。
+- T23.2 ✅ `permanently-delete-team-files`：要团队编辑权限。只取本团队
+  live 团队下的文件，逐个写 `deleted_at = request-at` 并在同一事务入队
+  `delete-object`；SSE 每个处理行发 `progress`，最后 `end` 回文件 id
+  set，`total` 用候选行数。
+- T23.3 ✅ `restore-deleted-team-files`：要团队编辑权限。只恢复本团队
+  可解析的文件，同一事务清 `file.deleted_at` 与 `has_media_trimmed`、
+  五张子表（media object/change/data/thumbnail/tagged object
+  thumbnail）的删除标记与相关项目的 `deleted_at`；进度总数按请求 id
+  数，`end` 回实际恢复集。
+- T23.4 ✅ 接线：`server` 的服务描述与启动路由清单补三条命令；回收站
+  命令复用 `ProjectStore::team_permissions`。
+
+已知偏差：权限与参数错误走普通 transit HTTP 错误，不走 SSE `error`
+帧；SSE 帧在事务提交后一次组好，浏览器效果与 Clojure 相同，但服务端
+不会边处理边推送。审计日志与 `:file-deleted` msgbus 仍留待总线接线。
+
+DoD ✅：rpc 19 条 oneshot（新增 5 条）；pg 1 条 live 回收站往返
+（列表 → 立即删 → 任务 → 恢复 → 子表与项目清理/还原）；workspace
+521 passed + 32 ignored；fmt/clippy/build/doc 全绿。Chrome 登录后
+`/dashboard/deleted` 完成删除、恢复、再删除与永久删除，两条 SSE 均
+200；RPC 只有缩略图 `get-file-data-for-thumbnail` 的预期 404。
+
+---
+
+### M24 — Dashboard 文件搜索（✅ 2026-11-27，浏览器验证）
+
+`/dashboard/search` 之前会静默吞掉 404，只显示空结果。本片接上它调用的
+`search-files`，不读 `file.data`。
+
+- T24.1 ✅ `search-files`（POST，Penpot 路由只把 `get-*` 当 GET）：
+  要团队读权限；按 `sql:search-files` 在团队关系与项目关系里取
+  owner/admin/can-edit 的项目，只在 live 文件的 `name` 上做
+  `ILIKE '%term%'`，大小写不敏感，按创建时间升序。
+- T24.2 ✅ 返回 `id`、`revn`、`project-id`、`created-at`、
+  `modified-at`、`name`、`is-shared` 与 `thumbnail-id`；缩略图按
+  `(file_id, revn)` 左连，保持 Clojure 不过滤缩略图删除标记。
+- T24.3 ✅ 参数：`team-id` 必填；`search-term` 可选，按 UTF-16 计长
+  `<=250`。缺词时仍先查团队读权限再回 204；越权团队回
+  `not-found/object-not-found`。
+- T24.4 ✅ 接线：`server` 启动清单列 `POST /api/main/methods/search-files`。
+
+已知偏差：搜索走 `ILIKE` 全表匹配，没有新增 trigram 或专用索引，与
+当前 Clojure SQL 一致；文件缩略图仍由未承接的
+`get-file-data-for-thumbnail` 提供。
+
+DoD ✅：rpc dashboard 15 条（新增 4 条：正常行、缺词 204、越权含缺词
+404、超 250 回 400）；pg dashboard live 1 条，新增只读团队成员加单项目
+编辑权夹具，验证同团队不可编辑项目不进入结果；workspace 525 passed +
+32 ignored；fmt/clippy/build/doc 全绿。Chrome 登录后
+`/dashboard/search?team-id=…&search-term=M24` 显示
+`M24 Search Fixture`，`search-files` 200；RPC 只有缩略图
+`get-file-data-for-thumbnail` 的预期 404。
+
+---
+
+### M25 — 设置页资料写操作（✅ 2026-11-27）
+
+设置页的四个写命令之前没有 Rust 承接：`/settings/profile`、
+`/settings/options`、`/settings/notifications` 与 `/settings/password`
+都会 404。本片只接这四条，`update-profile-photo`（multipart）留待后续。
+
+- T25.1 ✅ `update-profile`：事务内 `FOR UPDATE` 锁 live profile，改
+  `fullname`/`lang`/`theme`。`fullname` 先过 `word-string`（非空白、
+  UTF-16 长度 ≤250）再 trim；`lang`/`theme` 缺省时保留原值，空串照写。
+  响应过 `strip-private-attrs` 与 `without-nils`，不带密码哈希。
+- T25.2 ✅ `update-profile-password`：锁行后校验旧密码（`"!"` 哨兵账号
+  跳过），再按 Passay 口径校验强度（ASCII 大小写、数字、标点符号，
+  长度 ≥8）与「邮箱当密码」；用 buddy `argon2id` 重新派生。成功后
+  删除该 profile 的其它 `http_session_v2` 行，保留当前会话；access
+  token 调用没有 `auth_session_id`，不删任何会话。
+- T25.3 ✅ `update-profile-notifications`：三键闭集
+  `dashboard-comments`/`email-comments`（all/partial/none）与
+  `email-invites`（all/none），整体替换 `props.notifications`，同样受
+  体积上限约束。
+- T25.4 ✅ `update-profile-props`：闭集 `schema:props-writeable`，
+  归一化枚举与嵌套 map；合并进已有 props，`plugins`/`subscription`
+  与命名空间键不可写，nil 删除同名键；按 verbose transit UTF-8 字节
+  计体积，默认 2 MiB，`PENPOT_PROFILE_PROPS_MAX_SIZE` 可覆盖
+  （`config` 的 `KNOWN_KEYS` 已登记，`PENDING_KEYS` 已移除）。
+- T25.5 ✅ 接线：`server` 注册四条命令并列入启动清单。
+
+已知偏差：`password-changed` 邮件未发（`mailer` 还没有模板工厂，
+`PasswordChange` 保留 email/fullname 供后续接）；命令未接 Clojure 的
+`:auth/global` 限流；`update-profile` 没有 `with-nitrate-licence` 的
+订阅字段，响应里 `subscription` 始终为 nil 并被过滤；
+`update-profile-props` 与 Clojure 一样返回过滤后的 props map，前端类型
+仍叫 `Profile`。
+
+DoD ✅：rpc profile 9 条（资料 trim 与缺省保留、四类 400、通知替换、
+props 合并与闭集/体积、改密成功与三类失败、未登录 401）；pg profile
+live 1 条（资料改字段、props 落库、改密后新旧哈希、当前会话保留/其它
+会话删除、无会话身份不删）；workspace 537 passed + 33 ignored；
+fmt/clippy/build/doc/diff-check 全绿。浏览器（Next `:3450` +
+back-end-rust `:6061`，一次性账号）：`/settings/profile` 改名后侧栏同步、
+`/settings/options` 保存 es/light 并切换 WebGL 写
+`renderer: wasm`、`/settings/notifications` 204 + toast、
+`/settings/password` 改密 204、旧密码错回
+`validation/old-password-not-match` 400；仅既有静态资源 404。
 
 ---
 

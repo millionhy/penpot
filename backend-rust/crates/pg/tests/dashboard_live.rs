@@ -17,29 +17,38 @@ bbd9bcf8c5476f9118fce959b73fe089a2e0d9c6e7582dff520119f17aadc973";
 
 struct Fixture {
     profile_id: Uuid,
+    viewer_id: Uuid,
     team_id: Uuid,
     project_id: Uuid,
+    other_project_id: Uuid,
     file_id: Uuid,
+    other_file_id: Uuid,
     font_variant_id: Uuid,
     font_id: Uuid,
     thread_id: Uuid,
     page_id: Uuid,
     email: String,
+    viewer_email: String,
 }
 
 impl Fixture {
     fn new() -> Self {
         let profile_id = Uuid::new_v4();
+        let viewer_id = Uuid::new_v4();
         Self {
             profile_id,
+            viewer_id,
             team_id: Uuid::new_v4(),
             project_id: Uuid::new_v4(),
+            other_project_id: Uuid::new_v4(),
             file_id: Uuid::new_v4(),
+            other_file_id: Uuid::new_v4(),
             font_variant_id: Uuid::new_v4(),
             font_id: Uuid::new_v4(),
             thread_id: Uuid::new_v4(),
             page_id: Uuid::new_v4(),
             email: format!("rust-dashboard-{profile_id}@example.com"),
+            viewer_email: format!("rust-dashboard-viewer-{viewer_id}@example.com"),
         }
     }
 }
@@ -100,6 +109,55 @@ async fn seed_team_and_project(pool: &db::PgPool, fixture: &Fixture) {
     .execute(pool)
     .await
     .expect("insert file");
+}
+
+/// A team reader with edit rights on one project only. Search must keep the
+/// other project of the same team out of the answer.
+async fn seed_search_viewer(pool: &db::PgPool, fixture: &Fixture) {
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Rust Viewer', $3, true)",
+    )
+    .bind(fixture.viewer_id)
+    .bind(&fixture.viewer_email)
+    .bind(LIVE_HASH)
+    .execute(pool)
+    .await
+    .expect("insert viewer profile");
+    sqlx::query(
+        "INSERT INTO team_profile_rel (team_id, profile_id, is_owner, is_admin, can_edit) \
+         VALUES ($1, $2, false, false, false)",
+    )
+    .bind(fixture.team_id)
+    .bind(fixture.viewer_id)
+    .execute(pool)
+    .await
+    .expect("insert viewer team relation");
+    sqlx::query(
+        "INSERT INTO project_profile_rel \
+             (project_id, profile_id, is_owner, is_admin, can_edit) \
+         VALUES ($1, $2, false, false, true)",
+    )
+    .bind(fixture.project_id)
+    .bind(fixture.viewer_id)
+    .execute(pool)
+    .await
+    .expect("insert viewer project relation");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'Other')")
+        .bind(fixture.other_project_id)
+        .bind(fixture.team_id)
+        .execute(pool)
+        .await
+        .expect("insert other project");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, revn, vern) \
+         VALUES ($1, $2, 'Landing Other', 1, 0)",
+    )
+    .bind(fixture.other_file_id)
+    .bind(fixture.other_project_id)
+    .execute(pool)
+    .await
+    .expect("insert other file");
 }
 
 async fn seed_font_and_thread(pool: &db::PgPool, fixture: &Fixture) {
@@ -169,11 +227,15 @@ async fn cleanup(database: &db::Database, fixture: &Fixture) {
         ("comment", "thread_id", fixture.thread_id),
         ("comment_thread", "id", fixture.thread_id),
         ("team_font_variant", "id", fixture.font_variant_id),
+        ("project_profile_rel", "profile_id", fixture.viewer_id),
         ("file", "id", fixture.file_id),
+        ("file", "id", fixture.other_file_id),
         ("project", "id", fixture.project_id),
+        ("project", "id", fixture.other_project_id),
         ("team_profile_rel", "team_id", fixture.team_id),
         ("team", "id", fixture.team_id),
         ("profile", "id", fixture.profile_id),
+        ("profile", "id", fixture.viewer_id),
     ] {
         let sql = format!("DELETE FROM {table} WHERE {column} = $1");
         sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -194,12 +256,14 @@ fn assert_close(actual: f64, expected: f64) {
 
 #[tokio::test]
 #[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end dashboard round trip")]
 async fn dashboard_reads_round_trip_against_postgres() {
     let database = database();
     let pool = database.pool();
     let fixture = Fixture::new();
     seed_profile(pool, &fixture).await;
     seed_team_and_project(pool, &fixture).await;
+    seed_search_viewer(pool, &fixture).await;
     seed_font_and_thread(pool, &fixture).await;
 
     let store = PgDashboardStore::new(database.clone());
@@ -209,13 +273,43 @@ async fn dashboard_reads_round_trip_against_postgres() {
         .await
         .expect("recent files")
         .expect("team is readable");
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].id, fixture.file_id);
-    assert_eq!(files[0].revn, 4);
-    assert_eq!(files[0].vern, 2);
-    assert!(files[0].is_shared);
-    assert!(files[0].thumbnail_id.is_none());
-    assert_eq!(files[0].row_num, 1);
+    assert_eq!(files.len(), 2, "the viewer's project adds one recent file");
+    let recent = files
+        .iter()
+        .find(|file| file.id == fixture.file_id)
+        .expect("seeded file is recent");
+    assert_eq!(recent.revn, 4);
+    assert_eq!(recent.vern, 2);
+    assert!(recent.is_shared);
+    assert!(recent.thumbnail_id.is_none());
+    assert_eq!(recent.row_num, 1);
+
+    let viewer_hits = store
+        .search_files(fixture.viewer_id, fixture.team_id, Some("landing"))
+        .await
+        .expect("viewer search")
+        .expect("team is readable");
+    assert_eq!(viewer_hits.len(), 1);
+    assert_eq!(viewer_hits[0].id, fixture.file_id);
+    assert_eq!(viewer_hits[0].name, "Landing");
+    assert!(store
+        .search_files(fixture.viewer_id, fixture.team_id, Some("Other"))
+        .await
+        .expect("viewer other search")
+        .expect("team is readable")
+        .is_empty());
+
+    let owner_hits = store
+        .search_files(fixture.profile_id, fixture.team_id, Some("Landing"))
+        .await
+        .expect("owner search")
+        .expect("team is readable");
+    assert_eq!(owner_hits.len(), 2, "the owner edits both projects");
+    assert!(store
+        .search_files(Uuid::new_v4(), fixture.team_id, Some("Landing"))
+        .await
+        .expect("foreign search")
+        .is_none());
 
     for scope in [
         FontScope::Team(fixture.team_id),
@@ -246,11 +340,15 @@ async fn dashboard_reads_round_trip_against_postgres() {
         .await
         .expect("team members")
         .expect("team is readable");
-    assert_eq!(members.len(), 1);
-    assert_eq!(members[0].id, fixture.profile_id);
-    assert_eq!(members[0].email, fixture.email);
-    assert!(members[0].is_owner);
-    assert!(members[0].is_active);
+    assert_eq!(members.len(), 2);
+    let owner = members
+        .iter()
+        .find(|member| member.id == fixture.profile_id)
+        .expect("seeded owner is a member");
+    assert_eq!(owner.email, fixture.email);
+    assert!(owner.is_owner);
+    assert!(owner.is_active);
+    assert!(members.iter().any(|member| member.id == fixture.viewer_id));
 
     let threads = store
         .unread_comment_threads(fixture.profile_id, fixture.team_id)

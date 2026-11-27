@@ -5,6 +5,8 @@ use transit::Value;
 
 pub mod auth;
 pub mod dashboard;
+pub mod files;
+pub mod profile;
 pub mod projects;
 pub mod templates;
 

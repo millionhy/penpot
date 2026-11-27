@@ -57,6 +57,7 @@ impl SessionResolver for TestResolver {
         Ok(Identity {
             profile_id: Some(profile),
             auth_type: Some(auth_type),
+            auth_session_id: None,
             token_perms,
             auth_key_id: None,
         })

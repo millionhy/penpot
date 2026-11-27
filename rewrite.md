@@ -9,10 +9,10 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M21 完成，`rpc` 鉴权、仪表盘读命令、模板列表与项目写操作均已接 PG（见 7.107–7.119），M8 仍不交付，按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M25 完成，`rpc` 鉴权、仪表盘读命令、模板列表、项目写操作、文件元数据写操作、团队回收站、文件搜索与设置页资料写操作均已接 PG（见 7.107–7.123），M8 仍不交付，按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
-| 最后更新 | 2026-11-26 |
+| 最后更新 | 2026-11-27 |
 
 > **状态更正**：本文件早期修订声称阶段一已产出 `tools/`、`api/`、`apps/`、`packages/`、根
 > `Cargo.toml` 等交付物。核对当前 checkout（`git status` 干净，仅 `.archify/` 未跟踪）后确认这些
@@ -4158,6 +4158,141 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   fmt/clippy/build/doc 均退出 0。
 - 真机验证：Chrome 登录后 `/dashboard/recent` 完成新建、内联重命名、
   置顶、删除；`/dashboard/files` 正常读取项目文件；RPC 无 4xx/5xx。
+- 提交：未提交（等用户明确要求）。
+
+---
+
+### 7.120 本轮（2026-11-26，第一百一十九批：backend-rust M22 文件元数据写操作）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 五个命令：`rename-file`、`delete-file`、`move-files`、`get-file-info`
+  与 `get-all-projects`（文件菜单的移动目标）。文件权限按
+  `file_profile_rel`、`team_profile_rel`、`project_profile_rel` 三表
+  并集，owner/admin/can-edit 任一可写；拒绝统一回
+  `not-found/object-not-found`。
+- 写路径：`rename-file` 只改 live 行，名字按 UTF-16 计
+  `1..=250` 且不 trim；`delete-file` 写未来 `deleted_at`、删
+  `file_library_rel` 并在同事务入队 `delete-object`；`move-files`
+  重指 `file.project_id`、清失效库关系，目标项目 `modified_at` 最晚、
+  源项目依次加 10ms。跨团队移动暂回
+  `restriction/cross-team-move-unsupported`，等团队与文件 feature
+  兼容表移植。
+- 读路径：`get-file-info` 公开，只回 `{id, deleted-at}`，缺失或已逻辑
+  删除的文件回 `not-found/object-not-found`；`get-all-projects` 按
+  `sql:all-projects` 回可编辑的 live 项目，带 `team-name` 与
+  `is-default-team`。
+- 暂不承接：`create-file`、`duplicate-file`、`get-file-summary` 与
+  `set-file-shared` 的取消发布路径，因为它们要解码或改写 Fressian
+  `file.data`。删除也不发 Clojure 的 `:file-deleted` msgbus。
+- 测试：rpc 14 条 oneshot；pg 1 条 live 往返覆盖三表权限、改名、
+  同团队移动与项目时间、库关系保留、删除写未来时间/清库关系/任务
+  Transit props、删除后探针不可见与清理。workspace 515 passed +
+  31 ignored；fmt/clippy/build/doc 均退出 0。
+- 真机验证：Rust `:6061` + Next `:3450`，Chrome 在
+  `/dashboard/files` 完成重命名、移动到同团队另一项目、删除；
+  `get-all-projects` 让移动菜单出现，RPC 只有缩略图
+  `get-file-data-for-thumbnail` 的预期 404。
+- 提交：未提交（等用户明确要求）。
+
+---
+
+### 7.121 本轮（2026-11-27，第一百二十批：backend-rust M23 团队回收站）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 三个命令：`get-team-deleted-files`、`permanently-delete-team-files`
+  与 `restore-deleted-team-files`。列表要团队读权限；两条写命令要团队
+  编辑权限，拒绝统一回 `not-found/object-not-found`。
+- 列表路径：按 `sql:team-deleted-files` 取本团队中项目或文件
+  `deleted_at > now` 的行，左连同 revn 的缩略图，按项目分区生成
+  `row_num`，整体按 `modified_at` 倒序；回 `will-be-deleted-at`、
+  `thumbnail-id` 与 `team-id`。
+- 立即删除：只取本团队 live 团队下的文件，逐个写
+  `deleted_at = request-at` 并在同一事务入队 `delete-object`；SSE 每个
+  处理行发 `progress`，最后 `end` 回文件 id set，`total` 用候选行数。
+- 恢复：只恢复本团队可解析的文件，同一事务清 `file.deleted_at` 与
+  `has_media_trimmed`、五张子表（media object/change/data/thumbnail/
+  tagged object thumbnail）的删除标记与相关项目的 `deleted_at`；进度
+  总数按请求 id 数，`end` 回实际恢复集。
+- 已知偏差：权限与参数错误走普通 transit HTTP 错误，不走 SSE `error`
+  帧；SSE 帧在事务提交后一次组好，浏览器效果与 Clojure 相同，但服务端
+  不会边处理边推送。审计日志与 `:file-deleted` msgbus 仍留待总线接线。
+- 测试：rpc 19 条 oneshot（新增 5 条）；pg 1 条 live 回收站往返
+  （列表 → 立即删 → 任务 → 恢复 → 子表与项目清理/还原）；workspace
+  521 passed + 32 ignored；fmt/clippy/build/doc 均退出 0。
+- 真机验证：Rust `:6061` + Next `:3450`，Chrome 在
+  `/dashboard/deleted` 完成删除、恢复、再删除与永久删除，两条 SSE 均
+  200；RPC 只有缩略图 `get-file-data-for-thumbnail` 的预期 404。
+- 提交：未提交（等用户明确要求）。
+
+---
+
+### 7.122 本轮（2026-11-27，第一百二十一批：backend-rust M24 文件搜索）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 命令：`search-files`（POST，Penpot 的路由只把 `get-*` 当 GET）。
+  要团队读权限；按 `sql:search-files` 在团队关系与项目关系里取
+  owner/admin/can-edit 的项目，只在 live 文件的 `name` 上做
+  `ILIKE '%term%'`，大小写不敏感，按创建时间升序。
+- 返回：`id`、`revn`、`project-id`、`created-at`、`modified-at`、
+  `name`、`is-shared` 与 `thumbnail-id`；缩略图按
+  `(file_id, revn)` 左连，保持 Clojure 不过滤缩略图删除标记。
+- 参数：`team-id` 必填；`search-term` 可选，按 UTF-16 计长
+  `<=250`。缺词时仍先查团队读权限再回 204；越权团队回
+  `not-found/object-not-found`。
+- 已知偏差：搜索走 `ILIKE` 全表匹配，没有新增 trigram 或专用索引，
+  与当前 Clojure SQL 一致；文件缩略图仍由未承接的
+  `get-file-data-for-thumbnail` 提供。
+- 测试：rpc dashboard 15 条（新增 4 条：正常行、缺词 204、越权
+  含缺词 404、超 250 回 400）；pg dashboard live 1 条，新增只读团队
+  成员加单项目编辑权夹具，验证同团队不可编辑项目不进入结果；
+  workspace 525 passed + 32 ignored；fmt/clippy/build/doc 均退出 0。
+- 真机验证：Rust `:6061` + Next `:3450`，Chrome 登录后
+  `/dashboard/search?team-id=…&search-term=M24` 显示
+  `M24 Search Fixture`，`search-files` 200；RPC 只有缩略图
+  `get-file-data-for-thumbnail` 的预期 404。
+- 提交：未提交（等用户明确要求）。
+
+---
+
+### 7.123 本轮（2026-11-27，第一百二十二批：backend-rust M25 设置页资料写操作）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 命令：`update-profile`、`update-profile-password`、
+  `update-profile-notifications`、`update-profile-props`。四条都要求
+  登录，命令层保留参数与 props 校验，PG 适配器在一个事务里做行锁、
+  更新与会话清理。
+- `update-profile`：锁 live profile 后改 `fullname`/`lang`/`theme`。
+  `fullname` 按 `::sm/word-string` 校验（不空白、UTF-16 ≤250）再 trim；
+  `lang`/`theme` 缺省时保留原值，空串按原样写入。响应去掉密码哈希与
+  nil 字段。
+- `update-profile-password`：先锁行，再验旧密码（`"!"` 哨兵账号跳过），
+  然后按 Passay 口径验强度（ASCII 大小写、数字、标点，长度 ≥8）与
+  「邮箱当密码」；改哈希后删除该 profile 的其它 `http_session_v2` 行。
+  当前会话靠新增的 `Identity.auth_session_id` 保留；access token 调用
+  没有该值，不删会话。
+- `update-profile-notifications`：三键闭集枚举，整体替换
+  `props.notifications`，同样检查体积。
+- `update-profile-props`：闭集 `schema:props-writeable`，枚举与嵌套 map
+  归一化后合并进已有 props，系统键与命名空间键不可写；按 verbose
+  transit 的 UTF-8 字节计体积，默认 2 MiB，新增
+  `PENPOT_PROFILE_PROPS_MAX_SIZE` 配置键（已从 `PENDING_KEYS` 移到
+  `KNOWN_KEYS`）。
+- 已知偏差：`password-changed` 邮件未发（`mailer` 缺模板工厂）；
+  命令未接 `:auth/global` 限流；`update-profile` 不生成 nitrate 订阅
+  字段；`update-profile-photo`（multipart）未承接；
+  `update-profile-props` 与 Clojure 一样返回过滤后的 props map。
+- 测试：rpc profile 9 条；pg profile live 1 条；workspace 537 passed +
+  33 ignored；fmt/clippy/build/doc/diff-check 均退出 0。
+- 真机验证：Rust `:6061` + Next `:3450`，Chrome 用一次性账号登录后，
+  `/settings/profile` 改名 200 且侧栏同步，`/settings/options` 保存
+  es/light 200、WebGL 开关写 `renderer: wasm` 200，
+  `/settings/notifications` 204 + toast，`/settings/password` 改密 204、
+  旧密码错回 `validation/old-password-not-match` 400；仅既有静态资源
+  404。夹具账号与临时脚本验后已删。
 - 提交：未提交（等用户明确要求）。
 
 ---

@@ -28,7 +28,7 @@ pub const ANONYMOUS_FULLNAME: &str = "Anonymous User";
 pub const ANONYMOUS_ID: Uuid = Uuid::nil();
 
 /// The `password` sentinel for accounts without a local password.
-const NO_PASSWORD: &str = "!";
+pub const NO_PASSWORD: &str = "!";
 
 /// One profile row, with the columns auth and `get-profile` read.
 #[derive(Debug, Clone, PartialEq)]
@@ -275,7 +275,7 @@ pub fn anonymous_profile() -> CommandResult {
 
 /// `strip-private-attrs` plus `filter-props`: no password, no deleted-at, and
 /// no namespaced prop keys.
-fn profile_map(profile: &AuthProfile) -> Map {
+pub(crate) fn profile_map(profile: &AuthProfile) -> Map {
     let mut body = Map::new();
     body.insert(Value::kw("id"), Value::Uuid(profile.id));
     body.insert(Value::kw("email"), Value::str(profile.email.clone()));
@@ -321,7 +321,7 @@ fn profile_map(profile: &AuthProfile) -> Map {
 }
 
 /// Keep only unqualified keys, as `filter-props` does.
-fn filter_props(props: &Value) -> Value {
+pub(crate) fn filter_props(props: &Value) -> Value {
     let Some(map) = props.as_map() else {
         return Value::map(Vec::<(Value, Value)>::new());
     };

@@ -12,7 +12,9 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::dashboard::ProjectRow;
-use rpc::commands::projects::{ProjectCommands, ProjectFileRow, ProjectStore, RoleFlags};
+use rpc::commands::projects::{
+    AllProjectRow, ProjectCommands, ProjectFileRow, ProjectStore, RoleFlags,
+};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -109,6 +111,7 @@ struct Store {
     team: Option<RoleFlags>,
     project: Option<RoleFlags>,
     files: Vec<ProjectFileRow>,
+    all_projects: Vec<AllProjectRow>,
     delete_error: Option<Cause>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
@@ -125,6 +128,7 @@ impl Store {
                 ..RoleFlags::default()
             }),
             files: Vec::new(),
+            all_projects: Vec::new(),
             delete_error: None,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -157,9 +161,18 @@ impl ProjectStore for Store {
             .flatten())
     }
 
+    async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        Ok((project_id == PROJECT).then_some(TEAM))
+    }
+
     async fn project_files(&self, project_id: Uuid) -> Result<Vec<ProjectFileRow>, Cause> {
         assert_eq!(project_id, PROJECT);
         Ok(self.files.clone())
+    }
+
+    async fn all_projects(&self, profile_id: Uuid) -> Result<Vec<AllProjectRow>, Cause> {
+        assert_eq!(profile_id, PROFILE);
+        Ok(self.all_projects.clone())
     }
 
     async fn create_project(
@@ -679,6 +692,46 @@ async fn get_project_files_on_a_foreign_project_is_not_found() {
 }
 
 #[tokio::test]
+async fn get_all_projects_returns_team_and_project_fields() {
+    let mut store = Store::editor();
+    store.all_projects = vec![AllProjectRow {
+        id: PROJECT,
+        name: "Landing".to_owned(),
+        team_id: TEAM,
+        is_default: false,
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+        deleted_at_ms: None,
+        team_name: "Acme".to_owned(),
+        is_default_team: true,
+    }];
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        get("/api/main/methods/get-all-projects", Some(&cookie)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let projects = body(response).await;
+    let rows = projects.items().expect("project list");
+    assert_eq!(rows.len(), 1);
+    let project = rows[0];
+    assert_eq!(project.get_kw("id").and_then(Value::as_uuid), Some(PROJECT));
+    assert_eq!(
+        project.get_kw("team-id").and_then(Value::as_uuid),
+        Some(TEAM)
+    );
+    assert_eq!(
+        project.get_kw("team-name").and_then(Value::as_str),
+        Some("Acme")
+    );
+    assert_eq!(project.get_kw("is-default-team"), Some(&Value::Bool(true)));
+    assert_eq!(project.get_kw("deleted-at"), Some(&Value::Nil));
+}
+
+#[tokio::test]
 async fn project_commands_require_a_session() {
     let router = app(Store::editor());
     for request in [
@@ -716,6 +769,7 @@ async fn project_commands_require_a_session() {
             &format!("/api/main/methods/get-project-files?project-id={PROJECT}"),
             None,
         ),
+        get("/api/main/methods/get-all-projects", None),
     ] {
         let response = send(&router, request).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

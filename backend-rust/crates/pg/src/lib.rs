@@ -49,6 +49,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 mod dashboard;
+mod files;
 mod objects_gc;
 mod profile;
 mod project;
@@ -59,8 +60,9 @@ mod task_services;
 mod webhook;
 
 pub use dashboard::PgDashboardStore;
+pub use files::PgFileStore;
 pub use objects_gc::PgObjectsGc;
-pub use profile::{PgProfileStore, PgSessionCreator};
+pub use profile::{PgProfileSettingsStore, PgProfileStore, PgSessionCreator};
 pub use project::PgProjectStore;
 pub use storage::PgStorageRepository;
 pub use storage_gc::PgStorageGcRepository;

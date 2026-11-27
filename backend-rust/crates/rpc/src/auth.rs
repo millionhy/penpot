@@ -187,7 +187,9 @@ impl TokenResolver {
             return Ok(None);
         }
         Ok(Some(
-            Identity::default().with_profile(record.profile_id, AuthType::Session),
+            Identity::default()
+                .with_profile(record.profile_id, AuthType::Session)
+                .with_auth_session(record.id),
         ))
     }
 
@@ -216,6 +218,7 @@ impl TokenResolver {
         Ok(Some(Identity {
             profile_id: record.profile_id,
             auth_type: Some(AuthType::Token),
+            auth_session_id: None,
             token_perms: record.perms,
             auth_key_id: None,
         }))

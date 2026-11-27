@@ -1,0 +1,632 @@
+//! Settings profile writes through the real router (M25).
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, Response, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use rpc::commands::auth::{
+    AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD,
+};
+use rpc::commands::profile::{
+    merge_profile_props, validate_new_password, PasswordChange, ProfileCommands,
+    ProfileSettingsStore,
+};
+use rpc::errors::Cause;
+use rpc::{
+    build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
+};
+use tower::ServiceExt;
+use transit::Value;
+use uuid::Uuid;
+
+const NOW: i64 = 1_700_000_000_000;
+const SECRET: &str = "profile-test-secret";
+const EMAIL: &str = "user@example.com";
+const PASSWORD: &str = "Penpot-test-123!";
+const PROFILE: Uuid = Uuid::from_u128(1);
+const SESSION: Uuid = Uuid::from_u128(2);
+const TEAM: Uuid = Uuid::from_u128(3);
+const PROJECT: Uuid = Uuid::from_u128(4);
+
+const PROPS_LIMIT: usize = 4096;
+
+fn profile() -> AuthProfile {
+    AuthProfile {
+        id: PROFILE,
+        email: EMAIL.to_owned(),
+        fullname: "Test User".to_owned(),
+        password_hash: password::derive(PASSWORD).expect("derive"),
+        is_active: true,
+        is_blocked: false,
+        is_demo: false,
+        is_muted: false,
+        photo_id: None,
+        lang: Some("en".to_owned()),
+        theme: Some("dark".to_owned()),
+        auth_backend: Some("penpot".to_owned()),
+        default_project_id: Some(PROJECT),
+        default_team_id: Some(TEAM),
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+        props: Value::map([]),
+    }
+}
+
+struct Profiles;
+
+#[async_trait::async_trait]
+impl ProfileStore for Profiles {
+    async fn find_by_email(&self, email: &str) -> Result<Option<AuthProfile>, Cause> {
+        Ok((email == EMAIL).then(profile))
+    }
+
+    async fn read(&self, id: Uuid) -> Result<Option<AuthProfile>, Cause> {
+        Ok((id == PROFILE).then(profile))
+    }
+}
+
+struct NewSessions;
+
+#[async_trait::async_trait]
+impl SessionCreator for NewSessions {
+    async fn create_session(
+        &self,
+        _profile_id: Uuid,
+        _user_agent: Option<&str>,
+    ) -> Result<CreatedSession, Cause> {
+        Ok(CreatedSession {
+            id: SESSION,
+            created_at_ms: NOW,
+            modified_at_ms: NOW,
+        })
+    }
+}
+
+struct SessionRows;
+
+#[async_trait::async_trait]
+impl SessionStore for SessionRows {
+    async fn read_session(&self, id: Uuid) -> Result<Option<SessionRecord>, Cause> {
+        Ok((id == SESSION).then_some(SessionRecord {
+            id: SESSION,
+            profile_id: PROFILE,
+            modified_at_ms: NOW,
+        }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Call {
+    UpdateProfile {
+        fullname: String,
+        lang: Option<String>,
+        theme: Option<String>,
+    },
+    MergeProps {
+        patch: Value,
+        max_size: usize,
+    },
+    ChangePassword {
+        old_password: Option<String>,
+        new_password: String,
+        current_auth_session: Option<Uuid>,
+    },
+}
+
+struct State {
+    profile: AuthProfile,
+    calls: Vec<Call>,
+}
+
+struct Settings {
+    state: Mutex<State>,
+}
+
+impl Settings {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(State {
+                profile: profile(),
+                calls: Vec::new(),
+            }),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.state.lock().expect("state").calls.clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl ProfileSettingsStore for Settings {
+    async fn update_profile(
+        &self,
+        profile_id: Uuid,
+        fullname: &str,
+        lang: Option<String>,
+        theme: Option<String>,
+    ) -> Result<AuthProfile, Cause> {
+        let mut state = self.state.lock().expect("state");
+        assert_eq!(profile_id, PROFILE);
+        state.calls.push(Call::UpdateProfile {
+            fullname: fullname.to_owned(),
+            lang: lang.clone(),
+            theme: theme.clone(),
+        });
+        fullname.clone_into(&mut state.profile.fullname);
+        if lang.is_some() {
+            state.profile.lang = lang;
+        }
+        if theme.is_some() {
+            state.profile.theme = theme;
+        }
+        Ok(state.profile.clone())
+    }
+
+    async fn merge_profile_props(
+        &self,
+        profile_id: Uuid,
+        patch: Value,
+        max_size: usize,
+    ) -> Result<Value, Cause> {
+        let mut state = self.state.lock().expect("state");
+        assert_eq!(profile_id, PROFILE);
+        state.calls.push(Call::MergeProps {
+            patch: patch.clone(),
+            max_size,
+        });
+        let merged = merge_profile_props(&state.profile.props, &patch, max_size)?;
+        state.profile.props = merged.clone();
+        Ok(merged)
+    }
+
+    async fn change_password(
+        &self,
+        profile_id: Uuid,
+        old_password: Option<&str>,
+        new_password: &str,
+        current_auth_session: Option<Uuid>,
+    ) -> Result<PasswordChange, Cause> {
+        let mut state = self.state.lock().expect("state");
+        assert_eq!(profile_id, PROFILE);
+        state.calls.push(Call::ChangePassword {
+            old_password: old_password.map(str::to_owned),
+            new_password: new_password.to_owned(),
+            current_auth_session,
+        });
+
+        let stored = state.profile.password_hash.clone();
+        if stored != NO_PASSWORD {
+            let valid = old_password
+                .is_some_and(|attempt| password::verify(attempt, &stored).unwrap_or(false));
+            if !valid {
+                return Err(rpc::commands::profile::old_password_not_match());
+            }
+        }
+        validate_new_password(&state.profile.email, new_password)?;
+        state.profile.password_hash = password::derive(new_password).expect("derive");
+        Ok(PasswordChange {
+            email: state.profile.email.clone(),
+            fullname: state.profile.fullname.clone(),
+        })
+    }
+}
+
+fn app() -> (Router, Arc<Settings>) {
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+    }
+    .register(&mut registry);
+    let settings = Arc::new(Settings::new());
+    ProfileCommands::new(settings.clone(), PROPS_LIMIT).register(&mut registry);
+
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    (
+        build_router(AppState::new(registry).with_resolver(Arc::new(resolver))),
+        settings,
+    )
+}
+
+fn post(uri: &str, cookie: Option<&str>, params: Value) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/transit+json");
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request
+        .body(Body::from(transit::encode(&params)))
+        .expect("request")
+}
+
+async fn send(router: &Router, request: Request<Body>) -> Response<Body> {
+    router.clone().oneshot(request).await.expect("response")
+}
+
+async fn body(response: Response<Body>) -> Value {
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    transit::decode(text).unwrap_or_else(|error| panic!("bad transit `{text}`: {error}"))
+}
+
+async fn login_cookie(router: &Router) -> String {
+    let response = send(
+        router,
+        post(
+            "/api/main/methods/login-with-password",
+            None,
+            Value::map([
+                (Value::kw("email"), Value::str(EMAIL)),
+                (Value::kw("password"), Value::str(PASSWORD)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .to_owned()
+}
+
+fn code(value: &Value) -> Option<&str> {
+    value.get_kw("code").and_then(Value::as_keyword)
+}
+
+#[tokio::test]
+async fn update_profile_trims_fullname_and_keeps_omitted_lang_and_theme() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile",
+            Some(&cookie),
+            Value::map([(Value::kw("fullname"), Value::str("  Ada Lovelace  "))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    assert_eq!(
+        settings.calls(),
+        vec![Call::UpdateProfile {
+            fullname: "Ada Lovelace".to_owned(),
+            lang: None,
+            theme: None,
+        }]
+    );
+    let profile = body(response).await;
+    assert_eq!(
+        profile.get_kw("fullname").and_then(Value::as_str),
+        Some("Ada Lovelace")
+    );
+    assert_eq!(profile.get_kw("lang").and_then(Value::as_str), Some("en"));
+    assert_eq!(
+        profile.get_kw("theme").and_then(Value::as_str),
+        Some("dark")
+    );
+    assert_eq!(
+        profile.get_kw("password"),
+        None,
+        "profile responses never carry the hash"
+    );
+}
+
+#[tokio::test]
+async fn update_profile_rejects_blank_fullname_and_overlong_fields() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    for params in [
+        Value::map([(Value::kw("fullname"), Value::str("   "))]),
+        Value::map([(Value::kw("fullname"), Value::str("x".repeat(251)))]),
+        Value::map([
+            (Value::kw("fullname"), Value::str("Ada")),
+            (Value::kw("lang"), Value::str("x".repeat(9))),
+        ]),
+    ] {
+        let response = send(
+            &router,
+            post("/api/main/methods/update-profile", Some(&cookie), params),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code(&body(response).await), Some("params-validation"));
+    }
+    assert!(settings.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_profile_notifications_replaces_the_nested_map() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-notifications",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("dashboard-comments"), Value::kw("all")),
+                (Value::kw("email-comments"), Value::kw("partial")),
+                (Value::kw("email-invites"), Value::kw("none")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let calls = settings.calls();
+    let Call::MergeProps { patch, max_size } = &calls[0] else {
+        panic!("expected a props merge, got {calls:?}");
+    };
+    assert_eq!(*max_size, PROPS_LIMIT);
+    let notifications = patch
+        .get_kw("notifications")
+        .and_then(Value::as_map)
+        .expect("notifications");
+    assert_eq!(
+        notifications
+            .get_kw("email-comments")
+            .and_then(Value::as_keyword),
+        Some("partial")
+    );
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-notifications",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("dashboard-comments"), Value::kw("all")),
+                (Value::kw("email-comments"), Value::kw("sometimes")),
+                (Value::kw("email-invites"), Value::kw("none")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn update_profile_props_merges_valid_keys_and_returns_the_map() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-props",
+            Some(&cookie),
+            Value::map([(
+                Value::kw("props"),
+                Value::map([
+                    (Value::kw("renderer"), Value::str("wasm")),
+                    (Value::kw("mcp-enabled"), Value::Bool(true)),
+                ]),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let props = body(response).await;
+    assert_eq!(
+        props.get_kw("renderer").and_then(Value::as_keyword),
+        Some("wasm")
+    );
+    assert_eq!(props.get_kw("mcp-enabled"), Some(&Value::Bool(true)));
+
+    // The closed schema rejects nil; key removal only happens for stored props
+    // the schema no longer covers, which the unit tests exercise.
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-props",
+            Some(&cookie),
+            Value::map([(
+                Value::kw("props"),
+                Value::map([(Value::kw("nudge"), Value::Nil)]),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(settings.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn update_profile_props_rejects_closed_and_system_keys() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    for props in [
+        Value::map([(Value::kw("plugins"), Value::map([]))]),
+        Value::map([(Value::kw("subscription"), Value::map([]))]),
+        Value::map([(Value::kw("unknown"), Value::Bool(true))]),
+        Value::map([(Value::str("renderer"), Value::kw("svg"))]),
+        Value::map([(
+            Value::kw("notifications"),
+            Value::map([(Value::kw("dashboard-comments"), Value::kw("all"))]),
+        )]),
+    ] {
+        let response = send(
+            &router,
+            post(
+                "/api/main/methods/update-profile-props",
+                Some(&cookie),
+                Value::map([(Value::kw("props"), props)]),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code(&body(response).await), Some("params-validation"));
+    }
+    assert!(settings.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_profile_props_reports_the_configured_size_limit() {
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+    }
+    .register(&mut registry);
+    ProfileCommands::new(Arc::new(Settings::new()), 8).register(&mut registry);
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    let router = build_router(AppState::new(registry).with_resolver(Arc::new(resolver)));
+
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-props",
+            Some(&cookie),
+            Value::map([(
+                Value::kw("props"),
+                Value::map([(Value::kw("renderer"), Value::str("wasm"))]),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("props-too-large"));
+}
+
+#[tokio::test]
+async fn password_change_keeps_the_current_session_and_checks_the_old_one() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-password",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("old-password"), Value::str(PASSWORD)),
+                (Value::kw("password"), Value::str("A-new-Pass-456!")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let calls = settings.calls();
+    assert_eq!(
+        calls,
+        vec![Call::ChangePassword {
+            old_password: Some(PASSWORD.to_owned()),
+            new_password: "A-new-Pass-456!".to_owned(),
+            // The authenticated `http_session_v2.id`, not the client tab id.
+            current_auth_session: Some(SESSION),
+        }]
+    );
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-password",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("old-password"), Value::str("wrong-password")),
+                (Value::kw("password"), Value::str("A-new-Pass-456!")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("old-password-not-match"));
+}
+
+#[tokio::test]
+async fn password_change_rejects_email_and_weak_passwords() {
+    let (router, _settings) = app();
+    let cookie = login_cookie(&router).await;
+    for (expected, new_password) in [
+        ("email-as-password", EMAIL.to_owned()),
+        ("weak-password", "short".to_owned()),
+        ("weak-password", "alllowercase1!".to_owned()),
+    ] {
+        let response = send(
+            &router,
+            post(
+                "/api/main/methods/update-profile-password",
+                Some(&cookie),
+                Value::map([
+                    (Value::kw("old-password"), Value::str(PASSWORD)),
+                    (Value::kw("password"), Value::str(new_password)),
+                ]),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code(&body(response).await), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn unauthenticated_profile_writes_need_a_session() {
+    let (router, settings) = app();
+    for (uri, params) in [
+        (
+            "/api/main/methods/update-profile",
+            Value::map([(Value::kw("fullname"), Value::str("Ada"))]),
+        ),
+        (
+            "/api/main/methods/update-profile-password",
+            Value::map([(Value::kw("password"), Value::str("A-new-Pass-456!"))]),
+        ),
+        (
+            "/api/main/methods/update-profile-notifications",
+            Value::map([
+                (Value::kw("dashboard-comments"), Value::kw("all")),
+                (Value::kw("email-comments"), Value::kw("all")),
+                (Value::kw("email-invites"), Value::kw("all")),
+            ]),
+        ),
+        (
+            "/api/main/methods/update-profile-props",
+            Value::map([(
+                Value::kw("props"),
+                Value::map([(Value::kw("renderer"), Value::kw("svg"))]),
+            )]),
+        ),
+    ] {
+        let response = send(&router, post(uri, None, params)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(
+            code(&body(response).await),
+            Some("authentication-required"),
+            "{uri}"
+        );
+    }
+    assert!(settings.calls().is_empty());
+}

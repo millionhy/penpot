@@ -13,6 +13,9 @@
 //! configured `deletion-delay` (7 days by default), which is what
 //! `app.features.logical-deletion/get-deletion-delay` falls back to when the
 //! `subscriptions` flag is off.
+//!
+//! `get-all-projects` (`sql:all-projects`) is also here: the file menu asks
+//! for the editable projects across every team before it offers move targets.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +69,21 @@ pub struct ProjectFileRow {
     pub modified_at_ms: i64,
 }
 
+/// One `sql:all-projects` row: a project the profile may edit, with the team
+/// fields the move-to menu groups by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllProjectRow {
+    pub id: Uuid,
+    pub name: String,
+    pub team_id: Uuid,
+    pub is_default: bool,
+    pub created_at_ms: i64,
+    pub modified_at_ms: i64,
+    pub deleted_at_ms: Option<i64>,
+    pub team_name: String,
+    pub is_default_team: bool,
+}
+
 /// Team and project permission reads plus the four project mutations.
 ///
 /// Every method that writes owns its transaction: the router's
@@ -87,7 +105,13 @@ pub trait ProjectStore: Send + Sync {
         project_id: Uuid,
     ) -> Result<Option<RoleFlags>, Cause>;
 
+    /// The live project's team, or `None` when the project is gone.
+    async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause>;
+
     async fn project_files(&self, project_id: Uuid) -> Result<Vec<ProjectFileRow>, Cause>;
+
+    /// Every live project the profile may edit, ordered by team then name.
+    async fn all_projects(&self, profile_id: Uuid) -> Result<Vec<AllProjectRow>, Cause>;
 
     /// Insert the project, its owner relation and the caller's pin row.
     async fn create_project(
@@ -217,6 +241,14 @@ impl ProjectCommands {
                 ParamKind::Uuid,
             )])),
         );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-all-projects", move |ctx| {
+                get_all_projects(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
     }
 }
 
@@ -328,6 +360,16 @@ fn get_project_files(store: Arc<dyn ProjectStore>, ctx: CommandContext) -> Handl
     })
 }
 
+fn get_all_projects(store: Arc<dyn ProjectStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let rows = store.all_projects(profile_id).await?;
+        Ok(CommandResult::ok(Value::vector(
+            rows.iter().map(all_project_map),
+        )))
+    })
+}
+
 fn required_uuid(ctx: &CommandContext, name: &str) -> Result<Uuid, Cause> {
     ctx.param(name)
         .and_then(Value::as_uuid)
@@ -362,6 +404,26 @@ fn project_file_map(row: &ProjectFileRow) -> Value {
         ),
         (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
         (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+    ])
+}
+
+fn all_project_map(row: &AllProjectRow) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(row.id)),
+        (Value::kw("name"), Value::str(row.name.clone())),
+        (Value::kw("team-id"), Value::Uuid(row.team_id)),
+        (Value::kw("is-default"), Value::Bool(row.is_default)),
+        (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+        (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+        (
+            Value::kw("deleted-at"),
+            row.deleted_at_ms.map_or(Value::Nil, Value::Instant),
+        ),
+        (Value::kw("team-name"), Value::str(row.team_name.clone())),
+        (
+            Value::kw("is-default-team"),
+            Value::Bool(row.is_default_team),
+        ),
     ])
 }
 

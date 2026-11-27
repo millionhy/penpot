@@ -1,5 +1,6 @@
-//! Runnable Rust backend for the M18 login slice and the M19/M20 dashboard
-//! reads.
+//! Runnable Rust backend for the M18 login slice, the M19/M20 dashboard
+//! reads, M21/M22 project and file writes, M23 team trash, the M24 file
+//! search and the M25 settings profile writes.
 //!
 //! It wires the generic RPC router to PostgreSQL, reads the same token secret
 //! and cookie settings as the Clojure backend, and serves on port 6061 by
@@ -13,9 +14,14 @@ use std::sync::Arc;
 
 use config::Config;
 use db::{Database, DbOptions};
-use pg::{PgDashboardStore, PgProfileStore, PgProjectStore, PgSessionCreator, PgSessionStore};
+use pg::{
+    PgDashboardStore, PgFileStore, PgProfileSettingsStore, PgProfileStore, PgProjectStore,
+    PgSessionCreator, PgSessionStore,
+};
 use rpc::commands::auth::AuthCommands;
 use rpc::commands::dashboard::DashboardCommands;
+use rpc::commands::files::FileCommands;
+use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::ProjectCommands;
 use rpc::commands::templates::TemplatesCommands;
 use rpc::{
@@ -93,16 +99,21 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
     .register(&mut registry);
 
-    ProjectCommands::new(
-        Arc::new(PgProjectStore::new(database.clone())),
+    let projects = project_store(&database);
+    let deletion_delay = deletion_delay(&config);
+    ProjectCommands::new(Arc::clone(&projects), config.tenant(), deletion_delay)
+        .register(&mut registry);
+    register_file_commands(
+        &mut registry,
+        &database,
         config.tenant(),
-        config
-            .duration("deletion-delay")
-            .unwrap_or_else(|| std::time::Duration::from_hours(24 * 7)),
-    )
-    .register(&mut registry);
+        projects,
+        deletion_delay,
+    );
 
     register_templates(&mut registry)?;
+
+    register_profile_commands(&mut registry, &database, &config);
 
     let resolver = TokenResolver::new(token, Arc::new(PgSessionStore::new(database.clone())))
         .with_options(AuthOptions {
@@ -156,22 +167,73 @@ fn register_templates(registry: &mut Registry) -> Result<(), IoError> {
     Ok(())
 }
 
+fn register_profile_commands(registry: &mut Registry, database: &Database, config: &Config) {
+    let max_size = config
+        .i64("profile-props-max-size")
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(DEFAULT_PROPS_MAX_SIZE);
+    ProfileCommands::new(
+        Arc::new(PgProfileSettingsStore::new(database.clone())),
+        max_size,
+    )
+    .register(registry);
+}
+
+fn project_store(database: &Database) -> Arc<dyn rpc::commands::projects::ProjectStore> {
+    Arc::new(PgProjectStore::new(database.clone()))
+}
+
+fn deletion_delay(config: &Config) -> std::time::Duration {
+    config
+        .duration("deletion-delay")
+        .unwrap_or_else(|| std::time::Duration::from_hours(24 * 7))
+}
+
+fn register_file_commands(
+    registry: &mut Registry,
+    database: &Database,
+    tenant: &str,
+    projects: Arc<dyn rpc::commands::projects::ProjectStore>,
+    deletion_delay: std::time::Duration,
+) {
+    FileCommands::new(
+        Arc::new(PgFileStore::new(database.clone())),
+        projects,
+        tenant,
+        deletion_delay,
+    )
+    .register(registry);
+}
+
 fn print_routes() {
     println!("  GET  /api/rpc/command/get-health");
     println!("  GET  /api/main/methods/get-profile");
     println!("  GET  /api/main/methods/get-teams");
     println!("  GET  /api/main/methods/get-projects");
     println!("  GET  /api/main/methods/get-team-recent-files");
+    println!("  POST /api/main/methods/search-files");
     println!("  GET  /api/main/methods/get-font-variants");
     println!("  GET  /api/main/methods/get-team-members");
     println!("  GET  /api/main/methods/get-unread-comment-threads");
     println!("  GET  /api/main/methods/get-builtin-templates");
     println!("  GET  /api/main/methods/get-project-files");
+    println!("  GET  /api/main/methods/get-all-projects");
     println!("  POST /api/main/methods/login-with-password");
     println!("  POST /api/main/methods/create-project");
     println!("  POST /api/main/methods/update-project-pin");
     println!("  POST /api/main/methods/rename-project");
     println!("  POST /api/main/methods/delete-project");
+    println!("  POST /api/main/methods/update-profile");
+    println!("  POST /api/main/methods/update-profile-password");
+    println!("  POST /api/main/methods/update-profile-notifications");
+    println!("  POST /api/main/methods/update-profile-props");
+    println!("  POST /api/main/methods/rename-file");
+    println!("  POST /api/main/methods/delete-file");
+    println!("  POST /api/main/methods/move-files");
+    println!("  GET  /api/main/methods/get-file-info");
+    println!("  POST /api/main/methods/get-team-deleted-files");
+    println!("  POST /api/main/methods/restore-deleted-team-files");
+    println!("  POST /api/main/methods/permanently-delete-team-files");
 }
 
 fn cookie_policy(config: &Config) -> CookiePolicy {

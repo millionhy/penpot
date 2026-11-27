@@ -8,7 +8,11 @@
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
-use rpc::commands::auth::{AuthProfile, CreatedSession, ProfileStore, SessionCreator};
+use rpc::commands::auth::{AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD};
+use rpc::commands::profile::{
+    merge_profile_props as merge_props, old_password_not_match, validate_new_password,
+    PasswordChange, ProfileSettingsStore,
+};
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
@@ -146,4 +150,183 @@ fn decode_props(text: Option<String>) -> Value {
             Value::map(Vec::<(Value, Value)>::new())
         }
     }
+}
+
+/// `profile` writer for the settings commands in M25.
+///
+/// Each method owns one transaction because the matching Clojure command
+/// declares `::db/transaction true` (or wraps itself in `db/tx-run!`), and the
+/// row lock has to cover the read-decide-write sequence.
+#[derive(Debug, Clone)]
+pub struct PgProfileSettingsStore {
+    database: Database,
+}
+
+impl PgProfileSettingsStore {
+    #[must_use]
+    pub fn new(database: Database) -> Self {
+        Self { database }
+    }
+
+    #[must_use]
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+}
+
+#[async_trait]
+impl ProfileSettingsStore for PgProfileSettingsStore {
+    async fn update_profile(
+        &self,
+        profile_id: Uuid,
+        fullname: &str,
+        lang: Option<String>,
+        theme: Option<String>,
+    ) -> Result<AuthProfile, Cause> {
+        let mut tx = self.database.begin().await?;
+        let sql = format!("{SQL_SELECT_PROFILE} WHERE id = $1 AND deleted_at IS NULL FOR UPDATE");
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(profile_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(profile_not_found());
+        };
+
+        let mut profile = row_to_profile(row)?;
+        profile.fullname = fullname.to_owned();
+        if lang.is_some() {
+            profile.lang = lang;
+        }
+        if theme.is_some() {
+            profile.theme = theme;
+        }
+
+        sqlx::query("UPDATE profile SET fullname = $2, lang = $3, theme = $4 WHERE id = $1")
+            .bind(profile_id)
+            .bind(&profile.fullname)
+            .bind(profile.lang.as_deref())
+            .bind(profile.theme.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(profile)
+    }
+
+    async fn merge_profile_props(
+        &self,
+        profile_id: Uuid,
+        patch: Value,
+        max_size: usize,
+    ) -> Result<Value, Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT props::text AS props FROM profile \
+              WHERE id = $1 AND deleted_at IS NULL \
+              FOR UPDATE",
+        )
+        .bind(profile_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(profile_not_found());
+        };
+
+        let existing = decode_props(row.try_get("props").map_err(db::map_sqlx)?);
+        let merged = merge_props(&existing, &patch, max_size)?;
+
+        sqlx::query("UPDATE profile SET props = $2::text::jsonb WHERE id = $1")
+            .bind(profile_id)
+            .bind(transit::encode_verbose(&merged))
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(merged)
+    }
+
+    async fn change_password(
+        &self,
+        profile_id: Uuid,
+        old_password: Option<&str>,
+        new_password: &str,
+        current_auth_session: Option<Uuid>,
+    ) -> Result<PasswordChange, Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT email, fullname, password FROM profile \
+              WHERE id = $1 AND deleted_at IS NULL \
+              FOR UPDATE",
+        )
+        .bind(profile_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(profile_not_found());
+        };
+
+        let email: String = row.try_get("email").map_err(db::map_sqlx)?;
+        let fullname: String = row.try_get("fullname").map_err(db::map_sqlx)?;
+        let stored: String = row.try_get("password").map_err(db::map_sqlx)?;
+
+        if stored != NO_PASSWORD {
+            let valid = match old_password {
+                Some(attempt) => match password::verify(attempt, &stored) {
+                    Ok(valid) => valid,
+                    Err(error) => {
+                        tracing::warn!(
+                            profile_id = %profile_id,
+                            error = %error,
+                            "stored password hash could not be checked"
+                        );
+                        false
+                    }
+                },
+                None => false,
+            };
+            if !valid {
+                return Err(old_password_not_match());
+            }
+        }
+
+        validate_new_password(&email, new_password)?;
+        let hash = password::derive(new_password).map_err(|error| {
+            Cause::other(format!("could not derive the new password hash: {error}"))
+        })?;
+
+        sqlx::query("UPDATE profile SET password = $2 WHERE id = $1")
+            .bind(profile_id)
+            .bind(hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        // `invalidate-others`: the caller's own session survives. Access-token
+        // requests carry no authenticated session and leave sessions alone.
+        if let Some(session_id) = current_auth_session {
+            sqlx::query("DELETE FROM http_session_v2 WHERE profile_id = $1 AND id <> $2")
+                .bind(profile_id)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(PasswordChange { email, fullname })
+    }
+}
+
+fn profile_not_found() -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("not-found")),
+        (Value::kw("code"), Value::kw("object-not-found")),
+        (Value::kw("hint"), Value::str("not found")),
+    ]))
 }

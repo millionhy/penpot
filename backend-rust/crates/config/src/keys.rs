@@ -107,7 +107,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "profile-bounce-threshold",
     "profile-complaint-max-age",
     "profile-complaint-threshold",
-    "profile-props-max-size",
     "quotes-access-tokens-per-profile",
     "quotes-comment-threads-per-file",
     "quotes-comments-per-file",

@@ -1,0 +1,446 @@
+//! File metadata writes, the public file probe and the team trash
+//! (M22/M23).
+//!
+//! The permission query restates `sql:file-permissions` from
+//! `app.binfile.common`: the file, team and project relations are folded into
+//! one `is-owner` / `is-admin` / `can-edit` triple. The writes restate
+//! `rename-file` and `delete-file` from `app.rpc.commands.files` and
+//! `move-files` from `app.rpc.commands.management`.
+//!
+//! `delete-file` and `move-files` own one transaction each, because Clojure
+//! marks `::db/transaction true` and touches several rows. A soft-deleted file
+//! is not renamed and not reported by `get-file-info`; Clojure reaches the
+//! same result for the probe and, unlike its bare `db/update!`, this adapter
+//! refuses to rename a dead row.
+//!
+//! The trash queries restate `sql:team-deleted-files` and the bulk restore /
+//! permanent-delete transactions. Restoring clears the same six child tables
+//! as Clojure and brings their projects back as well.
+
+use async_trait::async_trait;
+use db::Database;
+use errors::Cause;
+use rpc::commands::files::{DeletedFileRow, FileInfoRow, FileProjectRow, FileStore, RenamedFile};
+use rpc::commands::projects::RoleFlags;
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::task;
+
+/// `sql:file-permissions`, folded like `get-file-permissions`.
+const SQL_FILE_PERMISSIONS: &str = "WITH perms AS ( \
+        SELECT COALESCE(fpr.is_owner, false) AS is_owner, \
+               COALESCE(fpr.is_admin, false) AS is_admin, \
+               COALESCE(fpr.can_edit, false) AS can_edit \
+          FROM file_profile_rel AS fpr \
+         WHERE fpr.file_id = $1 \
+           AND fpr.profile_id = $2 \
+        UNION ALL \
+        SELECT COALESCE(tpr.is_owner, false), \
+               COALESCE(tpr.is_admin, false), \
+               COALESCE(tpr.can_edit, false) \
+          FROM team_profile_rel AS tpr \
+          JOIN project AS p ON (p.team_id = tpr.team_id) \
+          JOIN file AS f ON (p.id = f.project_id) \
+         WHERE f.id = $1 \
+           AND tpr.profile_id = $2 \
+        UNION ALL \
+        SELECT COALESCE(ppr.is_owner, false), \
+               COALESCE(ppr.is_admin, false), \
+               COALESCE(ppr.can_edit, false) \
+          FROM project_profile_rel AS ppr \
+          JOIN file AS f ON (f.project_id = ppr.project_id) \
+         WHERE f.id = $1 \
+           AND ppr.profile_id = $2 \
+    ) \
+    SELECT count(*) AS row_count, \
+           COALESCE(bool_or(is_owner), false) AS is_owner, \
+           COALESCE(bool_or(is_admin), false) AS is_admin, \
+           COALESCE(bool_or(can_edit), false) AS can_edit \
+      FROM perms";
+
+/// `sql:get-files` of `move-files`.
+const SQL_FILE_PROJECTS: &str = "SELECT id, project_id FROM file WHERE id = ANY($1)";
+
+/// `sql:move-files`.
+const SQL_MOVE_FILES: &str = "UPDATE file SET project_id = $1 WHERE id = ANY($2)";
+
+/// `sql:delete-broken-relations`.
+const SQL_DELETE_BROKEN_RELATIONS: &str = "WITH broken AS ( \
+        SELECT flr.file_id, flr.library_file_id \
+          FROM file_library_rel AS flr \
+          JOIN file AS f ON (flr.file_id = f.id) \
+          JOIN project AS p ON (f.project_id = p.id) \
+          JOIN file AS lf ON (flr.library_file_id = lf.id) \
+          JOIN project AS lp ON (lf.project_id = lp.id) \
+         WHERE p.id = ANY($1) \
+           AND lp.team_id != p.team_id \
+    ) \
+    DELETE FROM file_library_rel AS rel \
+     USING broken AS br \
+     WHERE rel.file_id = br.file_id \
+       AND rel.library_file_id = br.library_file_id";
+
+/// `sql:team-deleted-files`.
+const SQL_TEAM_DELETED_FILES: &str = "WITH deleted_files AS ( \
+        SELECT f.id, f.revn, f.vern, f.project_id, f.created_at, \
+               f.modified_at, f.name, \
+               f.deleted_at AS will_be_deleted_at, \
+               ft.media_id AS thumbnail_id, \
+               row_number() OVER (PARTITION BY f.project_id \
+                                  ORDER BY f.modified_at DESC) AS row_num, \
+               p.team_id \
+          FROM file AS f \
+          JOIN project AS p ON (p.id = f.project_id) \
+          LEFT JOIN file_thumbnail AS ft ON (ft.file_id = f.id \
+                                             AND ft.revn = f.revn) \
+         WHERE p.team_id = $1 \
+           AND (p.deleted_at > to_timestamp($2::bigint::double precision / 1000.0) \
+                OR f.deleted_at > to_timestamp($2::bigint::double precision / 1000.0)) \
+    ) \
+    SELECT id, revn, vern, project_id, \
+           (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+           (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms, \
+           name, \
+           (extract(epoch FROM will_be_deleted_at) * 1000)::bigint \
+               AS will_be_deleted_at_ms, \
+           thumbnail_id, row_num, team_id \
+      FROM deleted_files \
+     ORDER BY modified_at DESC";
+
+/// `sql:get-delete-team-files-candidates`.
+const SQL_DELETE_TEAM_FILES_CANDIDATES: &str = "SELECT f.id \
+   FROM file AS f \
+   JOIN project AS p ON (p.id = f.project_id) \
+   JOIN team AS t ON (t.id = p.team_id) \
+  WHERE t.deleted_at IS NULL \
+    AND t.id = $1 \
+    AND f.id = ANY($2)";
+
+/// `sql:resolve-editable-files`.
+const SQL_RESTORE_FILES_CANDIDATES: &str = "SELECT f.id, f.project_id \
+   FROM file AS f \
+   JOIN project AS p ON (p.id = f.project_id) \
+   JOIN team AS t ON (t.id = p.team_id) \
+  WHERE t.deleted_at IS NULL \
+    AND t.id = $1 \
+    AND f.id = ANY($2)";
+
+/// PostgreSQL file store.
+#[derive(Debug, Clone)]
+pub struct PgFileStore {
+    database: Database,
+}
+
+impl PgFileStore {
+    #[must_use]
+    pub fn new(database: Database) -> Self {
+        Self { database }
+    }
+
+    #[must_use]
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+}
+
+#[async_trait]
+impl FileStore for PgFileStore {
+    async fn file_permissions(
+        &self,
+        profile_id: Uuid,
+        file_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        let row = sqlx::query(SQL_FILE_PERMISSIONS)
+            .bind(file_id)
+            .bind(profile_id)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let count: i64 = row.try_get("row_count").map_err(db::map_sqlx)?;
+        if count == 0 {
+            return Ok(None);
+        }
+        Ok(Some(RoleFlags {
+            is_owner: row.try_get("is_owner").map_err(db::map_sqlx)?,
+            is_admin: row.try_get("is_admin").map_err(db::map_sqlx)?,
+            can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
+        }))
+    }
+
+    async fn file_projects(&self, ids: &[Uuid]) -> Result<Vec<FileProjectRow>, Cause> {
+        let rows = sqlx::query(SQL_FILE_PROJECTS)
+            .bind(ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| FileProjectRow {
+                id: row.get("id"),
+                project_id: row.get("project_id"),
+            })
+            .collect())
+    }
+
+    async fn rename_file(
+        &self,
+        file_id: Uuid,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<Option<RenamedFile>, Cause> {
+        let row = sqlx::query(
+            "UPDATE file \
+                SET name = $2, \
+                    modified_at = to_timestamp($3::bigint::double precision / 1000.0) \
+              WHERE id = $1 \
+                AND deleted_at IS NULL \
+          RETURNING id, name, \
+                    (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+                    (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms",
+        )
+        .bind(file_id)
+        .bind(name)
+        .bind(now_ms)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        row.map(|row| {
+            Ok(RenamedFile {
+                id: row.try_get("id").map_err(db::map_sqlx)?,
+                name: row.try_get("name").map_err(db::map_sqlx)?,
+                created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+                modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn delete_file(
+        &self,
+        file_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<bool, Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "UPDATE file \
+                SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
+              WHERE id = $1 \
+                AND deleted_at IS NULL \
+          RETURNING id",
+        )
+        .bind(file_id)
+        .bind(deleted_at_ms)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        if row.is_none() {
+            return Ok(false);
+        }
+
+        sqlx::query("DELETE FROM file_library_rel WHERE library_file_id = $1")
+            .bind(file_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        task::enqueue_delete_object(&mut tx, "file", file_id, deleted_at_ms, now_ms, queue)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(true)
+    }
+
+    async fn move_files(
+        &self,
+        file_ids: &[Uuid],
+        project_id: Uuid,
+        source_projects: &[Uuid],
+        now_ms: i64,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+
+        sqlx::query(SQL_MOVE_FILES)
+            .bind(project_id)
+            .bind(file_ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        let mut affected = source_projects.to_vec();
+        affected.push(project_id);
+        sqlx::query(SQL_DELETE_BROKEN_RELATIONS)
+            .bind(&affected)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        // The destination is the most recent project; each source follows ten
+        // milliseconds later, matching the `ct/plus` loop.
+        let mut modified_at_ms = now_ms;
+        for id in std::iter::once(project_id).chain(source_projects.iter().copied()) {
+            sqlx::query(
+                "UPDATE project \
+                    SET modified_at = to_timestamp($2::bigint::double precision / 1000.0) \
+                  WHERE id = $1",
+            )
+            .bind(id)
+            .bind(modified_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+            modified_at_ms = modified_at_ms.saturating_add(10);
+        }
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn file_info(&self, file_id: Uuid) -> Result<Option<FileInfoRow>, Cause> {
+        let row = sqlx::query(
+            "SELECT id FROM file \
+              WHERE id = $1 \
+                AND deleted_at IS NULL",
+        )
+        .bind(file_id)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        Ok(row.map(|row| FileInfoRow { id: row.get("id") }))
+    }
+
+    async fn team_deleted_files(
+        &self,
+        team_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Vec<DeletedFileRow>, Cause> {
+        let rows = sqlx::query(SQL_TEAM_DELETED_FILES)
+            .bind(team_id)
+            .bind(now_ms)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| DeletedFileRow {
+                id: row.get("id"),
+                revn: row.get("revn"),
+                vern: row.get("vern"),
+                project_id: row.get("project_id"),
+                created_at_ms: row.get("created_at_ms"),
+                modified_at_ms: row.get("modified_at_ms"),
+                name: row.get("name"),
+                will_be_deleted_at_ms: row.get("will_be_deleted_at_ms"),
+                thumbnail_id: row.get("thumbnail_id"),
+                row_num: row.get("row_num"),
+                team_id: row.get("team_id"),
+            })
+            .collect())
+    }
+
+    async fn permanently_delete_team_files(
+        &self,
+        team_id: Uuid,
+        ids: &[Uuid],
+        request_at_ms: i64,
+        queue: &str,
+    ) -> Result<Vec<Uuid>, Cause> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.database.begin().await?;
+        let rows = sqlx::query(SQL_DELETE_TEAM_FILES_CANDIDATES)
+            .bind(team_id)
+            .bind(ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let candidates: Vec<Uuid> = rows.into_iter().map(|row| row.get("id")).collect();
+
+        for file_id in &candidates {
+            sqlx::query(
+                "UPDATE file \
+                    SET deleted_at = \
+                        to_timestamp($2::bigint::double precision / 1000.0) \
+                  WHERE id = $1",
+            )
+            .bind(file_id)
+            .bind(request_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+            task::enqueue_delete_object(
+                &mut tx,
+                "file",
+                *file_id,
+                request_at_ms,
+                request_at_ms,
+                queue,
+            )
+            .await
+            .map_err(db::map_sqlx)?;
+        }
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(candidates)
+    }
+
+    async fn restore_deleted_team_files(
+        &self,
+        team_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<Uuid>, Cause> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.database.begin().await?;
+        let rows = sqlx::query(SQL_RESTORE_FILES_CANDIDATES)
+            .bind(team_id)
+            .bind(ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let files: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
+        if files.is_empty() {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(files);
+        }
+        let mut projects: Vec<Uuid> = rows.iter().map(|row| row.get("project_id")).collect();
+        projects.sort_unstable();
+        projects.dedup();
+
+        sqlx::query(
+            "UPDATE file SET deleted_at = NULL, has_media_trimmed = false \
+              WHERE id = ANY($1)",
+        )
+        .bind(&files)
+        .execute(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        for sql in [
+            "UPDATE file_media_object SET deleted_at = NULL WHERE file_id = ANY($1)",
+            "UPDATE file_change SET deleted_at = NULL WHERE file_id = ANY($1)",
+            "UPDATE file_data SET deleted_at = NULL WHERE file_id = ANY($1)",
+            "UPDATE file_thumbnail SET deleted_at = NULL WHERE file_id = ANY($1)",
+            "UPDATE file_tagged_object_thumbnail SET deleted_at = NULL \
+              WHERE file_id = ANY($1)",
+        ] {
+            sqlx::query(sql)
+                .bind(&files)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        sqlx::query("UPDATE project SET deleted_at = NULL WHERE id = ANY($1)")
+            .bind(&projects)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(files)
+    }
+}

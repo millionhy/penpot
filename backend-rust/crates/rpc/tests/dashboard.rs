@@ -12,7 +12,7 @@ use rpc::commands::auth::{
 };
 use rpc::commands::dashboard::{
     CommentThreadRow, DashboardCommands, DashboardStore, FontScope, FontVariantRow, ProjectRow,
-    RecentFileRow, TeamMemberRow, TeamRow,
+    RecentFileRow, SearchFileRow, TeamMemberRow, TeamRow,
 };
 use rpc::commands::templates::TemplatesCommands;
 use rpc::errors::Cause;
@@ -143,6 +143,30 @@ impl DashboardStore for Store {
             row_num: 1,
             created_at_ms: NOW,
             modified_at_ms: NOW,
+        }]))
+    }
+
+    async fn search_files(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+        search_term: Option<&str>,
+    ) -> Result<Option<Vec<SearchFileRow>>, Cause> {
+        if profile_id != PROFILE || team_id != TEAM || !self.can_read {
+            return Ok(None);
+        }
+        if search_term.is_none() {
+            return Ok(Some(Vec::new()));
+        }
+        Ok(Some(vec![SearchFileRow {
+            id: FILE,
+            revn: 7,
+            project_id: PROJECT,
+            created_at_ms: NOW - 1_000,
+            modified_at_ms: NOW,
+            name: "Landing".to_owned(),
+            is_shared: true,
+            thumbnail_id: Some(THUMBNAIL),
         }]))
     }
 
@@ -299,6 +323,19 @@ fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
     request.body(Body::empty()).expect("request")
 }
 
+fn post(uri: &str, cookie: Option<&str>, params: Value) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/transit+json");
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request
+        .body(Body::from(transit::encode(&params)))
+        .expect("request")
+}
+
 async fn send(router: &Router, request: Request<Body>) -> Response<Body> {
     router.clone().oneshot(request).await.expect("response")
 }
@@ -427,6 +464,21 @@ async fn dashboard_reads_require_a_session() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(code(&body(response).await), Some("authentication-required"));
     }
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/search-files",
+            None,
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("search-term"), Value::str("lan")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body(response).await), Some("authentication-required"));
 }
 
 #[tokio::test]
@@ -454,6 +506,118 @@ async fn recent_files_report_revision_thumbnail_and_row_number() {
         file.get_kw("modified-at").and_then(Value::as_i64),
         Some(NOW)
     );
+}
+
+#[tokio::test]
+async fn search_files_reports_the_compact_row() {
+    let router = app(true);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/search-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("search-term"), Value::str("Land")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let files = body(response).await;
+    let rows = files.items().expect("search results");
+    assert_eq!(rows.len(), 1);
+    let file = rows[0];
+    assert_eq!(file.get_kw("id").and_then(Value::as_uuid), Some(FILE));
+    assert_eq!(file.get_kw("revn").and_then(Value::as_i64), Some(7));
+    assert_eq!(
+        file.get_kw("project-id").and_then(Value::as_uuid),
+        Some(PROJECT)
+    );
+    assert_eq!(file.get_kw("name").and_then(Value::as_str), Some("Landing"));
+    assert_eq!(file.get_kw("is-shared"), Some(&Value::Bool(true)));
+    assert_eq!(
+        file.get_kw("thumbnail-id").and_then(Value::as_uuid),
+        Some(THUMBNAIL)
+    );
+    assert_eq!(
+        file.get_kw("created-at").and_then(Value::as_i64),
+        Some(NOW - 1_000)
+    );
+}
+
+#[tokio::test]
+async fn search_files_without_a_term_answers_empty() {
+    let router = app(true);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/search-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn search_files_hides_a_foreign_team() {
+    let router = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/search-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("search-term"), Value::str("Land")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/search-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::NOT_FOUND,
+        "the team check runs before the missing-term shortcut"
+    );
+}
+
+#[tokio::test]
+async fn search_files_rejects_a_term_over_250_code_units() {
+    let router = app(true);
+    let cookie = login_cookie(&router).await;
+    let term = "a".repeat(251);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/search-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("search-term"), Value::str(term)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
 }
 
 #[tokio::test]

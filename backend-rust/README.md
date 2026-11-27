@@ -9,8 +9,9 @@ M4 `session`、M5 `storage`（离线部分）、M6 `worker`（Redis 队列已验
 M7 `ws`、M9 `rpc` 鉴权接线、M10 `db`/`pg` 基础、M11 worker PG 仓储、
 M12 storage PG 仓储、M13 storage GC 执行器、M14 worker 的 `tasks-gc`/`session-gc`
 PG 服务、M15 worker 的 `run-webhook` 与 `httpclient`、M16 worker 的 `objects-gc`、
-M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板与 M21
-项目写操作完成（2026-11-26）。**
+M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板、M21
+项目写操作、M22 文件元数据写操作、M23 团队回收站、M24 文件搜索与 M25
+设置页资料写操作完成（2026-11-27）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -170,6 +171,39 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `get-project-files` 按修改时间回文件列表。权限合并团队与项目关系，
   拒绝统一为 `not-found/object-not-found`。rpc 12 条测试 + pg 1 条 live；
   workspace 501 passed + 30 ignored，浏览器已验五个命令。
+- M22 已有：文件元数据写操作。`rename-file` 只改 live 行；`delete-file`
+  写未来 `deleted_at`、清 `file_library_rel` 并在同事务入队
+  `delete-object`；`move-files` 只支持同团队移动，更新
+  `file.project_id`、清失效库关系并刷新项目时间；`get-file-info` 公开
+  且不暴露已删文件；`get-all-projects` 给文件菜单提供移动目标。权限按
+  file/team/project 三表并集。跨团队移动暂回
+  `restriction/cross-team-move-unsupported`。rpc 14 条测试 + pg 1 条
+  live；workspace 515 passed + 31 ignored；浏览器已验重命名、移动与删除。
+- M23 已有：团队回收站。`get-team-deleted-files` 要团队读权限，按
+  `sql:team-deleted-files` 回项目或文件软删行、缩略图与项目分区行号；
+  `permanently-delete-team-files` 与 `restore-deleted-team-files` 要编辑
+  权限，都在一个事务里改 `file`、五张子表与相关项目，并把进度与结束集
+  作为 SSE 帧返回；永久删除同事务入队 `delete-object`。rpc 19 条测试 +
+  pg 1 条 live；workspace 521 passed + 32 ignored；浏览器已验删除、恢复、
+  再删除与永久删除。
+- M24 已有：仪表盘文件搜索。`search-files` 走团队读权限，在团队/项目
+  可编辑项目里按 `file.name ILIKE` 搜索 live 文件，回 id/revn/
+  project-id/时间/name/is-shared/thumbnail-id，按创建时间升序；
+  `search-term` 可选且最多 250 UTF-16 码元，缺词先查权限再 204。
+  rpc dashboard 15 条 + pg dashboard live 1 条；workspace 525 passed +
+  32 ignored；浏览器 `/dashboard/search` 已出结果。
+- M25 已有：设置页资料写操作。`update-profile` 锁行后改
+  `fullname`/`lang`/`theme`，只 trim `fullname`，缺省语言与主题保持
+  原值；`update-profile-password` 校验旧密码、Passay 同口径的强度规则
+  与「邮箱当密码」，改哈希后只保留当前 `http_session_v2` 会
+  （access token 调用保留全部）；`update-profile-notifications` 整体
+  替换 `props.notifications`；`update-profile-props` 走闭集 schema、
+  合并已有 props、系统键不可写，按 verbose transit 的 UTF-8 字节
+  计上限（默认 2 MiB，可由 `PENPOT_PROFILE_PROPS_MAX_SIZE` 覆盖）。
+  rpc profile 9 条 + pg profile live 1 条；workspace 537 passed +
+  33 ignored；Chrome 已验四个设置页（资料 200、选项 200、通知 204、
+  改密 204 且旧密码错回 400）。已知偏差：改密邮件未发（模板工厂未移植）、命令未接
+  `:auth/global` 限流、`update-profile-photo`（multipart）未承接。
 - 执行计划：`PLAN.md`（里程碑 M0–M8、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 

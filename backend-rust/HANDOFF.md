@@ -11,12 +11,14 @@
 
 | 项 | 值 |
 | --- | --- |
-| HEAD（快照时） | `6267941c90` `:sparkles: Add dashboard reads to backend-rust` |
-| 工作区 | M0–M7、M9–M19 已提交；M20 内置模板与 M21 项目写操作在工作区（未提交）；`.g2-tmp/` 未跟踪 |
+| HEAD（快照时） | `:sparkles: Add file management, search and settings to backend-rust`（M22–M25） |
+| 工作区 | M0–M25 已提交；`.g2-tmp/` 与 `backend-rust/.ci-*` 临时日志未跟踪，不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
-| 阶段 B（M9–M21） | **M9 ✅（2026-11-25）**：`rpc` 的 `TokenResolver` 接 cookie/Bearer 会话令牌与 `Token` 访问令牌，16 条 auth 单测 + 10 条 oneshot，存储走 trait；**M10 ✅（2026-11-25）**：`db` 的池/命名/错误/事务助手与 `pg` 的会话、访问令牌存储，鉴权 trait 改 async；**M11 ✅（2026-11-25）**：worker 的 `PgTaskRepository` 与 `DispatchBatch` 事务边界，pg 4 条单测 + 1 条 live `#[ignore]`；**M12 ✅（2026-11-25）**：storage 的 `PgStorageRepository`，pg 4 条 storage 单测 + 1 条 live `#[ignore]`；**M13 ✅（2026-11-25）**：storage 的 `StorageGc` 三阶段执行器与 `PgStorageGcRepository`，storage 7 条单测 + 1 条 live `#[ignore]`；**M14 ✅（2026-11-25）**：`PgTasksGc` 与 `PgSessionGc`，pg 2 条单测 + 2 条 live `#[ignore]`；**M15 ✅（2026-11-26）**：`crates/httpclient` 的 SSRF 校验与 `ReqwestTransport`，`PgWebhookRunner` 写 `webhook_delivery` 并在三次失败后停用，httpclient 12 条 + pg 7 条单测 + 2 条 live `#[ignore]`；**M16 ✅（2026-11-26）**：`PgObjectsGc` 按 11 个 procedure 清理软删域对象并做 profile/team/project/file 级联与存储对象 touch，pg 6 条单测 + 1 条 live `#[ignore]`；**M17 ✅（2026-11-26）**：`crates/mailer` 的 SMTP/MIME 投递、8 个 SMTP 配置键、TLS/STARTTLS 与 AUTH，37 条测试 + 1 条 live `#[ignore]`；**M18 ✅（2026-11-26）**：`password` 的 buddy `argon2id` 校验、`login-with-password`/`get-profile`、`http_session_v2` 写入与 JWE cookie、`server` 可运行二进制，rpc 4 条 + password 6 条 + pg 1 条 live；**M19 ✅（2026-11-26）**：仪表盘最近文件/字体变体/团队成员/未读评论线程四条只读命令接真实 PG，rpc 6 条 + pg 5 条单测 + 1 条 live；**M20 ✅（2026-11-26）**：`get-builtin-templates` 编译期读 `backend/resources/app/onboarding.edn`，严格 EDN 子集解析，解析 4 条单测 + 路由 1 条；**M21 ✅（2026-11-26）**：`create-project`/`update-project-pin`/`rename-project`/`delete-project`/`get-project-files` 接真实 PG，rpc 12 条 + pg 1 条 live，删除与 `delete-object` 任务同事务，`deletion-delay` 默认 7 天；M8 不交付；C1/C2 真实向量与应答语料待 devenv |
-| `rewrite.md` | §7.96 为 G5 收口记录，§7.100 为 backend-rust M3，§7.101 为 M4，§7.102 为 M5，§7.103 为 M6，§7.104 为 M7，§7.105 为 M7 Redis 适配器，§7.106 为 M6 Redis 队列，§7.107 为 M9 鉴权接线，§7.108 为 M10 `db`/`pg`，§7.109 为 M11 worker PG 仓储，§7.110 为 M12 storage PG 仓储，§7.111 为 M13 storage GC 执行器，§7.112 为 M14 `tasks-gc`/`session-gc` 服务，§7.113 为 M15 `run-webhook`，§7.114 为 M16 `objects-gc` 服务，§7.115 为 M17 `sendmail`，§7.116 为 M18 登录纵切，§7.117 为 M19 仪表盘只读命令，§7.118 为 M20 内置模板，§7.119 为 M21 项目写操作；里程碑状态见本文与 `PLAN.md` |
+| 阶段 B（M9–M24） | **M9 ✅（2026-11-25）**：`rpc` 的 `TokenResolver` 接 cookie/Bearer 会话令牌与 `Token` 访问令牌，16 条 auth 单测 + 10 条 oneshot，存储走 trait；**M10 ✅（2026-11-25）**：`db` 的池/命名/错误/事务助手与 `pg` 的会话、访问令牌存储，鉴权 trait 改 async；**M11 ✅（2026-11-25）**：worker 的 `PgTaskRepository` 与 `DispatchBatch` 事务边界，pg 4 条单测 + 1 条 live `#[ignore]`；**M12 ✅（2026-11-25）**：storage 的 `PgStorageRepository`，pg 4 条 storage 单测 + 1 条 live `#[ignore]`；**M13 ✅（2026-11-25）**：storage 的 `StorageGc` 三阶段执行器与 `PgStorageGcRepository`，storage 7 条单测 + 1 条 live `#[ignore]`；**M14 ✅（2026-11-25）**：`PgTasksGc` 与 `PgSessionGc`，pg 2 条单测 + 2 条 live `#[ignore]`；**M15 ✅（2026-11-26）**：`crates/httpclient` 的 SSRF 校验与 `ReqwestTransport`，`PgWebhookRunner` 写 `webhook_delivery` 并在三次失败后停用，httpclient 12 条 + pg 7 条单测 + 2 条 live `#[ignore]`；**M16 ✅（2026-11-26）**：`PgObjectsGc` 按 11 个 procedure 清理软删域对象并做 profile/team/project/file 级联与存储对象 touch，pg 6 条单测 + 1 条 live `#[ignore]`；**M17 ✅（2026-11-26）**：`crates/mailer` 的 SMTP/MIME 投递、8 个 SMTP 配置键、TLS/STARTTLS 与 AUTH，37 条测试 + 1 条 live `#[ignore]`；**M18 ✅（2026-11-26）**：`password` 的 buddy `argon2id` 校验、`login-with-password`/`get-profile`、`http_session_v2` 写入与 JWE cookie、`server` 可运行二进制，rpc 4 条 + password 6 条 + pg 1 条 live；**M19 ✅（2026-11-26）**：仪表盘最近文件/字体变体/团队成员/未读评论线程四条只读命令接真实 PG，rpc 6 条 + pg 5 条单测 + 1 条 live；**M20 ✅（2026-11-26）**：`get-builtin-templates` 编译期读 `backend/resources/app/onboarding.edn`，严格 EDN 子集解析，解析 4 条单测 + 路由 1 条；**M21 ✅（2026-11-26）**：`create-project`/`update-project-pin`/`rename-project`/`delete-project`/`get-project-files` 接真实 PG，rpc 12 条 + pg 1 条 live，删除与 `delete-object` 任务同事务，`deletion-delay` 默认 7 天；**M22 ✅（2026-11-26）**：`rename-file`/`delete-file`/`move-files`/`get-file-info`/`get-all-projects` 接真实 PG，rpc 14 条 + pg 1 条 live，文件权限三表并集，删除同事务清库关系并入队，跨团队移动暂拒；**M23 ✅（2026-11-27）**：`get-team-deleted-files`/`permanently-delete-team-files`/`restore-deleted-team-files` 接真实 PG，rpc 5 条新测 + pg 1 条 live，列表读权限、写命令编辑权限，删除同事务入队，恢复清 file/五张子表/项目，两条写命令回 SSE progress/end；**M24 ✅（2026-11-27）**：`search-files` 接真实 PG，团队读权限，可编辑项目过滤，`ILIKE` 名称搜索，返回缩略图与时间，缺词先验权限再 204，rpc 4 条新测 + pg dashboard live 扩展；M8 不交付；C1/C2 真实向量与应答语料待 devenv |
+| `rewrite.md` | §7.96 为 G5 收口记录，§7.100 为 backend-rust M3，§7.101 为 M4，§7.102 为 M5，§7.103 为 M6，§7.104 为 M7，§7.105 为 M7 Redis 适配器，§7.106 为 M6 Redis 队列，§7.107 为 M9 鉴权接线，§7.108 为 M10 `db`/`pg`，§7.109 为 M11 worker PG 仓储，§7.110 为 M12 storage PG 仓储，§7.111 为 M13 storage GC 执行器，§7.112 为 M14 `tasks-gc`/`session-gc` 服务，§7.113 为 M15 `run-webhook`，§7.114 为 M16 `objects-gc` 服务，§7.115 为 M17 `sendmail`，§7.116 为 M18 登录纵切，§7.117 为 M19 仪表盘只读命令，§7.118 为 M20 内置模板，§7.119 为 M21 项目写操作，§7.120 为 M22 文件元数据写操作，§7.121 为 M23 团队回收站，§7.122 为 M24 文件搜索；里程碑状态见本文与 `PLAN.md` |
+
+| 阶段 B（M25） | **M25 ✅（2026-11-27）**：`update-profile`/`update-profile-password`/`update-profile-notifications`/`update-profile-props` 接真实 PG，锁行后改资料、验旧密码与 Passay 强度、整体替换通知、闭集 props 合并（默认 2 MiB，`PENPOT_PROFILE_PROPS_MAX_SIZE` 可覆盖）；改密只保留当前 `http_session_v2` 会话。rpc profile 9 条 + pg profile live 1 条；workspace 537 passed + 33 ignored；记录见 `rewrite.md` §7.123。已知偏差：改密邮件未发、无限流、photo 未接 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
@@ -64,7 +66,7 @@ indexmap 2.14.2 / tracing 0.1.44 / thiserror 2.0.21 / proptest 1.11 / aws-sdk-s3
 base64 0.23.1 / mime / url / hex` 为旧机清单。当前机器实测 M0–M7 实际声明的依赖均可离线构建。
 `redis 0.27.6` 已联网拉取一次并锁进 `Cargo.lock`。依赖只选已验证版本并**提交 `Cargo.lock`**。
 
-**B. 已完成切片 = M0 + M1 的 T1.1–T1.6（离线部分）+ M2 + M3 + M4 + M5 + M6 + M7 + M9 + M10 + M11 + M12 + M13 + M14 + M15 + M16 + M17 + M18 + M19 + M20 + M21**
+**B. 已完成切片 = M0 + M1 的 T1.1–T1.6（离线部分）+ M2 + M3 + M4 + M5 + M6 + M7 + M9 + M10 + M11 + M12 + M13 + M14 + M15 + M16 + M17 + M18 + M19 + M20 + M21 + M22 + M23 + M24**
 
 - M18：`crates/password`（buddy 六段 `argon2id`）、`crates/rpc/src/commands/auth.rs`
   （`login-with-password`/`get-profile`）、`crates/pg/src/profile.rs`
@@ -98,6 +100,39 @@ base64 0.23.1 / mime / url / hex` 为旧机清单。当前机器实测 M0–M7 �
   `deletion-delay`（默认 7 天）。rpc 12 条测试、pg 1 条 live 往返；
   workspace 501 passed + 30 ignored；fmt/clippy/build/doc 全绿。
   浏览器已验新建、内联重命名、置顶、删除与 `/dashboard/files`。
+
+- M22：`crates/rpc/src/commands/files.rs` 与 `crates/pg/src/files.rs`
+  承接 `rename-file`、`delete-file`、`move-files`、`get-file-info`；
+  `projects.rs` 补 `get-all-projects`（文件菜单的移动目标）。文件权限按
+  `file_profile_rel`、`team_profile_rel`、`project_profile_rel` 三表并集，
+  owner/admin/can-edit 任一可写；拒绝统一回 `not-found/object-not-found`。
+  改名只碰 live 行；删除写未来 `deleted_at`、清 `file_library_rel` 并在
+  同事务入队 `delete-object`；同团队移动重指 `file.project_id`、清失效库
+  关系并更新源/目标项目的 `modified_at`。跨团队移动暂回
+  `restriction/cross-team-move-unsupported`，等团队与文件 feature
+  兼容表移植。改名/删除不发 `:file-deleted` msgbus。rpc 14 条测试、
+  pg 1 条 live 往返；workspace 515 passed + 31 ignored；
+  fmt/clippy/build/doc 全绿。浏览器已验重命名、同团队移动与删除。
+
+- M23：`crates/rpc/src/commands/files.rs` 与 `crates/pg/src/files.rs` 补
+  `get-team-deleted-files`、`permanently-delete-team-files`、
+  `restore-deleted-team-files`。列表要团队读权限；两条写命令要编辑权限。
+  列表按 `sql:team-deleted-files` 带缩略图与项目分区行号；立即删除只取
+  本团队 live 文件，写 `deleted_at = request-at` 并在同事务入队
+  `delete-object`；恢复清 `file`、五张子表与相关项目的删除标记。两条写
+  命令都回 `progress` 帧加 `end` id set。rpc 19 条测试、pg 1 条 live
+  往返；workspace 521 passed + 32 ignored；fmt/clippy/build/doc 全绿。
+  Chrome 已验 `/dashboard/deleted` 的删除、恢复、再删除与永久删除。
+
+- M24：`crates/rpc/src/commands/dashboard.rs` 与
+  `crates/pg/src/dashboard.rs` 补 `search-files`。团队读权限；SQL 在
+  团队关系与项目关系里取 owner/admin/can-edit 的项目，只在 live 文件名上
+  做 `ILIKE`，按创建时间升序，返回 revn、项目、时间、共享标记与
+  `thumbnail-id`。`search-term` 可选且按 UTF-16 计长不超过 250；缺词
+  仍先查团队权限再回 204，越权团队回 `not-found/object-not-found`。
+  rpc dashboard 15 条、pg dashboard live 1 条；workspace 525 passed +
+  32 ignored；fmt/clippy/build/doc 全绿。Chrome 已验
+  `/dashboard/search` 出结果。
 
 - M0：workspace（`members = ["crates/*"]`、`[workspace.dependencies]` 锁版）、`rust-toolchain.toml`（用 `stable`，
   别把 channel 钉死到具体小版本）、`.gitignore`（`target/`、`fixtures/online/`）、`backend-rust/Makefile`
@@ -232,6 +267,9 @@ base64 0.23.1 / mime / url / hex` 为旧机清单。当前机器实测 M0–M7 �
 - **GET 只允许 `get-` 前缀**，否则 `restriction/method-not-allowed`；该检查早于命令查找，
   所以 `GET` 未知的非 `get-` 名字也是 405。未知的 `get-` 命令 → `:not-found`
 - 身份优先级：`::session/profile-id` → `::actoken/profile-id` → `auth key-id`（有 key-id 无身份 = 匿名 `uuid/zero`）
+- `Identity.auth_session_id` 存 `http_session_v2.id`（只有会话令牌才有）；它和
+  `CommandContext.session_id`（客户端 `x-session-id` 标签页 id）不是一回事，
+  `update-profile-password` 靠它保留当前会话、删除其余会话
 - `nil` → **204**；`::http/status`/`::http/headers` 挂在 meta；stream 缺 content-type 补 `application/octet-stream`；SSE 独立分支
 - 中间件**必须同序**：`authentication → params-validation → nitrate-sso → audit → rlimit → metrics → climit → retry → cond → db-transaction`
 - 错误 body = `ex-data`（`:type/:code/:hint/…`）；状态映射 401/403/405/400/409/413/**429 `:rate-limit`**/404/500/503（两条 nitrate）
