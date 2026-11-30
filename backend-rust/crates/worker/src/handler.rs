@@ -1,4 +1,4 @@
-//! Task handler registry and the eleven Penpot task adapters.
+//! Task handler registry and the twelve Penpot task adapters.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -7,10 +7,12 @@ use transit::{Map, Value};
 
 use crate::{
     audit::{AuditLogArchiveHandler, AuditLogGcHandler},
+    telemetry::TelemetryHandler,
     AuditArchiveSink, AuditLogTasks, HandlerFailure, HandlerResult, ServiceError, Task,
-    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
-    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
-    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    TelemetryEventSink, TelemetryTasks, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC,
+    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
+    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    TASK_TELEMETRY,
 };
 
 /// One executable task handler.
@@ -136,7 +138,7 @@ pub trait StorageGcTasks: Send + Sync {
     async fn deleted(&self) -> std::result::Result<u64, ServiceError>;
 }
 
-/// Dependencies for the eleven offline Penpot tasks.
+/// Dependencies for the twelve offline Penpot tasks.
 #[derive(Clone)]
 pub struct PenpotTaskServices {
     /// `sendmail` handler.
@@ -157,9 +159,17 @@ pub struct PenpotTaskServices {
     pub audit_log: Arc<dyn AuditLogTasks>,
     /// Outbound destination used by `audit-log-archive`.
     pub audit_archive: Arc<dyn AuditArchiveSink>,
+    /// `telemetry` event buffer.
+    pub telemetry: Arc<dyn TelemetryTasks>,
+    /// Outbound destination used by `telemetry`.
+    pub telemetry_sink: Arc<dyn TelemetryEventSink>,
+    /// Whether the `telemetry` flag is active.
+    pub telemetry_enabled: bool,
+    /// Whether the `audit-log` flag is active.
+    pub audit_log_enabled: bool,
 }
 
-/// Build the eleven handlers registered by the Clojure worker.
+/// Build the twelve handlers registered by the Clojure worker.
 #[must_use]
 pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
     let mut registry = TaskRegistry::new();
@@ -228,6 +238,15 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         TASK_AUDIT_LOG_GC,
         AuditLogGcHandler {
             service: services.audit_log,
+        },
+    );
+    registry.register(
+        TASK_TELEMETRY,
+        TelemetryHandler {
+            service: services.telemetry,
+            sink: services.telemetry_sink,
+            enabled: services.telemetry_enabled,
+            audit_log_enabled: services.audit_log_enabled,
         },
     );
     registry

@@ -5870,6 +5870,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.175 本轮（2026-12-01，第一百七十四批：backend-rust M77 telemetry 事件发送）
+
+- 目标：把 M75 写入 `telemetry:*` 的事件行批量送到 telemetry 端点，
+  并限制缓冲区长度。
+- 处理器：新增 `worker::telemetry::TelemetryHandler`。任务的 `send?`
+  默认 true，`enabled?` 默认取 `telemetry` flag；关闭时直接完成。
+  开启后先删 7 天前的 telemetry 行，再按 10,000 行取批、发送、
+  成功后删批，直到空批。`audit-log` flag 开启时只做清理，不发送
+  事件，与 Clojure 的分流一致。发送失败立即停，行留在库里。
+- 存储：`pg::PgTelemetryTasks` 用 `source LIKE 'telemetry:%'` 取行，
+  props/context 解 Transit；`delete_batch` 按 id 删除。
+  `instance_id()` 从 `server_prop` 读 `instance-id` 的 Transit UUID。
+- 发送端：`server::telemetry::TelemetryHttpSink` 组
+  `{"type":"telemetry-events","version":...,"instance-id":...,"events":[...]}`，
+  事件含 name/type/source/tracked-at/profile-id/props/context；
+  status ≤ 206 算成功。Transit 值转为普通 JSON，keyword 键去掉冒号，
+  UUID 用字符串，Instant 用 RFC 3339。端点由部署配置，仍用
+  `SsrfPolicy::unrestricted()`。
+- 排期：`telemetry` cron 固定注册在 `0 30 */3,23 * * ?`，与
+  Clojure 的 entries 一致。
+- 测试：worker 4 条（多批发送与删除、拒绝保留、audit-log 模式、
+  `send?` 关闭）；server 2 条 JSON 契约（206 成功、207 失败）；
+  pg 1 条 `#[ignore]` live（7 天清理、取批、删批）。workspace
+  929 passed + 64 ignored；fmt 与 clippy（all targets, `-D warnings`）
+  通过。
+- 已知偏差：Clojure 的 legacy 聚合报告与“仅订阅邮箱”分支未移植；
+  启动后的 0–10 秒随机延迟未移植；payload 的 version 用 crate 版本
+  `0.1.0`，不是 Clojure 的完整构建版本；真实 telemetry 端点未实跑。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

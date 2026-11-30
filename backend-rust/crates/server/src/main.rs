@@ -14,6 +14,7 @@
 //! default.
 
 mod audit_archive;
+mod telemetry;
 mod worker_runtime;
 mod ws_runtime;
 

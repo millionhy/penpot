@@ -1398,9 +1398,11 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `audit-log-archive` 在事务里按 128 行取未归档分块，交给 Nexus sink
 发送，204 后才写 `archived_at`；目标拒绝时保留原行。
 `audit-log-gc` 删除已归档行。两条 cron 只在 `nexus` 且 URI 与共享 key
-都齐备时注册；`admin-console` 的 nitrate 分支尚未移植。下一步可补
-`telemetry` 事件批量发送，或浏览器两标签页联调（需要 PG 与前端 dev
-server）。
+都齐备时注册；`admin-console` 的 nitrate 分支尚未移植。M77 补了
+`telemetry` 事件发送：先删 7 天前的 `telemetry:*` 行，再按 10,000 行
+取批，POST JSON 成功后删批；`audit-log` flag 开启时只清理不发送。
+发送端从 `server_prop` 读实例 id。下一步可补 Clojure 的 legacy 聚合
+报告，或浏览器两标签页联调（需要 PG 与前端 dev server）。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

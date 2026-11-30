@@ -15,7 +15,7 @@ use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
 use pg::{
     PgAuditTasks, PgCronLock, PgDeleteObject, PgObjectsGc, PgSessionGc, PgStorageGcRepository,
-    PgStorageGcTasks, PgTaskRepository, PgTasksGc, PgWebhookRunner,
+    PgStorageGcTasks, PgTaskRepository, PgTasksGc, PgTelemetryTasks, PgWebhookRunner,
 };
 use session::CookiePolicy;
 use storage::{FsStore, S3Config, S3Store, StorageGc};
@@ -24,10 +24,11 @@ use tokio::task::JoinHandle;
 use worker::{
     penpot_cron_entries, penpot_registry, task_queue, AuditArchiveSink, CronScheduleConfig,
     CronScheduler, Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue, Runner,
-    RunnerConfig,
+    RunnerConfig, TelemetryEventSink,
 };
 
 use crate::audit_archive::{DisabledAuditArchiveSink, NexusAuditArchiveSink};
+use crate::telemetry::TelemetryHttpSink;
 
 /// Queue name used by the general runner pool.
 const DEFAULT_QUEUE: &str = "default";
@@ -93,16 +94,10 @@ impl WorkerRuntime {
         let queue = Arc::new(RedisTaskQueue::connect(config.redis_uri()).await?);
         let storage_gc = storage_gc_runner(config, database).await?;
         let audit_enabled = audit_archive_enabled(config);
-        let audit_archive: Arc<dyn AuditArchiveSink> = if audit_enabled {
-            Arc::new(NexusAuditArchiveSink::new(
-                Arc::new(NexusAuditArchiveSink::transport()),
-                config.audit_log_archive_uri().unwrap_or_default(),
-                config.nexus_shared_key().unwrap_or_default(),
-                config.public_uri(),
-            ))
-        } else {
-            Arc::new(DisabledAuditArchiveSink)
-        };
+        let audit_archive = audit_archive_sink(config, audit_enabled);
+        let (telemetry_tasks, telemetry_sink) = telemetry_services(config, database).await;
+        let telemetry_enabled = config.flags().contains("telemetry");
+        let audit_log_enabled = config.flags().contains("audit-log");
         let registry = penpot_registry(PenpotTaskServices {
             sendmail: Arc::new(SmtpMailer::from_config(config)),
             delete_object: Arc::new(PgDeleteObject::new(database.clone())),
@@ -120,6 +115,10 @@ impl WorkerRuntime {
             storage_gc: Arc::new(PgStorageGcTasks::new(storage_gc)),
             audit_log: Arc::new(PgAuditTasks::new(database.clone())),
             audit_archive,
+            telemetry: telemetry_tasks,
+            telemetry_sink,
+            telemetry_enabled,
+            audit_log_enabled,
         });
 
         let cron = CronScheduler::new(
@@ -199,6 +198,41 @@ impl WorkerRuntime {
             }
         }
     }
+}
+
+fn audit_archive_sink(config: &Config, enabled: bool) -> Arc<dyn AuditArchiveSink> {
+    if enabled {
+        Arc::new(NexusAuditArchiveSink::new(
+            Arc::new(NexusAuditArchiveSink::transport()),
+            config.audit_log_archive_uri().unwrap_or_default(),
+            config.nexus_shared_key().unwrap_or_default(),
+            config.public_uri(),
+        ))
+    } else {
+        Arc::new(DisabledAuditArchiveSink)
+    }
+}
+
+/// Telemetry buffer plus the HTTP sink that carries the persisted instance id.
+async fn telemetry_services(
+    config: &Config,
+    database: &Database,
+) -> (Arc<PgTelemetryTasks>, Arc<dyn TelemetryEventSink>) {
+    let tasks = Arc::new(PgTelemetryTasks::new(database.clone()));
+    let instance_id = match tasks.instance_id().await {
+        Ok(instance_id) => instance_id,
+        Err(error) => {
+            tracing::warn!(%error, "telemetry instance id is unavailable");
+            None
+        }
+    };
+    let sink: Arc<dyn TelemetryEventSink> = Arc::new(TelemetryHttpSink::new(
+        Arc::new(TelemetryHttpSink::transport()),
+        config.telemetry_uri(),
+        env!("CARGO_PKG_VERSION"),
+        instance_id,
+    ));
+    (tasks, sink)
 }
 
 /// Whether the Nexus archive path has everything it needs.

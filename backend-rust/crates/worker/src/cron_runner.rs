@@ -18,7 +18,7 @@ use crate::{
     CronEntry, HandlerFailure, Result, SubmitOptions, Task, TaskRegistry, DEFAULT_MAX_RETRIES,
     DEFAULT_PRIORITY, DEFAULT_QUEUE, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_OBJECTS_GC,
     TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC,
-    TASK_TASKS_GC,
+    TASK_TASKS_GC, TASK_TELEMETRY,
 };
 
 /// Durable cron rows used to serialise one entry across nodes.
@@ -225,8 +225,8 @@ fn log_failure(entry: &str, failure: &HandlerFailure) {
 ///
 /// The two audit entries run every five minutes, offset from each other, and
 /// are opt-in because the Clojure system only registers them when `nexus` or
-/// `admin-console` is active. `file-gc-scheduler` and `telemetry` are left out
-/// until their handlers are ported.
+/// `admin-console` is active. `file-gc-scheduler` is left out until its
+/// handler is ported.
 ///
 /// # Errors
 ///
@@ -244,6 +244,11 @@ pub fn penpot_cron_entries(include_audit: bool) -> Result<Vec<CronEntry>> {
     .into_iter()
     .map(|task| CronEntry::new(task, DAILY, Map::new()))
     .collect::<Result<_>>()?;
+    entries.push(CronEntry::new(
+        TASK_TELEMETRY,
+        "0 30 */3,23 * * ?",
+        Map::new(),
+    )?);
     if include_audit {
         entries.push(CronEntry::new(
             TASK_AUDIT_LOG_ARCHIVE,
@@ -431,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn penpot_entries_cover_the_six_daily_tasks() {
+    fn penpot_entries_cover_the_daily_tasks_and_telemetry() {
         let entries = penpot_cron_entries(false).unwrap();
         let names: Vec<_> = entries.iter().map(|entry| entry.task.as_str()).collect();
         assert_eq!(
@@ -443,11 +448,13 @@ mod tests {
                 TASK_STORAGE_GC_TOUCHED,
                 TASK_STORAGE_PENDING_GC,
                 TASK_TASKS_GC,
+                TASK_TELEMETRY,
             ]
         );
         assert!(entries
             .iter()
-            .all(|entry| entry.cron.as_str() == "0 0 0 * * ?"));
+            .all(|entry| entry.task == TASK_TELEMETRY || entry.cron.as_str() == "0 0 0 * * ?"));
+        assert_eq!(entries.last().unwrap().cron.as_str(), "0 30 */3,23 * * ?");
     }
 
     #[test]

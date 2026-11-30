@@ -102,6 +102,8 @@
 
 | 阶段 B（M76） | **M76 ✅（2026-12-01）**：审计归档与清理。`worker::audit` 新增归档/GC 边界：按 128 行取块，sink 接受后才继续，批间停 100ms。`pg::PgAuditTasks` 在事务里 `FOR UPDATE SKIP LOCKED` 取未归档行，成功发送后写 `archived_at`，失败回滚；`audit-log-gc` 删除已归档行，旧行空字段有回退。`server::audit_archive::NexusAuditArchiveSink` 发 Transit JSON，204 才算成功；新增 `SsrfPolicy::unrestricted()` 供部署配置 URI 使用。cron 增加五分钟归档/GC 两条，只有 `nexus` + URI + 共享 key 才启用。worker/server/config/pg 共 9 条新测试（pg 1 条 `#[ignore]` live）；workspace 922 passed + 63 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.174。已知偏差：nitrate/admin-console 分支未移植、真实 Nexus 未验、`telemetry`/`file-gc-scheduler` 仍缺 |
 
+| 阶段 B（M77） | **M77 ✅（2026-12-01）**：telemetry 事件发送。`worker::telemetry::TelemetryHandler` 先删 7 天前的 `telemetry:*` 行，再按 10,000 行取批，POST 成功后删批；`audit-log` flag 开启时只清理；`send?`/`enabled?` 支持任务覆盖。`pg::PgTelemetryTasks` 负责清理、取批、删批并从 `server_prop` 读实例 id。`server::telemetry::TelemetryHttpSink` 组 `telemetry-events` JSON，status ≤ 206 算成功，Transit 值转普通 JSON。`telemetry` cron 固定在 `0 30 */3,23 * * ?`。worker/server/pg 共 7 条新测试（pg 1 条 `#[ignore]` live）；workspace 929 passed + 64 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.175。已知偏差：legacy 聚合报告与订阅邮箱分支未移植、无随机启动延迟、version 用 crate 版本、真实端点未验 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

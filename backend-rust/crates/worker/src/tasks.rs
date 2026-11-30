@@ -22,9 +22,11 @@ pub const TASK_STORAGE_GC_DELETED: &str = "storage-gc-deleted";
 pub const TASK_AUDIT_LOG_ARCHIVE: &str = "audit-log-archive";
 /// Delete audit-log rows already marked as archived.
 pub const TASK_AUDIT_LOG_GC: &str = "audit-log-gc";
+/// Ship anonymous telemetry event rows and prune the buffer.
+pub const TASK_TELEMETRY: &str = "telemetry";
 
 /// Handlers that do not require the Fressian file-data layer.
-pub const PENPOT_TASK_NAMES: [&str; 11] = [
+pub const PENPOT_TASK_NAMES: [&str; 12] = [
     TASK_SENDMAIL,
     TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
@@ -36,6 +38,7 @@ pub const PENPOT_TASK_NAMES: [&str; 11] = [
     TASK_STORAGE_GC_DELETED,
     TASK_AUDIT_LOG_ARCHIVE,
     TASK_AUDIT_LOG_GC,
+    TASK_TELEMETRY,
 ];
 
 /// Delete old task rows. The service binds a PostgreSQL interval.

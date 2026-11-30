@@ -10,9 +10,10 @@ use uuid::Uuid;
 use worker::{
     penpot_registry, AuditArchiveSink, AuditLogEvent, AuditLogTasks, DeleteObject, HandlerResult,
     Mailer, ObjectsGc, PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks, SubmitOptions,
-    Task, TasksGc, WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT,
-    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
-    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    Task, TasksGc, TelemetryEvent, TelemetryEventSink, TelemetryTasks, WebhookRunner,
+    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
+    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
 };
 
 #[derive(Default)]
@@ -218,6 +219,45 @@ impl AuditArchiveSink for FakeAuditArchive {
     }
 }
 
+#[derive(Default)]
+struct FakeTelemetry {
+    gc: Mutex<usize>,
+    deleted: Mutex<usize>,
+}
+
+#[async_trait]
+impl TelemetryTasks for FakeTelemetry {
+    async fn gc(&self) -> std::result::Result<u64, ServiceError> {
+        *self
+            .gc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        Ok(0)
+    }
+
+    async fn fetch_batch(&self) -> std::result::Result<Vec<TelemetryEvent>, ServiceError> {
+        Ok(Vec::new())
+    }
+
+    async fn delete_batch(&self, ids: &[Uuid]) -> std::result::Result<u64, ServiceError> {
+        *self
+            .deleted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += ids.len();
+        Ok(ids.len() as u64)
+    }
+}
+
+#[derive(Default)]
+struct FakeTelemetrySink;
+
+#[async_trait]
+impl TelemetryEventSink for FakeTelemetrySink {
+    async fn send(&self, _events: &[TelemetryEvent]) -> std::result::Result<bool, ServiceError> {
+        Ok(true)
+    }
+}
+
 struct Services {
     mailer: Arc<FakeMailer>,
     delete_object: Arc<FakeDeleteObject>,
@@ -228,6 +268,7 @@ struct Services {
     storage_gc: Arc<FakeStorageGc>,
     audit_log: Arc<FakeAuditLog>,
     audit_archive: Arc<FakeAuditArchive>,
+    telemetry: Arc<FakeTelemetry>,
 }
 
 impl Services {
@@ -242,6 +283,7 @@ impl Services {
             storage_gc: Arc::new(FakeStorageGc::default()),
             audit_log: Arc::new(FakeAuditLog::default()),
             audit_archive: Arc::new(FakeAuditArchive::default()),
+            telemetry: Arc::new(FakeTelemetry::default()),
         }
     }
 
@@ -256,6 +298,10 @@ impl Services {
             storage_gc: self.storage_gc.clone(),
             audit_log: self.audit_log.clone(),
             audit_archive: self.audit_archive.clone(),
+            telemetry: self.telemetry.clone(),
+            telemetry_sink: Arc::new(FakeTelemetrySink),
+            telemetry_enabled: true,
+            audit_log_enabled: false,
         }
     }
 }
@@ -312,7 +358,8 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
             TASK_STORAGE_GC_DELETED,
             TASK_STORAGE_GC_TOUCHED,
             TASK_STORAGE_PENDING_GC,
-            TASK_TASKS_GC
+            TASK_TASKS_GC,
+            TASK_TELEMETRY
         ]
     );
 }
@@ -474,6 +521,10 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         storage_gc: Arc::new(FakeStorageGc::default()),
         audit_log: Arc::new(FakeAuditLog::default()),
         audit_archive: Arc::new(FakeAuditArchive::default()),
+        telemetry: Arc::new(FakeTelemetry::default()),
+        telemetry_sink: Arc::new(FakeTelemetrySink),
+        telemetry_enabled: true,
+        audit_log_enabled: false,
     };
     let registry = penpot_registry(services);
 
@@ -589,4 +640,16 @@ async fn audit_log_gc_runs_once() {
     .expect("handler");
 
     assert_eq!(*services.audit_log.gc.lock().expect("lock"), 1);
+}
+
+#[tokio::test]
+async fn telemetry_runs_gc_once() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+
+    invoke(&registry, TASK_TELEMETRY, &task(TASK_TELEMETRY, Map::new()))
+        .await
+        .expect("handler");
+
+    assert_eq!(*services.telemetry.gc.lock().expect("lock"), 1);
 }
