@@ -243,6 +243,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   按 TTF/OTF/WOFF2/WOFF 取第一个已存文件，读存储对象的 content-type
   生成 `{id, uri, name}`；`uri` 指向 `{public-uri}/assets/by-id/{id}`，
   文件名由家族、字重、可选斜体与扩展名拼成。
+- M102 已有：`download-font-family`。按 font-id 取全部 live variant，
+  把每个变体按格式偏好读成 ZIP 条目（stored 方法，自写 CRC-32 与
+  目录结构），写进 `tempfile` 桶保留 30 分钟，回
+  `{id, uri, name}`；`name` 为 `家族.zip`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -1486,8 +1486,11 @@ variant（含软删行），两个删除写 `now + deletion-delay` 的逻辑删�
 M101 补了 `download-font`：按 TTF/OTF/WOFF2/WOFF 取第一个已存文件，
 用存储对象的 content-type 生成文件名，回
 `{id, uri, name}`，uri 指向 nginx 的
-`/assets/by-id/<id>`。下一步补 `download-font-family` 的 ZIP 打包，
-再盘快照创建/恢复；`clone-template` 仍依赖 binfile。
+`/assets/by-id/<id>`。M102 补了 `download-font-family`：按 font-id
+取全部 live variant，把每个变体按格式偏好读成条目，用自写的
+stored ZIP 写入器打包，存 `tempfile` 桶 30 分钟并回
+`{id, uri, name}`。下一步补快照创建/恢复；`clone-template` 仍依赖
+binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

@@ -152,6 +152,8 @@
 
 | 阶段 B（M101） | **M101 ✅（2026-12-01）**：`download-font`。按 id 取 live variant，要求团队读权限；按 TTF/OTF/WOFF2/WOFF 取第一个已存文件，用 `FontAssetStore` 读存储对象的 content-type（`StorageFileBlobs` 实现），生成 `{id, uri, name}`，uri 为 `{public-uri}/assets/by-id/{id}`，文件名含家族、字重、可选斜体与 `mtype->extension` 后缀。缺失对象或文件回 404，未装配存储回 `media-storage-unsupported`。rpc 路由 6 条 + 单元 1 条；workspace 1040 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.199。已知偏差：`download-font-family` ZIP 打包与组织 owner 读兜底未接，未跑对象存储 live |
 
+| 阶段 B（M102） | **M102 ✅（2026-12-01）**：`download-font-family`。按 font-id 取全部 live variant（跨团队，与 Clojure 一致），用第一条的 team 做读权限检查；每个变体按 TTF/OTF/WOFF2/WOFF 取文件，读字节后用自写的 stored-method ZIP 写入器（local header + central directory + EOCD，CRC-32 自实现，文件名 UTF-8 标志）打包，存 `tempfile` 桶 30 分钟并回 `{id, uri, name}`。rpc 路由 4 条 + zipfile 单元 2 条；workspace 1046 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.200。已知偏差：不支持 ZIP64、条目不写修改时间、组织 owner 读兜底未接，未跑对象存储 live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

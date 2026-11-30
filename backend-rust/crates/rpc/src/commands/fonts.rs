@@ -19,9 +19,12 @@
 //! OTF, WOFF2, then WOFF), reads its content type and answers the
 //! `{id, uri, name}` map the fonts page downloads from.
 //!
+//! `download-font-family` packs every live variant of one font id into a
+//! stored-method ZIP, saves it in the `tempfile` bucket for 30 minutes and
+//! answers the same `{id, uri, name}` shape.
+//!
 //! Out of scope: `create-font-variant` (chunked upload plus media
-//! processing), `download-font-family` (a zip of every variant) and the
-//! audit/webhook events.
+//! processing) and the audit/webhook events.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,7 +42,11 @@ use crate::response::CommandResult;
 
 use super::dashboard::FontVariantRow;
 use super::projects::RoleFlags;
+use super::zipfile::store_zip;
 use super::{authentication_required, cause, not_found, params_validation};
+
+/// `ct/in-future {:minutes 30}` of the temporary family archive.
+pub const FONT_ZIP_TTL_MS: i64 = 30 * 60 * 1000;
 
 /// `types.font/schema:font-family`: `::sm/text {:max 250}` plus the
 /// `[\p{L}\d _.-]+` full match.
@@ -87,6 +94,10 @@ pub trait FontStore: Send + Sync {
     /// `db/get :team-font-variant {:id id}`: one live variant, `None` when
     /// the row is missing or soft deleted.
     async fn font_variant(&self, id: Uuid) -> Result<Option<FontVariantRow>, Cause>;
+
+    /// Live variants of one font id across teams, like the Clojure
+    /// `db/query :team-font-variant {:font-id font-id :deleted-at nil}`.
+    async fn font_family(&self, font_id: Uuid) -> Result<Vec<FontVariantRow>, Cause>;
 }
 
 /// Content-type lookups for stored font files. The server implements this
@@ -94,6 +105,16 @@ pub trait FontStore: Send + Sync {
 #[async_trait]
 pub trait FontAssetStore: Send + Sync {
     async fn font_content_type(&self, id: Uuid) -> Result<Option<String>, String>;
+
+    async fn font_data(&self, id: Uuid) -> Result<Option<Vec<u8>>, String>;
+
+    /// Store a temporary archive and return its object id.
+    async fn put_temp_zip(
+        &self,
+        data: Vec<u8>,
+        touched_at_ms: i64,
+        profile_id: Uuid,
+    ) -> Result<Uuid, String>;
 }
 
 /// Registers the M100 writes and the M101 download.
@@ -200,6 +221,26 @@ impl FontCommands {
             })
             .params(ParamSchema::new([ParamSpec::required(
                 "id",
+                ParamKind::Uuid,
+            )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let assets = self.assets.clone();
+        let public_uri = self.public_uri.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("download-font-family", move |ctx| {
+                download_font_family(
+                    Arc::clone(&store),
+                    assets.clone(),
+                    public_uri.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "font-id",
                 ParamKind::Uuid,
             )])),
         );
@@ -352,6 +393,96 @@ pub fn variant_filename(variant: &FontVariantRow, content_type: &str) -> String 
             format!("-{style}")
         },
         extension_for_mtype(content_type)
+    )
+}
+
+fn download_font_family(
+    store: Arc<dyn FontStore>,
+    assets: Option<Arc<dyn FontAssetStore>>,
+    public_uri: String,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let font_id = required_uuid(&ctx, "font-id")?;
+        let variants = store.font_family(font_id).await?;
+        let Some(first) = variants.first() else {
+            return Err(not_found());
+        };
+        if store
+            .team_permissions(profile_id, first.team_id)
+            .await?
+            .is_none()
+        {
+            return Err(not_found());
+        }
+        let Some(assets) = assets else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("font storage is not configured"),
+            ));
+        };
+
+        let mut entries = Vec::with_capacity(variants.len());
+        for variant in &variants {
+            let Some(media_id) = variant
+                .ttf_file_id
+                .or(variant.otf_file_id)
+                .or(variant.woff2_file_id)
+                .or(variant.woff1_file_id)
+            else {
+                return Err(not_found());
+            };
+            let Some(content_type) = assets
+                .font_content_type(media_id)
+                .await
+                .map_err(|error| asset_error("unable to read the stored font", &error))?
+            else {
+                return Err(not_found());
+            };
+            let Some(data) = assets
+                .font_data(media_id)
+                .await
+                .map_err(|error| asset_error("unable to read the stored font", &error))?
+            else {
+                return Err(not_found());
+            };
+            entries.push((variant_filename(variant, &content_type), data));
+        }
+
+        let archive = store_zip(&entries).map_err(|error| {
+            cause(
+                "internal",
+                "font-archive-failed",
+                Some(&format!("unable to build the font archive: {error}")),
+            )
+        })?;
+        let touched_at_ms = clock().saturating_add(FONT_ZIP_TTL_MS);
+        let id = assets
+            .put_temp_zip(archive, touched_at_ms, profile_id)
+            .await
+            .map_err(|error| asset_error("unable to store the font archive", &error))?;
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(id)),
+            (
+                Value::kw("uri"),
+                Value::str(format!("{public_uri}/assets/by-id/{id}")),
+            ),
+            (
+                Value::kw("name"),
+                Value::str(format!("{}.zip", first.font_family)),
+            ),
+        ])))
+    })
+}
+
+fn asset_error(hint: &str, error: &str) -> Cause {
+    cause(
+        "internal",
+        "media-storage-read-failed",
+        Some(&format!("{hint}: {error}")),
     )
 }
 

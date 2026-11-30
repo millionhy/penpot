@@ -32,6 +32,7 @@ const FONT: Uuid = Uuid::from_u128(4);
 const VARIANT: Uuid = Uuid::from_u128(5);
 const TTF: Uuid = Uuid::from_u128(6);
 const OTF: Uuid = Uuid::from_u128(7);
+const ARCHIVE: Uuid = Uuid::from_u128(8);
 
 const EDITOR: RoleFlags = RoleFlags {
     is_owner: false,
@@ -121,6 +122,7 @@ struct Fonts {
     live_font: bool,
     live_variant: bool,
     variant: Option<FontVariantRow>,
+    family: Vec<FontVariantRow>,
     calls: Mutex<Calls>,
 }
 
@@ -131,6 +133,7 @@ impl Fonts {
             live_font: true,
             live_variant: true,
             variant: Some(font_variant()),
+            family: vec![font_variant()],
             calls: Mutex::new(Calls::default()),
         }
     }
@@ -161,6 +164,8 @@ fn font_variant() -> FontVariantRow {
 
 struct Assets {
     types: Mutex<Vec<(Uuid, String)>>,
+    data: Mutex<Vec<(Uuid, Vec<u8>)>>,
+    archives: Mutex<Vec<(Vec<u8>, i64, Uuid)>>,
 }
 
 impl Assets {
@@ -170,7 +175,16 @@ impl Assets {
                 (TTF, "font/ttf".to_owned()),
                 (OTF, "font/otf".to_owned()),
             ]),
+            data: Mutex::new(vec![
+                (TTF, b"ttf-bytes".to_vec()),
+                (OTF, b"otf-bytes".to_vec()),
+            ]),
+            archives: Mutex::new(Vec::new()),
         }
+    }
+
+    fn archives(&self) -> std::sync::MutexGuard<'_, Vec<(Vec<u8>, i64, Uuid)>> {
+        self.archives.lock().expect("archives")
     }
 }
 
@@ -184,6 +198,29 @@ impl FontAssetStore for Assets {
             .iter()
             .find(|(candidate, _)| *candidate == id)
             .map(|(_, content_type)| content_type.clone()))
+    }
+
+    async fn font_data(&self, id: Uuid) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .data
+            .lock()
+            .expect("data")
+            .iter()
+            .find(|(candidate, _)| *candidate == id)
+            .map(|(_, bytes)| bytes.clone()))
+    }
+
+    async fn put_temp_zip(
+        &self,
+        data: Vec<u8>,
+        touched_at_ms: i64,
+        profile_id: Uuid,
+    ) -> Result<Uuid, String> {
+        self.archives
+            .lock()
+            .expect("archives")
+            .push((data, touched_at_ms, profile_id));
+        Ok(ARCHIVE)
     }
 }
 
@@ -241,6 +278,10 @@ impl FontStore for Fonts {
 
     async fn font_variant(&self, id: Uuid) -> Result<Option<FontVariantRow>, Cause> {
         Ok(self.variant.clone().filter(|variant| variant.id == id))
+    }
+
+    async fn font_family(&self, _font_id: Uuid) -> Result<Vec<FontVariantRow>, Cause> {
+        Ok(self.family.clone())
     }
 }
 
@@ -642,6 +683,8 @@ async fn download_font_is_not_found_without_a_stored_file() {
 async fn download_font_is_not_found_when_the_object_is_gone() {
     let assets = Assets {
         types: Mutex::new(Vec::new()),
+        data: Mutex::new(Vec::new()),
+        archives: Mutex::new(Vec::new()),
     };
     let (router, _) = app_with_assets(Fonts::editor(), Some(Arc::new(assets)));
     let response = send(
@@ -673,4 +716,98 @@ async fn download_font_reports_missing_storage_wiring() {
         code(&body(response).await),
         Some("media-storage-unsupported")
     );
+}
+
+#[tokio::test]
+async fn download_font_family_zips_every_variant() {
+    let mut fonts = Fonts::editor();
+    let mut second = font_variant();
+    second.id = Uuid::from_u128(9);
+    second.font_weight = 700;
+    second.font_style = "italic".to_owned();
+    second.ttf_file_id = None;
+    fonts.family = vec![font_variant(), second];
+    let assets = Arc::new(Assets::new());
+    let (router, _) = app_with_assets(fonts, Some(Arc::clone(&assets)));
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font-family",
+            Some(&cookie()),
+            Value::map([(Value::kw("font-id"), Value::Uuid(FONT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(body.get_kw("id"), Some(&Value::Uuid(ARCHIVE)));
+    assert_eq!(
+        body.get_kw("name").and_then(Value::as_str),
+        Some("Source Sans 3.zip")
+    );
+
+    let archives = assets.archives();
+    assert_eq!(archives.len(), 1);
+    let (archive, touched_at, profile_id) = &archives[0];
+    assert_eq!(*touched_at, NOW + rpc::commands::fonts::FONT_ZIP_TTL_MS);
+    assert_eq!(*profile_id, PROFILE);
+    assert!(archive.starts_with(b"PK\x03\x04"));
+    let text = String::from_utf8_lossy(archive);
+    assert!(text.contains("Source Sans 3-400.ttf"), "{text}");
+    assert!(text.contains("Source Sans 3-700-italic.otf"), "{text}");
+}
+
+#[tokio::test]
+async fn download_font_family_is_not_found_for_an_empty_family() {
+    let mut fonts = Fonts::editor();
+    fonts.family = Vec::new();
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font-family",
+            Some(&cookie()),
+            Value::map([(Value::kw("font-id"), Value::Uuid(FONT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn download_font_family_needs_a_team_member() {
+    let mut fonts = Fonts::editor();
+    fonts.flags = None;
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font-family",
+            Some(&cookie()),
+            Value::map([(Value::kw("font-id"), Value::Uuid(FONT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn download_font_family_is_not_found_when_a_variant_has_no_file() {
+    let mut fonts = Fonts::editor();
+    let mut variant = font_variant();
+    variant.ttf_file_id = None;
+    variant.otf_file_id = None;
+    fonts.family = vec![variant];
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font-family",
+            Some(&cookie()),
+            Value::map([(Value::kw("font-id"), Value::Uuid(FONT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

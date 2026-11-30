@@ -28,6 +28,17 @@ const SQL_FONT_VARIANT: &str = "SELECT id, team_id, profile_id, font_id, font_fa
   WHERE id = $1 \
     AND deleted_at IS NULL";
 
+/// `db/query :team-font-variant {:font-id font-id :deleted-at nil}`.
+const SQL_FONT_FAMILY: &str = "SELECT id, team_id, profile_id, font_id, font_family, \
+        font_weight, font_style, variant_name, \
+        otf_file_id, ttf_file_id, woff1_file_id, woff2_file_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms \
+   FROM team_font_variant \
+  WHERE font_id = $1 \
+    AND deleted_at IS NULL \
+  ORDER BY font_weight, font_style";
+
 /// Team permission reads plus the font metadata writes.
 #[derive(Debug, Clone)]
 pub struct PgFontStore {
@@ -158,6 +169,15 @@ impl FontStore for PgFontStore {
             .await
             .map_err(db::map_sqlx)?;
         row.as_ref().map(font_variant_row).transpose()
+    }
+
+    async fn font_family(&self, font_id: Uuid) -> Result<Vec<FontVariantRow>, Cause> {
+        let rows = sqlx::query(SQL_FONT_FAMILY)
+            .bind(font_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.iter().map(font_variant_row).collect()
     }
 }
 

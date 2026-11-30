@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.200 本轮（2026-12-01，第一百九十九批：backend-rust M102 字体家族 ZIP 下载）
+
+- 目标：补 `download-font-family`，让字体页把整族打包下载。
+- rpc：按 `font-id` 取全部 live variant（跨团队，与 Clojure 查询
+  一致），空集合回 `object-not-found`；用第一条的 team 做读权限检查，
+  每个变体按 TTF、OTF、WOFF2、WOFF 取文件，任一缺失回 not-found。
+- 资产：`FontAssetStore` 增加 `font_data` 与 `put_temp_zip`；server 用
+  `StorageFileBlobs` 读对象字节，并把 ZIP 写进 `tempfile` 桶，
+  `touched_at = now + 30 分钟`、`profile_id = 调用者`、去重开启。
+- ZIP：新增 `zipfile::store_zip`（stored 方法，不压缩），手写 local
+  header、central directory 与 EOCD；条目名设 UTF-8 标志位，复用
+  `variant_filename`。CRC-32 自实现，单元用
+  `123456789 → 0xCBF43926` 校验。
+- 应答：`{id, uri, name}`，`name` 为 `家族.zip`。
+- 测试：rpc 路由 4 条（两变体打包并检查条目名、空族 404、非成员
+  404、变体无文件 404）与 zipfile 单元 2 条（CRC 向量、往返解析）；
+  workspace 1046 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：不写 ZIP64（超过 4 GiB 直接报错）；条目不写修改时间；
+  组织 owner 读兜底未接；未跑对象存储 live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.199 本轮（2026-12-01，第一百九十八批：backend-rust M101 单字体下载）
 
 - 目标：补 `download-font`，让字体页可以下载单个变体。

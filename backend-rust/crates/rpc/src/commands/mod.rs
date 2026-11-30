@@ -33,6 +33,7 @@ pub mod templates;
 pub mod verify_token;
 pub mod viewer;
 pub mod webhooks;
+pub mod zipfile;
 
 /// Longest one-shot token accepted by the commands that mint their own
 /// tokens (`schema:token` caps them at 6000).

@@ -785,6 +785,46 @@ impl FontAssetStore for StorageFileBlobs {
             .map_err(|error| error.to_string())?;
         Ok(object.map(|object| object.metadata.content_type))
     }
+
+    async fn font_data(&self, id: Uuid) -> Result<Option<Vec<u8>>, String> {
+        let object = self
+            .storage
+            .get_object(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(object) = object else {
+            return Ok(None);
+        };
+        self.storage
+            .get_data(&object)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn put_temp_zip(
+        &self,
+        data: Vec<u8>,
+        touched_at_ms: i64,
+        profile_id: Uuid,
+    ) -> Result<Uuid, String> {
+        let touched_at = DateTime::<Utc>::from_timestamp_millis(touched_at_ms)
+            .ok_or_else(|| format!("invalid archive touched-at {touched_at_ms}"))?;
+        let content = Content::bytes(data);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::Tempfile, "application/zip")
+            .with_hash(hash)
+            .with_profile_id(profile_id);
+        let params = PutParams::new(content, metadata)
+            .touched_at(Some(touched_at))
+            .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
+    }
 }
 
 #[async_trait::async_trait]
@@ -917,6 +957,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/delete-font");
     println!("  POST /api/main/methods/delete-font-variant");
     println!("  POST /api/main/methods/download-font");
+    println!("  POST /api/main/methods/download-font-family");
     println!("  POST /api/main/methods/send-user-feedback");
     println!("  POST /api/main/methods/request-email-change");
     println!("  GET  /api/main/methods/get-access-tokens");
