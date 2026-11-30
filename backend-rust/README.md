@@ -20,7 +20,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 主模块环境与 `logout` 探针、M42 分享链接写操作、M43 页面读取与分享
 链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
 文件统计、M47 文件摘要、M48 文件共享开关、M49 团队共享文件完成
-（2026-11-30），M50 库同步静默期完成（2026-11-30）。**
+（2026-11-30），M50 库同步静默期、M51 文件快照列表完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -444,7 +444,14 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `ignore_sync_until` 与 `modified_at` 后回元数据行，去掉 legacy `data`。
   rpc 2 条 + `libraries_live` 扩展（`#[ignore]`）。fmt/clippy 全绿。
   已知偏差：`data` 列不回、审计/webhook 未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M50、已核对的契约事实、风险、红线）
+- M51 完成：文件快照列表。`get-file-snapshots` 需登录与文件读关系，
+  复述 `sql:get-visible-snapshots`：系统快照按过期时间过滤、用户快照
+  只要未删，两侧各 500 条，外层按 `created_at` 倒序。新增
+  `commands/snapshots.rs` 与 `SnapshotStore`。rpc 2 条 + 新增
+  `snapshots_live` 1 条（`#[ignore]`）。fmt/clippy 全绿。已知偏差：
+  快照创建/预览/恢复（blob 写）、`update`/`delete`/`lock`/`unlock`、
+  配额与 climit 未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M51、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

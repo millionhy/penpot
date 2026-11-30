@@ -21,6 +21,7 @@ use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
 };
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
+use rpc::commands::snapshots::{SnapshotCommands, SnapshotRow, SnapshotStore};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -175,6 +176,7 @@ struct Files {
     shared_state: bool,
     shared_dependents: bool,
     team_shared_rows: Vec<TeamSharedFileRow>,
+    snapshots: Vec<SnapshotRow>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -234,6 +236,7 @@ impl Files {
             shared_state: false,
             shared_dependents: false,
             team_shared_rows: Vec::new(),
+            snapshots: Vec::new(),
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -538,6 +541,17 @@ impl LibraryStore for Files {
     }
 }
 
+#[async_trait::async_trait]
+impl SnapshotStore for Files {
+    async fn visible_snapshots(
+        &self,
+        _file_id: Uuid,
+        _now_ms: i64,
+    ) -> Result<Vec<SnapshotRow>, Cause> {
+        Ok(self.snapshots.clone())
+    }
+}
+
 #[derive(Clone)]
 struct Projects {
     source_flags: Option<RoleFlags>,
@@ -702,6 +716,7 @@ fn app_with_features(
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(projects);
     let library_store: Arc<dyn LibraryStore> = Arc::new(files.clone());
+    let snapshot_store: Arc<dyn SnapshotStore> = Arc::new(files.clone());
     let mut files = FileCommands::new(
         Arc::new(files),
         Arc::clone(&projects),
@@ -719,6 +734,9 @@ fn app_with_features(
     }
     files.register(&mut registry);
     library.register(&mut registry);
+    SnapshotCommands::new(snapshot_store)
+        .with_clock(Arc::new(|| NOW))
+        .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -3296,4 +3314,77 @@ async fn ignore_file_library_sync_status_needs_edition_rights() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(code(&body(response).await), Some("object-not-found"));
     assert!(files.calls().is_empty());
+}
+
+fn snapshot_row(id: u128, label: &str, created_at_ms: i64) -> SnapshotRow {
+    SnapshotRow {
+        id: Uuid::from_u128(id),
+        label: label.to_owned(),
+        revn: 4,
+        version: Some(67),
+        created_at_ms,
+        modified_at_ms: Some(created_at_ms),
+        created_by: "user".to_owned(),
+        locked_by: None,
+        profile_id: Some(PROFILE),
+        deleted_at_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn get_file_snapshots_lists_the_rows() {
+    let mut files = Files::editor();
+    files.snapshots = vec![
+        snapshot_row(301, "newest", NOW),
+        snapshot_row(300, "older", NOW - 60_000),
+    ];
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-snapshots",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows = body(response).await;
+    let rows = rows.items().expect("snapshot vector");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].get_kw("label").and_then(Value::as_str),
+        Some("newest")
+    );
+    assert_eq!(
+        rows[0].get_kw("created-by").and_then(Value::as_str),
+        Some("user")
+    );
+    assert_eq!(
+        rows[0].get_kw("modified-at").and_then(Value::as_i64),
+        Some(NOW)
+    );
+    assert!(matches!(rows[0].get_kw("locked-by"), Some(Value::Nil)));
+    assert!(matches!(rows[0].get_kw("deleted-at"), Some(Value::Nil)));
+}
+
+#[tokio::test]
+async fn get_file_snapshots_hides_a_foreign_file() {
+    let mut files = Files::editor();
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-snapshots",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
 }

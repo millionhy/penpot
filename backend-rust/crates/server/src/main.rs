@@ -42,6 +42,7 @@ use rpc::commands::projects::{ProjectCommands, ProjectStore};
 use rpc::commands::recovery::{RecoveryCommands, RecoveryOptions};
 use rpc::commands::registration::{RegistrationCommands, RegistrationOptions};
 use rpc::commands::shares::ShareCommands;
+use rpc::commands::snapshots::{SnapshotCommands, SnapshotStore};
 use rpc::commands::teams::TeamCommands;
 use rpc::commands::templates::TemplatesCommands;
 use rpc::commands::verify_token::VerifyTokenCommands;
@@ -524,6 +525,8 @@ fn register_file_commands(
     LibraryCommands::new(library_store, projects)
         .with_blob_store(blob_store)
         .register(registry);
+    let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
+    SnapshotCommands::new(snapshot_store).register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
 }

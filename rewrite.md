@@ -5144,6 +5144,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.149 本轮（2026-11-30，第一百四十八批：backend-rust M51 文件快照列表）
+
+- 目标：承接 `get-file-snapshots`，给版本面板提供文件快照列表。
+- 命令：参数 `file-id`，需登录与文件读关系；新增 `commands/snapshots.rs`
+  与 `SnapshotStore`。
+- SQL：复述 `sql:get-visible-snapshots`：只取 `label` 非空的 `file_change`
+  行；系统快照要求 `deleted_at` 为空或未到期，用户快照要求
+  `deleted_at` 为空；两侧各 500 条。外层按 `created_at` 倒序、再用 id
+  定序（Clojure 的 UNION ALL 不保证外层顺序，这里补稳定排序）。
+- 回包：`id`/`label`/`revn`/`version`/`created-at`/`modified-at`
+  （`updated_at`）/`created-by`/`locked-by`/`profile-id`/`deleted-at`；
+  与 Clojure 列表一样不含 `features`、`migrations` 与 blob。
+- 偏差：创建、预览与恢复快照都要写 blob（`app.util.blob/encode`），本阶段
+  仍排除；`update`/`delete`/`lock`/`unlock`、配额与 climit 未接。
+- 测试：rpc 2 条（列表映射、外来文件隐藏）；新增 `snapshots_live` 1 条
+  `#[ignore]`，覆盖系统过期过滤、用户行与排序；backend-rust workspace
+  813 passed + 49 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |
