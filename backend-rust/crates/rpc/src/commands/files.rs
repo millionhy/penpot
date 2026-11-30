@@ -39,6 +39,9 @@
 //! M64 adds `upload-file-media-object`: it sanitises SVGs, measures the image,
 //! stores the main blob plus the 100x100 JPEG thumbnail, and inserts the
 //! `file_media_object` row while touching the file metadata.
+//! M65 adds `create-file-media-object-from-url`, which downloads a remote
+//! image through the SSRF-checked binary transport and then stores it the
+//! same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -51,6 +54,7 @@ use base64::Engine as _;
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest};
 use errors::Cause;
+use httpclient::BinaryTransport;
 use transit::{Map, Value};
 use uuid::Uuid;
 
@@ -76,15 +80,6 @@ pub const FILE_NAME_MAX: usize = 250;
 
 /// `media-max-file-size` default from `app.config` (30 MiB).
 pub const DEFAULT_MEDIA_MAX_FILE_SIZE: usize = 30 * 1024 * 1024;
-
-/// `cm/image-types`, the accepted `create-file-thumbnail` media types.
-const IMAGE_TYPES: &[&str] = &[
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "image/gif",
-    "image/svg+xml",
-];
 
 /// Which `file_data.backend` column holds the main blob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,6 +504,8 @@ pub struct FileCommands {
     pub deletion_delay_ms: i64,
     blob_store: Option<Arc<dyn FileBlobStore>>,
     media_store: Option<Arc<dyn FileMediaStore>>,
+    /// Downloads the source of `create-file-media-object-from-url`.
+    image_transport: Option<Arc<dyn BinaryTransport>>,
     public_uri: String,
     media_max_file_size: usize,
     enabled_features: BTreeSet<String>,
@@ -530,6 +527,7 @@ impl FileCommands {
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             blob_store: None,
             media_store: None,
+            image_transport: None,
             public_uri: "http://localhost:3449".to_owned(),
             media_max_file_size: DEFAULT_MEDIA_MAX_FILE_SIZE,
             enabled_features: config::enabled_features(&config::FlagSet::default()),
@@ -548,6 +546,13 @@ impl FileCommands {
     #[must_use]
     pub fn with_media_store(mut self, media_store: Arc<dyn FileMediaStore>) -> Self {
         self.media_store = Some(media_store);
+        self
+    }
+
+    /// Downloads remote images through the SSRF-checked binary transport.
+    #[must_use]
+    pub fn with_image_transport(mut self, transport: Arc<dyn BinaryTransport>) -> Self {
+        self.image_transport = Some(transport);
         self
     }
 
@@ -800,7 +805,8 @@ impl FileCommands {
         );
     }
 
-    /// `clone-file-media-object` (M62) and `upload-file-media-object` (M64).
+    /// `clone-file-media-object` (M62), `upload-file-media-object` (M64) and
+    /// `create-file-media-object-from-url` (M65).
     fn register_media_writes(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let media_store = self.media_store.clone();
@@ -833,6 +839,30 @@ impl FileCommands {
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::required("is-local", ParamKind::Bool),
                 ParamSpec::required("id", ParamKind::Uuid),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let media_store = self.media_store.clone();
+        let image_transport = self.image_transport.clone();
+        let clock = Arc::clone(&self.clock);
+        let media_max_file_size = self.media_max_file_size;
+        registry.register(
+            Command::new("create-file-media-object-from-url", move |ctx| {
+                create_file_media_object_from_url(
+                    Arc::clone(&store),
+                    media_store.clone(),
+                    image_transport.clone(),
+                    Arc::clone(&clock),
+                    media_max_file_size,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("is-local", ParamKind::Bool),
+                ParamSpec::required("url", ParamKind::Uri),
+                ParamSpec::optional("name", ParamKind::Str),
             ])),
         );
     }
@@ -1834,37 +1864,131 @@ fn upload_file_media_object(
             ));
         };
         let processed = media::process_image(&upload.mtype, &upload.bytes)?;
-        let media_id = media_store
-            .put_file_media_object(processed.main, &processed.mtype)
-            .await
-            .map_err(media_write_failed)?;
-        let thumbnail_id = match processed.thumbnail {
-            Some(bytes) => Some(
-                media_store
-                    .put_file_media_object(bytes, "image/jpeg")
-                    .await
-                    .map_err(media_write_failed)?,
-            ),
-            None => None,
-        };
-        let Some(row) = store
-            .insert_file_media_object(
-                file_id,
-                is_local,
-                name,
-                media_id,
-                thumbnail_id,
-                processed.width,
-                processed.height,
-                &processed.mtype,
-                clock(),
-            )
-            .await?
+        let Some(row) = persist_file_media_object(
+            &store,
+            &media_store,
+            &clock,
+            file_id,
+            is_local,
+            name,
+            processed,
+        )
+        .await?
         else {
             return Err(not_found());
         };
         Ok(CommandResult::ok(media_object_response(row)))
     })
+}
+
+/// `::create-file-media-object-from-url`: download one remote image and store
+/// it like an upload.
+fn create_file_media_object_from_url(
+    store: Arc<dyn FileStore>,
+    media_store: Option<Arc<dyn FileMediaStore>>,
+    image_transport: Option<Arc<dyn BinaryTransport>>,
+    clock: Clock,
+    media_max_file_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let is_local = match ctx.param("is-local") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(params_validation()),
+        };
+        let Some(Value::Uri(url)) = ctx.param("url") else {
+            return Err(params_validation());
+        };
+        let name = match ctx.param("name") {
+            None | Some(Value::Nil) => "unknown".to_owned(),
+            Some(Value::Str(name)) => {
+                if name.chars().count() > FILE_NAME_MAX {
+                    return Err(params_validation());
+                }
+                name.clone()
+            }
+            Some(_) => return Err(params_validation()),
+        };
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            _ => return Err(not_found()),
+        }
+        if store.file_info(file_id).await?.is_none() {
+            return Err(not_found());
+        }
+        let Some(media_store) = media_store else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("media storage is not configured"),
+            ));
+        };
+        let Some(image_transport) = image_transport else {
+            return Err(cause(
+                "restriction",
+                "media-download-unsupported",
+                Some("image download is not configured"),
+            ));
+        };
+        let downloaded =
+            media::download_image(image_transport.as_ref(), url, media_max_file_size).await?;
+        let processed = media::process_image(&downloaded.mtype, &downloaded.bytes)?;
+        let Some(row) = persist_file_media_object(
+            &store,
+            &media_store,
+            &clock,
+            file_id,
+            is_local,
+            &name,
+            processed,
+        )
+        .await?
+        else {
+            return Err(not_found());
+        };
+        Ok(CommandResult::ok(media_object_response(row)))
+    })
+}
+
+/// Store the processed image and its optional thumbnail, then insert the
+/// media row. `None` means the file stopped being live before the insert.
+async fn persist_file_media_object(
+    store: &Arc<dyn FileStore>,
+    media_store: &Arc<dyn FileMediaStore>,
+    clock: &Clock,
+    file_id: Uuid,
+    is_local: bool,
+    name: &str,
+    processed: media::ProcessedMedia,
+) -> Result<Option<FileMediaObjectRow>, Cause> {
+    let media_id = media_store
+        .put_file_media_object(processed.main, &processed.mtype)
+        .await
+        .map_err(media_write_failed)?;
+    let thumbnail_id = match processed.thumbnail {
+        Some(bytes) => Some(
+            media_store
+                .put_file_media_object(bytes, "image/jpeg")
+                .await
+                .map_err(media_write_failed)?,
+        ),
+        None => None,
+    };
+    store
+        .insert_file_media_object(
+            file_id,
+            is_local,
+            name,
+            media_id,
+            thumbnail_id,
+            processed.width,
+            processed.height,
+            &processed.mtype,
+            clock(),
+        )
+        .await
 }
 
 fn media_write_failed(error: String) -> Cause {
@@ -1976,7 +2100,7 @@ fn validate_thumbnail_upload(
 
 /// `media.v/validate-media-type!`.
 fn validate_media_type(upload: &ThumbnailUpload) -> Result<(), Cause> {
-    if !IMAGE_TYPES.contains(&upload.mtype.as_str()) {
+    if !media::IMAGE_TYPES.contains(&upload.mtype.as_str()) {
         return Err(cause(
             "validation",
             "media-type-not-allowed",

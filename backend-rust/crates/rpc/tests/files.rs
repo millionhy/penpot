@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use httpclient::{BinaryTransport, FetchRequest, FetchResponse, TransportError};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -289,6 +290,46 @@ enum MediaBucket {
     File,
     Object,
     Media,
+}
+
+/// Fake binary transport for `create-file-media-object-from-url`.
+#[derive(Clone)]
+struct Fetch {
+    response: Arc<Mutex<Result<FetchResponse, TransportError>>>,
+    requests: Arc<Mutex<Vec<FetchRequest>>>,
+}
+
+impl Fetch {
+    fn new(response: Result<FetchResponse, TransportError>) -> Self {
+        Self {
+            response: Arc::new(Mutex::new(response)),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn requests(&self) -> Vec<FetchRequest> {
+        self.requests.lock().expect("fetch requests").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl BinaryTransport for Fetch {
+    async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse, TransportError> {
+        self.requests.lock().expect("fetch requests").push(request);
+        self.response.lock().expect("fetch response").clone()
+    }
+}
+
+fn image_response(content_type: &str, body: Vec<u8>) -> FetchResponse {
+    FetchResponse {
+        status: 200,
+        headers: vec![
+            ("content-type".to_owned(), content_type.to_owned()),
+            ("content-length".to_owned(), body.len().to_string()),
+        ],
+        body,
+        truncated: false,
+    }
 }
 
 impl Media {
@@ -1151,6 +1192,29 @@ fn app_with_media(
     public_uri: &str,
     media_max_file_size: usize,
 ) -> Router {
+    app_with_media_and_fetch(
+        files,
+        projects,
+        blobs,
+        media,
+        None,
+        enabled_features,
+        public_uri,
+        media_max_file_size,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "router test fixture")]
+fn app_with_media_and_fetch(
+    files: Files,
+    projects: Projects,
+    blobs: Option<Arc<dyn FileBlobStore>>,
+    media: Option<Arc<dyn FileMediaStore>>,
+    fetch: Option<Arc<dyn BinaryTransport>>,
+    enabled_features: BTreeSet<String>,
+    public_uri: &str,
+    media_max_file_size: usize,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -1184,6 +1248,9 @@ fn app_with_media(
     }
     if let Some(media) = media {
         files = files.with_media_store(media);
+    }
+    if let Some(fetch) = fetch {
+        files = files.with_image_transport(fetch);
     }
     files.register(&mut registry);
     library.register(&mut registry);
@@ -2840,6 +2907,262 @@ async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+fn media_from_url_params(file_id: Uuid, name: Option<&str>) -> Value {
+    let mut entries = vec![
+        (Value::kw("file-id"), Value::Uuid(file_id)),
+        (Value::kw("is-local"), Value::Bool(true)),
+        (
+            Value::kw("url"),
+            Value::str("https://cdn.example.com/logo.png"),
+        ),
+    ];
+    if let Some(name) = name {
+        entries.push((Value::kw("name"), Value::str(name)));
+    }
+    Value::map(entries)
+}
+
+fn media_from_url_router(files: Files, fetch: Fetch, media: Media) -> Router {
+    app_with_media_and_fetch(
+        files,
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media)),
+        Some(Arc::new(fetch)),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+    )
+}
+
+#[tokio::test]
+async fn create_file_media_object_from_url_stores_the_downloaded_image() {
+    let files = Files::editor();
+    let media = Media::new(UPLOAD_MEDIA_ID);
+    let png = png_bytes(20, 10);
+    let mut downloaded = png.clone();
+    downloaded.extend_from_slice(b"garbage appended by the origin");
+    let fetch = Fetch::new(Ok(image_response("image/png", downloaded)));
+    let router = media_from_url_router(files, fetch.clone(), media.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(
+        value.get_kw("id").and_then(Value::as_uuid),
+        Some(UPLOADED_MEDIA_ROW)
+    );
+    assert_eq!(
+        value.get_kw("name").and_then(Value::as_str),
+        Some("logo.png")
+    );
+    assert_eq!(value.get_kw("width").and_then(Value::as_i64), Some(20));
+    assert_eq!(value.get_kw("height").and_then(Value::as_i64), Some(10));
+    assert_eq!(
+        value.get_kw("mtype").and_then(Value::as_str),
+        Some("image/png")
+    );
+
+    // The trailing bytes after the PNG IEND chunk are dropped before storage.
+    let calls = media.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].bucket, MediaBucket::Media);
+    assert_eq!(calls[0].content, png);
+
+    let requests = fetch.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].uri, "https://cdn.example.com/logo.png");
+    assert_eq!(requests[0].max_redirects, 3);
+}
+
+#[tokio::test]
+async fn create_file_media_object_from_url_defaults_the_name_to_unknown() {
+    let media = Media::new(UPLOAD_MEDIA_ID);
+    let fetch = Fetch::new(Ok(image_response("image/png", png_bytes(4, 4))));
+    let router = media_from_url_router(Files::editor(), fetch, media);
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, None),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(
+        value.get_kw("name").and_then(Value::as_str),
+        Some("unknown")
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, reason = "six rejection branches, one router")]
+async fn create_file_media_object_from_url_rejects_bad_downloads() {
+    let media = Media::new(UPLOAD_MEDIA_ID);
+    let png = png_bytes(4, 4);
+
+    let mut not_found = image_response("image/png", png.clone());
+    not_found.status = 404;
+    let router = media_from_url_router(Files::editor(), Fetch::new(Ok(not_found)), media.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("unable-to-download-image")
+    );
+
+    let mut unknown_size = image_response("image/png", png.clone());
+    unknown_size
+        .headers
+        .retain(|(name, _)| name != "content-length");
+    let router =
+        media_from_url_router(Files::editor(), Fetch::new(Ok(unknown_size)), media.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("unknown-size"));
+
+    let router = media_from_url_router(
+        Files::editor(),
+        Fetch::new(Ok(image_response("text/html", b"<html/>".to_vec()))),
+        media.clone(),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("media-type-not-allowed"));
+
+    let router = app_with_media_and_fetch(
+        Files::editor(),
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media.clone())),
+        Some(Arc::new(Fetch::new(Ok(image_response(
+            "image/png",
+            png.clone(),
+        ))))),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        8,
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("media-max-file-size-reached")
+    );
+
+    let mut short = image_response("image/png", png.clone());
+    short.headers.retain(|(name, _)| name != "content-length");
+    short
+        .headers
+        .push(("content-length".to_owned(), "999".to_owned()));
+    let router = media_from_url_router(Files::editor(), Fetch::new(Ok(short)), media.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(code(&body(response).await), Some("mismatch-write-size"));
+
+    let router = media_from_url_router(
+        Files::editor(),
+        Fetch::new(Err(TransportError::Blocked(
+            "uri target is not allowed".to_owned(),
+        ))),
+        media.clone(),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("ssrf-blocked-target"));
+    assert!(media.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_file_media_object_from_url_requires_edit_permissions() {
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let media = Media::new(UPLOAD_MEDIA_ID);
+    let fetch = Fetch::new(Ok(image_response("image/png", png_bytes(4, 4))));
+    let router = media_from_url_router(files, fetch.clone(), media.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-media-object-from-url",
+            Some(&cookie),
+            media_from_url_params(FILE_A, Some("logo.png")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(fetch.requests().is_empty());
+    assert!(media.calls().is_empty());
 }
 
 #[tokio::test]

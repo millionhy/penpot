@@ -16,6 +16,9 @@ use crate::ssrf::SsrfPolicy;
 /// Upper bound on a recorded response body.
 pub const MAX_RESPONSE_BODY: usize = 64 * 1024;
 
+/// One response header: lower-case name and raw value.
+pub type HttpHeader = (String, String);
+
 /// One outbound request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
@@ -37,7 +40,7 @@ pub struct HttpResponse {
     /// Status code.
     pub status: u16,
     /// Response headers with lower-case names.
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<HttpHeader>,
     /// Body, truncated at [`MAX_RESPONSE_BODY`].
     pub body: String,
 }
@@ -195,7 +198,7 @@ fn decode_body(bytes: &[u8], limit: usize) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
-fn classify(error: reqwest::Error) -> TransportError {
+pub(crate) fn classify(error: reqwest::Error) -> TransportError {
     if error.is_timeout() {
         return TransportError::Timeout;
     }

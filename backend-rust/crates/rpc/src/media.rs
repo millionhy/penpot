@@ -1,20 +1,41 @@
 //! Image info, SVG sanitisation and thumbnail generation for media uploads
-//! (M64).
+//! (M64), plus the bounded remote download of
+//! `create-file-media-object-from-url` (M65).
 //!
 //! Ports the parts of `app.media.local` and `app.media.svg` that
 //! `upload-file-media-object` needs: image dimensions, the 100x100 JPEG
 //! thumbnail and the SVG sanitiser. The Java `ImageMagick` pipeline is
 //! replaced by the `image` crate. EXIF orientation, ICC profiles and the
 //! resource policy are not ported; see `rewrite.md` section 7.162.
+//!
+//! M65 adds `download-image`: the status, `content-length`, `content-type`
+//! and body checks of `app.media`, the per-hop SSRF validation of
+//! `app.http.client`, and `app.media.sanitize/truncate-after-eof`.
 
 use std::io::Cursor;
+use std::time::Duration;
 
 use errors::Cause;
+use httpclient::{BinaryTransport, FetchRequest, TransportError};
 use image::{ImageFormat, ImageReader};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, Writer};
 
 use crate::commands::cause;
+
+/// `cm/image-types`, the accepted image media types.
+pub const IMAGE_TYPES: &[&str] = &[
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/svg+xml",
+];
+
+/// `:max-redirects 3` of `media/download-image`.
+const MAX_REDIRECTS: usize = 3;
+/// `default-request-timeout` of `app.http.client`, applied per hop.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `[:width 100]` of `thumbnail-options`.
 const THUMBNAIL_SIZE: u32 = 100;
@@ -40,6 +61,241 @@ pub struct ProcessedMedia {
     /// JPEG thumbnail; only non-SVG images larger than the thumbnail box get
     /// one.
     pub thumbnail: Option<Vec<u8>>,
+}
+
+/// One downloaded and trimmed image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadedImage {
+    /// `content-type` of the response, already checked against
+    /// [`IMAGE_TYPES`].
+    pub mtype: String,
+    /// Body bytes, cut at `content-length` and at the format's EOF marker.
+    pub bytes: Vec<u8>,
+}
+
+/// `media/download-image` of `app.media`.
+///
+/// Follows at most three redirects, revalidating every hop against the SSRF
+/// policy of the transport, then requires a 2xx status, a `content-length`
+/// no larger than `max_file_size`, and a `content-type` from
+/// [`IMAGE_TYPES`]. The body is cut at `content-length` and, for raster
+/// formats, at the last EOF marker so appended data is dropped.
+///
+/// # Errors
+///
+/// `validation/ssrf-blocked-target` for a refused target, including a
+/// redirect target; `validation/unable-to-download-image` for an unexpected
+/// status or a transport failure; `validation/unknown-size` for a missing or
+/// unparsable `content-length`; `validation/media-type-not-allowed` for a
+/// missing or unknown `content-type`; `restriction/media-max-file-size-reached`
+/// for an oversized image; `internal/mismatch-write-size` when the body is
+/// shorter than `content-length`; and `validation/invalid-image` when a
+/// raster image has no EOF marker.
+pub async fn download_image(
+    transport: &dyn BinaryTransport,
+    uri: &str,
+    max_file_size: usize,
+) -> Result<DownloadedImage, Cause> {
+    let response = transport
+        .fetch(FetchRequest {
+            uri: uri.to_owned(),
+            timeout: DOWNLOAD_TIMEOUT,
+            max_redirects: MAX_REDIRECTS,
+            max_body: max_file_size,
+        })
+        .await
+        .map_err(|error| download_failed(uri, &error))?;
+
+    if !(200..=299).contains(&response.status) {
+        return Err(cause(
+            "validation",
+            "unable-to-download-image",
+            Some(&format!(
+                "unable to download image from '{uri}': unexpected status code {}",
+                response.status
+            )),
+        ));
+    }
+
+    let Some(size) = response
+        .header("content-length")
+        .and_then(|value| value.trim().parse::<usize>().ok())
+    else {
+        return Err(cause(
+            "validation",
+            "unknown-size",
+            Some("seems like the url points to resource with unknown size"),
+        ));
+    };
+    let Some(mtype) = response.header("content-type").map(str::to_owned) else {
+        return Err(media_type_not_allowed());
+    };
+    if !IMAGE_TYPES.contains(&mtype.as_str()) {
+        return Err(media_type_not_allowed());
+    }
+    if size > max_file_size {
+        return Err(cause(
+            "restriction",
+            "media-max-file-size-reached",
+            Some("the uploaded file is larger than media-max-file-size"),
+        ));
+    }
+    if response.body.len() < size {
+        return Err(cause(
+            "internal",
+            "mismatch-write-size",
+            Some("unexpected state: unable to write to file"),
+        ));
+    }
+
+    let mut bytes = response.body;
+    bytes.truncate(size);
+    Ok(DownloadedImage {
+        bytes: truncate_after_eof(&mtype, &bytes)?,
+        mtype,
+    })
+}
+
+fn download_failed(uri: &str, error: &TransportError) -> Cause {
+    match error {
+        TransportError::Blocked(hint) => cause("validation", "ssrf-blocked-target", Some(hint)),
+        TransportError::Timeout => cause(
+            "validation",
+            "unable-to-download-image",
+            Some(&format!(
+                "unable to download image from '{uri}': request timeout"
+            )),
+        ),
+        TransportError::Connect => cause(
+            "validation",
+            "unable-to-download-image",
+            Some(&format!(
+                "unable to download image from '{uri}': connection refused or host unreachable"
+            )),
+        ),
+        TransportError::InvalidUri => cause(
+            "validation",
+            "unable-to-download-image",
+            Some(&format!(
+                "unable to download image from '{uri}': invalid uri"
+            )),
+        ),
+        TransportError::Tls | TransportError::Other(_) => cause(
+            "validation",
+            "unable-to-download-image",
+            Some(&format!("unable to download image from '{uri}': I/O error")),
+        ),
+    }
+}
+
+/// `sanitize/truncate-after-eof`: cut the bytes after the format's EOF marker.
+///
+/// Only PNG, JPEG, GIF and WebP carry a marker; any other type (SVG) and an
+/// empty body pass through unchanged.
+///
+/// # Errors
+///
+/// `validation/invalid-image` when a raster image has no readable EOF marker.
+pub fn truncate_after_eof(mtype: &str, bytes: &[u8]) -> Result<Vec<u8>, Cause> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(end) = eof_offset(mtype, bytes)? else {
+        return Ok(bytes.to_vec());
+    };
+    Ok(bytes[..end.min(bytes.len())].to_vec())
+}
+
+fn eof_offset(mtype: &str, bytes: &[u8]) -> Result<Option<usize>, Cause> {
+    match mtype {
+        "image/png" => png_end(bytes).map(Some),
+        "image/jpeg" => jpeg_end(bytes).map(Some),
+        "image/gif" => gif_end(bytes).map(Some),
+        "image/webp" => Ok(webp_end(bytes)),
+        _ => Ok(None),
+    }
+}
+
+/// End of the last PNG `IEND` chunk, twelve bytes after its length field.
+fn png_end(bytes: &[u8]) -> Result<usize, Cause> {
+    if bytes.len() > 8 {
+        if let Some(index) = rfind(bytes, b"IEND") {
+            if let Some(start) = index.checked_sub(4) {
+                let end = start + 12;
+                if end <= bytes.len() {
+                    let length = u32::from_be_bytes([
+                        bytes[start],
+                        bytes[start + 1],
+                        bytes[start + 2],
+                        bytes[start + 3],
+                    ]);
+                    if length == 0 {
+                        return Ok(end);
+                    }
+                }
+            }
+        }
+    }
+    Err(eof_marker_missing())
+}
+
+/// Two bytes after the last JPEG `FFD9` end-of-image marker.
+fn jpeg_end(bytes: &[u8]) -> Result<usize, Cause> {
+    if bytes.len() > 2 {
+        if let Some(index) = rfind(bytes, &[0xff, 0xd9]) {
+            return Ok(index + 2);
+        }
+    }
+    Err(eof_marker_missing())
+}
+
+/// One byte after the last GIF trailer byte.
+fn gif_end(bytes: &[u8]) -> Result<usize, Cause> {
+    rfind(bytes, &[0x3b])
+        .map(|index| index + 1)
+        .ok_or_else(eof_marker_missing)
+}
+
+/// End of the RIFF chunk declared in the WebP header.
+///
+/// A missing `RIFF`/`WEBP` magic returns `None`, like the reference; a
+/// declared end past the body is clamped to the body length instead of
+/// pretending the file grew.
+fn webp_end(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    let declared = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let end = usize::try_from(declared)
+        .unwrap_or(usize::MAX)
+        .saturating_add(8);
+    Some(end.min(bytes.len()))
+}
+
+/// Position of the last occurrence of `needle`, scanning backwards.
+fn rfind(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > bytes.len() {
+        return None;
+    }
+    (0..=bytes.len() - needle.len())
+        .rev()
+        .find(|start| &bytes[*start..*start + needle.len()] == needle)
+}
+
+fn eof_marker_missing() -> Cause {
+    cause(
+        "validation",
+        "invalid-image",
+        Some("image format EOF marker not found"),
+    )
+}
+
+fn media_type_not_allowed() -> Cause {
+    cause(
+        "validation",
+        "media-type-not-allowed",
+        Some("the uploaded media type is not allowed"),
+    )
 }
 
 /// `process-image` of `app.rpc.commands.media`.
@@ -455,5 +711,76 @@ mod tests {
         );
         assert!(sanitize_svg("<html/>").is_err());
         assert!(sanitize_svg("not xml").is_err());
+    }
+
+    #[test]
+    fn png_and_jpeg_are_cut_at_their_eof_markers() {
+        let png = png(4, 4);
+        let mut with_junk = png.clone();
+        with_junk.extend_from_slice(b"junk after the end chunk");
+        assert_eq!(
+            truncate_after_eof("image/png", &with_junk).expect("png"),
+            png
+        );
+
+        let jpeg = jpeg(8, 8);
+        let mut with_junk = jpeg.clone();
+        with_junk.extend_from_slice(b"junk after the end marker");
+        assert_eq!(
+            truncate_after_eof("image/jpeg", &with_junk).expect("jpeg"),
+            jpeg
+        );
+    }
+
+    #[test]
+    fn gif_and_webp_use_their_trailer_and_riff_size() {
+        let gif = vec![0x47, 0x49, 0x46, 0x3b];
+        let mut with_junk = gif.clone();
+        with_junk.extend_from_slice(b"junk");
+        assert_eq!(
+            truncate_after_eof("image/gif", &with_junk).expect("gif"),
+            gif
+        );
+
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&8_u32.to_le_bytes());
+        webp.extend_from_slice(b"WEBPVP8 ");
+        assert_eq!(webp.len(), 16);
+        let mut with_junk = webp.clone();
+        with_junk.extend_from_slice(b"junk");
+        assert_eq!(
+            truncate_after_eof("image/webp", &with_junk).expect("webp"),
+            webp
+        );
+    }
+
+    #[test]
+    fn svg_and_empty_bodies_pass_through_and_missing_markers_fail() {
+        assert_eq!(
+            truncate_after_eof("image/svg+xml", b"<svg/>").expect("svg"),
+            b"<svg/>"
+        );
+        assert!(truncate_after_eof("image/png", b"")
+            .expect("empty")
+            .is_empty());
+
+        let error = truncate_after_eof("image/png", b"no marker here").expect_err("missing");
+        let data = error.data().expect("error data");
+        assert_eq!(
+            data.get_kw("code")
+                .and_then(crate::transit::Value::as_keyword),
+            Some("invalid-image")
+        );
+    }
+
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([channel(x), channel(y), 32])
+        });
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Jpeg)
+            .expect("jpeg");
+        bytes
     }
 }

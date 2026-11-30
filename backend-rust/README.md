@@ -503,13 +503,16 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `{filename,size,mtype,path}`（`path` 为原始字节）；缺 boundary、段未
   闭合、段头缺冒号、文本非 UTF-8 回 `params-validation`。router 2 条。
   fmt/clippy 全绿。已知偏差：一次性解析、16 MiB 上限、无分块上传。
-- M60–M64 完成：文件网格缩略图写入、对象缩略图写入、媒体行克隆、
-  团队概览查询与媒体上传。`upload-file-media-object` 用 `image` 解码取
-  宽高并生成 100×100 JPEG 缩略图，用 `quick-xml` 净化 SVG；主图与缩略图
-  写入 `file-media-object` 桶，媒体行与文件 `modified_at`/
-  `has_media_trimmed` 同事务。实现细节与已知偏差见 `rewrite.md`
-  §7.158–§7.162。
-- 执行计划：`PLAN.md`（里程碑 M0–M64、已核对的契约事实、风险、红线）
+- M60–M65 完成：文件网格缩略图写入、对象缩略图写入、媒体行克隆、
+  团队概览查询、媒体上传与 URL 导入。`upload-file-media-object` 用
+  `image` 解码取宽高并生成 100×100 JPEG 缩略图，用 `quick-xml` 净化
+  SVG；主图与缩略图写入 `file-media-object` 桶，媒体行与文件
+  `modified_at`/`has_media_trimmed` 同事务。
+  `create-file-media-object-from-url` 用 SSRF 校验的二进制 GET 下载
+  （最多 3 跳重定向逐跳复检），校验状态、大小与类型，按图片 EOF 标记
+  截掉尾随字节，再走同一条落库路径。实现细节与已知偏差见 `rewrite.md`
+  §7.158–§7.163。
+- 执行计划：`PLAN.md`（里程碑 M0–M65、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

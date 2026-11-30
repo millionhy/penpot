@@ -10,8 +10,10 @@
 //! The HTTP transport is a trait so tests can replace it with a fake. The
 //! PostgreSQL adapter never opens a socket on its own.
 
+pub mod fetch;
 pub mod ssrf;
 pub mod transport;
 
+pub use fetch::{BinaryTransport, FetchRequest, FetchResponse};
 pub use ssrf::{blocks, SsrfBlocked, SsrfPolicy};
 pub use transport::{HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError};

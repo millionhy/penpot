@@ -5512,6 +5512,46 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.163 本轮（2026-11-30，第一百六十二批：backend-rust M65 媒体 URL 导入）
+
+- 目标：补 `create-file-media-object-from-url`，让画布从外部地址导入
+  图片；下载与校验按 `app.media/download-image` 实现，落库复用 M64 的
+  媒体行写入。
+- 参数与权限：`file-id`（uuid）、`is-local`（bool）、`url`（uri）、
+  可选 `name`（≤250，缺省 `unknown`）。先验文件编辑关系（只读成员回
+  404），再按 `get-minimal-file` 口径确认文件未软删，最后才发出下载
+  请求。
+- 传输层：`httpclient` 新增 `BinaryTransport`、`FetchRequest` 与
+  `FetchResponse`。GET 按 `req-with-redirects` 跟随最多 3 跳，Location
+  按 RFC 3986 相对解析；每一跳都重新走 `SsrfPolicy` 并把解析结果钉在
+  client 上。body 按 `max_body` 流式截断，不整包缓冲任意大的响应。
+- 下载校验：状态必须 2xx（否则 `unable-to-download-image`）；必须有可
+  解析的 `content-length`（否则 `unknown-size`）；`content-type` 必须是
+  五种图片类型之一（否则 `media-type-not-allowed`）；声明大小超过
+  `media-max-file-size` 回 `media-max-file-size-reached`；实收字节少于
+  声明大小回 `internal/mismatch-write-size`，多出的按参考实现丢弃。
+- EOF 截断：新增 `truncate_after_eof`。PNG 取最后一个 IEND 块末尾、
+  JPEG 取最后一个 `FFD9`、GIF 取最后一个 `0x3B`、WebP 取 RIFF 声明
+  长度；SVG 与空 body 原样返回，找不到标记回 `invalid-image`。WebP
+  声明长度超过实收时按实收长度收口（参考实现会返回更大的数值，但不
+  影响落库）。
+- 落库：下载的字节仍走 `process_image`（魔数核对、宽高、缩略图、SVG
+  净化），再把 M64 的“写桶 + 插行”提成 `persist_file_media_object`，
+  上传与 URL 导入共用；`insert_file_media_object` 继续在同一事务里刷新
+  文件元数据。
+- 测试：`httpclient` 4 条（跟随重定向取最终 body、超过 3 跳返回最后
+  一个 3xx、重定向目标重新校验 SSRF、body 截断）；rpc 3 条集成（导入
+  并丢掉 IEND 之后的字节、缺省名 `unknown`、六种拒绝分支与只读成员
+  404）；`media` 3 条单测（PNG/JPEG/GIF/WebP 截断、SVG 与空 body、
+  缺标记）。workspace 876 passed + 56 ignored；fmt 与 clippy
+  （all targets, `-D warnings`）通过。
+- 已知偏差：单跳 30 秒超时，不接 `climit` 与重试；没有 `quotes` 媒体
+  配额、审计/webhook 事件；`content-type` 精确匹配，带 charset 的响应
+  会被拒（与参考实现一致）；图片处理偏差沿用 M64。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

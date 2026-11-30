@@ -77,6 +77,8 @@
 
 | 阶段 B（M64） | **M64 ✅（2026-11-30）**：媒体上传纵切。`upload-file-media-object` 先验文件编辑关系与 `file-id`/`is-local`/`name`/`content`，再做五种图片 mtype 与默认 30 MiB 校验，按 `get-minimal-file` 口径拒软删文件。新增 `crates/rpc/src/media.rs`：`image 0.25` 替代 ImageMagick 取宽高与 100×100 JPEG 缩略图（不放大、128MP 面积上限），`quick-xml 0.41` 流式净化 SVG（去 script/foreignObject/animate/on*/javascript:）并从 width/height 或 viewBox 取尺寸。主图与缩略图都写 `file-media-object` 桶；`insert_file_media_object` 单事务确认活文件、插 `file_media_object` 行、推 `modified_at` 并清 `has_media_trimmed`。rpc 4 条 + `media` 单测 5 条 + `live` 1 条 `#[ignore]`；workspace 865 passed + 56 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.162。已知偏差：EXIF 方向/ICC、ImageMagick 完整 resource policy、quotes 配额、climit/重试/审计/webhook 未接，multipart 仍是一次性解析且 16 MiB body 上限 |
 
+| 阶段 B（M65） | **M65 ✅（2026-11-30）**：媒体 URL 导入。`create-file-media-object-from-url` 参数 `file-id`/`is-local`/`url`/可选 `name`（缺省 `unknown`，≤250）；先验编辑关系与未软删文件，再下载并复用 M64 的图片处理与落库。`httpclient` 新增 `BinaryTransport`/`FetchRequest`/`FetchResponse`：GET 跟随最多 3 跳，每跳重走 `SsrfPolicy` 并钉住地址，body 按上限流式截断。下载校验 2xx、`content-length`（缺回 `unknown-size`）、`content-type`（仅五种图片）与大小上限，实收字节少于声明回 `mismatch-write-size`，多出按声明丢弃；`truncate-after-eof` 覆盖 PNG/JPEG/GIF/WebP，缺标记回 `invalid-image`。M64 的写桶+插行提成 `persist_file_media_object` 供两条命令共用。`httpclient` 4 条 + rpc 3 条 + `media` 3 条；workspace 876 passed + 56 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.163。已知偏差：单跳 30 秒超时、climit/重试/审计/webhook 与 quotes 配额未接，`content-type` 精确匹配 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

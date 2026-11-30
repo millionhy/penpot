@@ -526,6 +526,9 @@ fn register_file_commands(
     )
     .with_blob_store(Arc::clone(&blob_store))
     .with_media_store(media_store)
+    .with_image_transport(Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(
+        config,
+    ))))
     .with_public_uri(config.public_uri())
     .with_enabled_features(config::enabled_features(config.flags()))
     .register(registry);
