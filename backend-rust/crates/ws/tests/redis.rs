@@ -207,6 +207,57 @@ async fn tenant_prefix_isolates_the_same_logical_topic() {
 
 #[tokio::test]
 #[ignore = "requires PENPOT_TEST_REDIS_URL"]
+async fn a_lost_pubsub_connection_reopens_every_topic() {
+    // Killing pub/sub clients disturbs every test sharing this Redis, so
+    // this case is opt-in and meant for a serial run.
+    if std::env::var("PENPOT_TEST_REDIS_KILL").as_deref() != Ok("1") {
+        eprintln!("skip: set PENPOT_TEST_REDIS_KILL=1 to run the reconnect test");
+        return;
+    }
+
+    let tenant = format!("ws-test-{}", Uuid::new_v4());
+    let bus = client_with_tenant(tenant.clone()).await;
+    let topic = format!("file-{}", Uuid::new_v4());
+    let channel = prefix_topic(&tenant, &topic);
+    let (sender, mut receiver) = mpsc::channel(8);
+    let _subscription = bus
+        .subscribe(std::slice::from_ref(&topic), 8, sender)
+        .await
+        .expect("subscribe");
+
+    let mut admin = publisher().await;
+    assert_eq!(redis_subscribers(&mut admin, &channel).await, 1);
+
+    let killed: i64 = redis::cmd("CLIENT")
+        .arg("KILL")
+        .arg("TYPE")
+        .arg("pubsub")
+        .query_async(&mut admin)
+        .await
+        .expect("CLIENT KILL");
+    assert!(killed >= 1, "expected at least one pubsub client");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while redis_subscribers(&mut admin, &channel).await == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the listener did not reopen its channel"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    bus.publish(&topic, message("join-file"))
+        .await
+        .expect("publish after reconnect");
+    let delivery = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("delivery timeout")
+        .expect("message");
+    assert_eq!(delivery.get_kw("type"), Some(&Value::kw("join-file")));
+}
+
+#[tokio::test]
+#[ignore = "requires PENPOT_TEST_REDIS_URL"]
 async fn unsubscribe_closes_the_topic_and_a_new_subscribe_reopens_it() {
     let bus = client().await;
     let topic = format!("file-{}", Uuid::new_v4());

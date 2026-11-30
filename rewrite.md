@@ -5788,6 +5788,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.172 本轮（2026-12-01，第一百七十一批：backend-rust M74 Redis 重连 live 用例）
+
+- 目标：补 DESIGN 第 6 项——pub/sub 连接断开后，仍在订阅的主题要
+  自动重开并继续收消息。
+- 测试：`ws/tests/redis.rs` 新增一条 `#[ignore]` live 用例：订阅
+  唯一主题后，用 `CLIENT KILL TYPE pubsub` 掐掉监听连接，轮询
+  `PUBSUB NUMSUB` 等监听从退避中重连并重新订阅，再发布一条
+  `join-file`，断言本地订阅者收到。
+- 运行方式：`PENPOT_TEST_REDIS_KILL=1` 才执行，且要
+  `--test-threads=1`；它会杀掉同一 Redis 上所有 pub/sub 客户端。
+  本机已用 `redis://127.0.0.1:6379/15` 实跑通过。
+- 验证：`cargo test -p ws` 与 fmt/clippy（all targets,
+  `-D warnings`）通过；默认 workspace 用例不受影响。
+- 已知偏差：混合 Clojure/Rust 双进程与浏览器两标签页仍未自动化。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

@@ -96,6 +96,8 @@
 
 | 阶段 B（M73） | **M73 ✅（2026-12-01）**：通知通道端到端测试。`SocketAuth` 改持 `Arc<dyn SessionResolver>`；新增 `notification_router(bus, auth, access)`，PG 版 `build_notifications_router` 转调它。`server` 测试在随机端口真起 `axum::serve`，用 `tokio-tungstenite` 握手连 `/ws/notifications`，经 `BusNotifier` 发 `:team-role-change` 并断言客户端收到同一条 transit 消息；不依赖 PG/Redis。dev-deps 加 `tokio-tungstenite`（`connect`）与 `futures-util`。server 6 条单测；workspace 909 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.171。已知偏差：浏览器两标签页、混合集群与强制重连未自动化；组织 id 与审计未接 |
 
+| 阶段 B（M74） | **M74 ✅（2026-12-01）**：Redis 重连 live 用例。`CLIENT KILL TYPE pubsub` 掐掉监听连接后，轮询 `PUBSUB NUMSUB` 等退避重连与重订阅完成，再发布 `join-file` 并断言收到；由 `PENPOT_TEST_REDIS_KILL=1` 显式开启（会杀掉同库所有 pub/sub 客户端），本机 db15 实跑通过。记录见 `rewrite.md` §7.172。已知偏差：混合 Clojure/Rust 双进程与浏览器两标签页仍未自动化 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |
