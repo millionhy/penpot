@@ -8,6 +8,9 @@
 //!  :uid <uuid> :sso-provider-id <uuid>? :sso-session-id <string>? :exp <inst>?}
 //! ```
 //!
+//! Access tokens use the same encoding but carry `:tid` instead of `:sid`
+//! (`app.tokens/generate` in `app.rpc.commands.access-token`).
+//!
 //! [`SessionClaims`] builds that map for new sessions. [`Claims`] wraps a
 //! decoded map and keeps unknown keys visible, because Clojure callers get the
 //! whole map back and may read claims added later.
@@ -54,6 +57,8 @@ pub struct SessionClaims {
     pub sso_session_id: Option<String>,
     /// Absolute expiry instant, Unix milliseconds.
     pub exp_ms: Option<i64>,
+    /// `access_token.id`, carried as `:tid` by access tokens.
+    pub tid: Option<Uuid>,
 }
 
 impl SessionClaims {
@@ -74,6 +79,7 @@ impl SessionClaims {
             exp_ms: session
                 .created_at_ms
                 .map(|created| created.saturating_add(duration_millis(absolute_max_age))),
+            tid: None,
         }
     }
 
@@ -98,6 +104,9 @@ impl SessionClaims {
         }
         if let Some(value) = self.uid {
             entries.push((Value::kw("uid"), Value::Uuid(value)));
+        }
+        if let Some(value) = self.tid {
+            entries.push((Value::kw("tid"), Value::Uuid(value)));
         }
         if let Some(value) = self.sso_provider_id {
             entries.push((Value::kw("sso-provider-id"), Value::Uuid(value)));
@@ -144,7 +153,7 @@ impl Claims {
                 }
             }
         }
-        for key in ["sid", "uid", "sso-provider-id"] {
+        for key in ["sid", "uid", "tid", "sso-provider-id"] {
             if let Some(value) = self.0.get_kw(key) {
                 if !matches!(value, Value::Uuid(_)) {
                     return Err(invalid_claims());
@@ -201,6 +210,12 @@ impl Claims {
     #[must_use]
     pub fn uid(&self) -> Option<Uuid> {
         self.0.get_kw("uid").and_then(Value::as_uuid)
+    }
+
+    /// `:tid`
+    #[must_use]
+    pub fn tid(&self) -> Option<Uuid> {
+        self.0.get_kw("tid").and_then(Value::as_uuid)
     }
 
     /// `:sso-provider-id`

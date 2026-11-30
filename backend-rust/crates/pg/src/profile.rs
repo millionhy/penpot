@@ -11,13 +11,15 @@ use errors::Cause;
 use rpc::commands::auth::{AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD};
 use rpc::commands::profile::{
     merge_profile_props as merge_props, old_password_not_match, validate_new_password,
-    PasswordChange, ProfileSettingsStore,
+    PasswordChange, PasswordChangedMail, ProfileSettingsStore,
 };
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
 
-const SQL_SELECT_PROFILE: &str = "SELECT id, email, fullname, password, \
+use crate::task;
+
+pub(crate) const SQL_SELECT_PROFILE: &str = "SELECT id, email, fullname, password, \
         is_active, is_blocked, is_demo, is_muted, photo_id, lang, theme, auth_backend, \
         default_project_id, default_team_id, props::text AS props, \
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
@@ -113,7 +115,7 @@ impl SessionCreator for PgSessionCreator {
     }
 }
 
-fn row_to_profile(row: sqlx::postgres::PgRow) -> Result<AuthProfile, Cause> {
+pub(crate) fn row_to_profile(row: sqlx::postgres::PgRow) -> Result<AuthProfile, Cause> {
     let props: Option<String> = row.try_get("props").map_err(db::map_sqlx)?;
     Ok(AuthProfile {
         id: row.try_get("id").map_err(db::map_sqlx)?,
@@ -256,6 +258,9 @@ impl ProfileSettingsStore for PgProfileSettingsStore {
         old_password: Option<&str>,
         new_password: &str,
         current_auth_session: Option<Uuid>,
+        mail: PasswordChangedMail<'_>,
+        queue: &str,
+        now_ms: i64,
     ) -> Result<PasswordChange, Cause> {
         let mut tx = self.database.begin().await?;
         let row = sqlx::query(
@@ -317,6 +322,11 @@ impl ProfileSettingsStore for PgProfileSettingsStore {
                 .await
                 .map_err(db::map_sqlx)?;
         }
+
+        let props = mail(&email, &fullname);
+        task::enqueue_sendmail(&mut tx, &props, queue, now_ms)
+            .await
+            .map_err(db::map_sqlx)?;
 
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(PasswordChange { email, fullname })

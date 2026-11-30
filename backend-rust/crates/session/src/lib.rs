@@ -58,6 +58,8 @@ pub use jwe::{
 };
 pub use key::{TokenKey, TOKEN_KEY_LEN, TOKEN_KEY_SALT};
 
+use transit::Value;
+
 /// A token codec that speaks Penpot's transit claim payload.
 #[derive(Debug, Clone)]
 pub struct Token {
@@ -81,6 +83,19 @@ impl Token {
     pub fn from_key(key: TokenKey) -> Self {
         Self {
             codec: TokenCodec::with_header(key, TokenHeader::PENPOT),
+        }
+    }
+
+    /// A codec with the same key but no `kid`/`ver` header.
+    ///
+    /// `app.tokens/generate` writes access tokens with the default buddy
+    /// header, so this is the shape `create-access-token` mints and the
+    /// `Token` authorization scheme accepts. Cookie and Bearer tokens keep
+    /// using the strict [`TokenHeader::PENPOT`] check.
+    #[must_use]
+    pub fn without_header(&self) -> Self {
+        Self {
+            codec: TokenCodec::without_header(self.codec.key().clone()),
         }
     }
 
@@ -113,6 +128,29 @@ impl Token {
         self.codec.encrypt(payload.as_bytes())
     }
 
+    /// Encode an arbitrary claims map, like `app.tokens/generate`.
+    ///
+    /// The invitation and other one-shot tokens carry keys the session map
+    /// does not know (`iss`, `exp`, `team-id`, `role`, ...), so this method
+    /// takes the map as-is. A missing `iat` is filled with `now_ms`; callers
+    /// that pass nil claims must drop them first, matching `d/without-nils`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidReason::InvalidClaims`] for a non-map value and fails
+    /// if the JWE layer rejects the payload.
+    pub fn encode_claims(&self, claims: &Value, now_ms: i64) -> Result<String> {
+        let Value::Map(mut map) = claims.clone() else {
+            return Err(SessionError::invalid(InvalidReason::InvalidClaims));
+        };
+        let iat = Value::kw("iat");
+        if map.get(&iat).is_none() {
+            map.insert(iat, Value::Instant(now_ms));
+        }
+        let payload = transit::encode(&Value::Map(map));
+        self.codec.encrypt(payload.as_bytes())
+    }
+
     /// Decrypt and parse a token. No claim checks run here.
     ///
     /// # Errors
@@ -127,6 +165,25 @@ impl Token {
         let value = transit::decode(text)
             .map_err(|_| SessionError::invalid(InvalidReason::InvalidClaims))?;
         Claims::parse(value)
+    }
+
+    /// Decrypt and decode an arbitrary claims map, like `app.tokens/decode`.
+    ///
+    /// Unlike [`Token::decode`], this keeps the raw transit value and runs no
+    /// session claim checks. One-shot tokens use a keyword `:iss` and carry
+    /// keys the session map does not know, so `Claims::parse` would reject
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidReason::IntegrityFailed`] for a wrong key or
+    /// tampering, or [`InvalidReason::InvalidClaims`] when the payload is not
+    /// UTF-8 transit.
+    pub fn decode_claims(&self, token: &str) -> Result<Value> {
+        let payload = self.codec.decrypt(token)?;
+        let text = std::str::from_utf8(&payload)
+            .map_err(|_| SessionError::invalid(InvalidReason::InvalidClaims))?;
+        transit::decode(text).map_err(|_| SessionError::invalid(InvalidReason::InvalidClaims))
     }
 
     /// `app.tokens/verify`: expiry first, then the optional issuer check.

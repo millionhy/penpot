@@ -4,9 +4,13 @@
 //! read half of `backend/src/app/rpc/commands/profile.clj`, plus the write
 //! side of `app.http.session` (session row, token claims, cookie).
 //!
-//! Not ported here: login lockout (`app.login-lockout`), invitation-token
-//! handling, Nitrate licensing, and the admin flag's real source (`admins`
-//! config is used, the admin-console service is not).
+//! Not ported here: login lockout (`app.login-lockout`), Nitrate licensing,
+//! and the admin flag's real source (`admins` config is used, the
+//! admin-console service is not).
+//!
+//! An `invitation-token` whose `member-id` is this profile is returned as
+//! `{invitation-token}` with the session, so the shell can finish the team
+//! invitation instead of landing on the dashboard.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -20,6 +24,8 @@ use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
+
+use super::{invalid_token, read_one_shot_claims, require_issuer};
 
 /// The `fullname` the anonymous profile carries.
 pub const ANONYMOUS_FULLNAME: &str = "Anonymous User";
@@ -187,6 +193,8 @@ impl AuthCommands {
                 return Err(wrong_credentials());
             }
 
+            let invitation = invitation_member(&token, &ctx)?;
+
             let user_agent = ctx
                 .headers
                 .get(axum::http::header::USER_AGENT)
@@ -210,13 +218,21 @@ impl AuthCommands {
                 .to_header_value()
                 .map_err(|_| internal("cookie-rendering"))?;
 
-            let mut body = profile_map(&profile);
-            body.insert(
-                Value::kw("is-admin"),
-                Value::Bool(admins.contains(&profile.email)),
-            );
+            let body = match invitation {
+                Some((raw, Some(member_id))) if member_id == profile.id => {
+                    Value::map([(Value::kw("invitation-token"), Value::str(raw))])
+                }
+                _ => {
+                    let mut body = profile_map(&profile);
+                    body.insert(
+                        Value::kw("is-admin"),
+                        Value::Bool(admins.contains(&profile.email)),
+                    );
+                    Value::Map(body)
+                }
+            };
 
-            Ok(CommandResult::ok(Value::Map(body)).with_header("set-cookie", set_cookie))
+            Ok(CommandResult::ok(body).with_header("set-cookie", set_cookie))
         })
     }
 
@@ -243,9 +259,32 @@ fn login_params() -> ParamSchema {
     ParamSchema::new([
         ParamSpec::required("email", ParamKind::Email),
         ParamSpec::required("password", ParamKind::Str),
-        // Accepted for parity; invitation acceptance is not part of M18.
         ParamSpec::optional("invitation-token", ParamKind::Str),
     ])
+}
+
+/// The `invitation-token` parameter, when the caller sent one.
+///
+/// Returns the raw token and its optional `member-id`. An invalid or expired
+/// token fails the login, like `tokens/verify` in `login-with-password`.
+fn invitation_member(
+    token: &session::Token,
+    ctx: &CommandContext,
+) -> Result<Option<(String, Option<Uuid>)>, Cause> {
+    let Some(raw) = ctx.param("invitation-token").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let one_shot = token.without_header();
+    let claims = read_one_shot_claims(&one_shot, raw, session::now_ms())?;
+    require_issuer(
+        &claims,
+        crate::commands::verify_token::TEAM_INVITATION_ISSUER,
+    )?;
+    let member_id = match claims.get_kw("member-id") {
+        Some(value) => Some(value.as_uuid().ok_or_else(invalid_token)?),
+        None => None,
+    };
+    Ok(Some((raw.to_owned(), member_id)))
 }
 
 fn string_param(ctx: &CommandContext, name: &str) -> Result<String, Cause> {

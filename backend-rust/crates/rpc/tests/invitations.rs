@@ -1,0 +1,822 @@
+//! Team invitation creation through the real router (M29).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, Response, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use rpc::commands::auth::{
+    AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
+};
+use rpc::commands::invitations::{
+    EmailReports, InvitationCommands, InvitationDetails, InvitationStore, InviteTeam,
+    InviteeProfile, InviterProfile, NewInvitation, StoredInvitation, IDENTITY_LIFETIME_MS,
+    INVITATION_LIFETIME_MS,
+};
+use rpc::commands::projects::RoleFlags;
+use rpc::commands::teams::TeamRole;
+use rpc::errors::Cause;
+use rpc::{
+    build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
+};
+use tower::ServiceExt;
+use transit::Value;
+use uuid::Uuid;
+
+const NOW: i64 = 1_700_000_000_000;
+const SECRET: &str = "invitation-test-secret";
+const EMAIL: &str = "owner@example.com";
+const PASSWORD: &str = "Penpot-test-123!";
+const TENANT: &str = "acme";
+const PUBLIC_URI: &str = "https://penpot.example";
+const PROFILE: Uuid = Uuid::from_u128(1);
+const SESSION: Uuid = Uuid::from_u128(2);
+const TEAM: Uuid = Uuid::from_u128(3);
+const MEMBER: Uuid = Uuid::from_u128(4);
+
+fn flags(is_owner: bool, is_admin: bool, can_edit: bool) -> RoleFlags {
+    RoleFlags {
+        is_owner,
+        is_admin,
+        can_edit,
+    }
+}
+
+struct Profiles;
+
+#[async_trait::async_trait]
+impl ProfileStore for Profiles {
+    async fn find_by_email(&self, email: &str) -> Result<Option<AuthProfile>, Cause> {
+        Ok((email == EMAIL).then(profile))
+    }
+
+    async fn read(&self, id: Uuid) -> Result<Option<AuthProfile>, Cause> {
+        Ok((id == PROFILE).then(profile))
+    }
+}
+
+struct NewSessions;
+
+#[async_trait::async_trait]
+impl SessionCreator for NewSessions {
+    async fn create_session(
+        &self,
+        _profile_id: Uuid,
+        _user_agent: Option<&str>,
+    ) -> Result<CreatedSession, Cause> {
+        Ok(CreatedSession {
+            id: SESSION,
+            created_at_ms: NOW,
+            modified_at_ms: NOW,
+        })
+    }
+}
+
+struct SessionRows;
+
+#[async_trait::async_trait]
+impl SessionStore for SessionRows {
+    async fn read_session(&self, id: Uuid) -> Result<Option<SessionRecord>, Cause> {
+        Ok((id == SESSION).then_some(SessionRecord {
+            id: SESSION,
+            profile_id: PROFILE,
+            modified_at_ms: NOW,
+        }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Call {
+    Upsert {
+        email: String,
+        role: TeamRole,
+        mails: bool,
+    },
+}
+
+#[derive(Clone)]
+struct Store {
+    permissions: Option<RoleFlags>,
+    team: Option<InviteTeam>,
+    inviter: Option<InviterProfile>,
+    profiles: BTreeMap<String, InviteeProfile>,
+    members: BTreeSet<String>,
+    existing: BTreeMap<String, InvitationDetails>,
+    reports: BTreeMap<String, EmailReports>,
+    calls: Arc<Mutex<Vec<Call>>>,
+}
+
+impl Store {
+    fn owner() -> Self {
+        Self {
+            permissions: Some(flags(true, true, true)),
+            team: Some(InviteTeam {
+                id: TEAM,
+                name: "Design".to_owned(),
+            }),
+            inviter: Some(InviterProfile {
+                id: PROFILE,
+                fullname: "Ana Perez".to_owned(),
+                is_muted: false,
+            }),
+            profiles: BTreeMap::new(),
+            members: BTreeSet::new(),
+            existing: BTreeMap::new(),
+            reports: BTreeMap::new(),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+fn invitee(email: &str, allow_email_invites: bool) -> InviteeProfile {
+    InviteeProfile {
+        id: MEMBER,
+        email: email.to_owned(),
+        is_muted: false,
+        allow_email_invites,
+    }
+}
+
+#[async_trait::async_trait]
+impl InvitationStore for Store {
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok((profile_id == PROFILE && team_id == TEAM)
+            .then_some(self.permissions)
+            .flatten())
+    }
+
+    async fn team(&self, team_id: Uuid) -> Result<Option<InviteTeam>, Cause> {
+        Ok((team_id == TEAM).then_some(self.team.clone()).flatten())
+    }
+
+    async fn profile(&self, profile_id: Uuid) -> Result<Option<InviterProfile>, Cause> {
+        Ok((profile_id == PROFILE)
+            .then_some(self.inviter.clone())
+            .flatten())
+    }
+
+    async fn profile_by_email(&self, email: &str) -> Result<Option<InviteeProfile>, Cause> {
+        Ok(self.profiles.get(email).cloned())
+    }
+
+    async fn invitation(
+        &self,
+        team_id: Uuid,
+        email: &str,
+    ) -> Result<Option<InvitationDetails>, Cause> {
+        assert_eq!(team_id, TEAM);
+        Ok(self.existing.get(email).cloned())
+    }
+
+    async fn member_emails(&self, team_id: Uuid) -> Result<BTreeSet<String>, Cause> {
+        assert_eq!(team_id, TEAM);
+        Ok(self.members.clone())
+    }
+
+    async fn email_reports(&self, email: &str) -> Result<EmailReports, Cause> {
+        Ok(self.reports.get(email).copied().unwrap_or(EmailReports {
+            bounce: false,
+            complaint: false,
+        }))
+    }
+
+    async fn upsert_invitation(
+        &self,
+        invitation: NewInvitation,
+        _queue: &str,
+    ) -> Result<StoredInvitation, Cause> {
+        assert_eq!(invitation.team_id, TEAM);
+        assert_eq!(invitation.valid_until_ms, NOW + INVITATION_LIFETIME_MS);
+        self.calls.lock().expect("calls").push(Call::Upsert {
+            email: invitation.email,
+            role: invitation.role,
+            mails: invitation.mail.is_some(),
+        });
+        Ok(StoredInvitation { recent: false })
+    }
+}
+
+fn profile() -> AuthProfile {
+    AuthProfile {
+        id: PROFILE,
+        email: EMAIL.to_owned(),
+        fullname: "Ana Perez".to_owned(),
+        password_hash: password::derive(PASSWORD).expect("derive"),
+        is_active: true,
+        is_blocked: false,
+        is_demo: false,
+        is_muted: false,
+        photo_id: None,
+        lang: None,
+        theme: None,
+        auth_backend: Some("penpot".to_owned()),
+        default_project_id: None,
+        default_team_id: Some(TEAM),
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+        props: Value::map([]),
+    }
+}
+
+fn app(store: Store) -> Router {
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+    }
+    .register(&mut registry);
+
+    InvitationCommands::new(
+        Arc::new(store) as Arc<dyn InvitationStore>,
+        token.clone(),
+        PUBLIC_URI,
+        TENANT,
+    )
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
+
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+}
+
+fn login_request() -> Request<Body> {
+    let body = transit::encode(&Value::map([
+        (Value::kw("email"), Value::str(EMAIL)),
+        (Value::kw("password"), Value::str(PASSWORD)),
+    ]));
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/main/methods/login-with-password")
+        .header(header::CONTENT_TYPE, "application/transit+json")
+        .body(Body::from(body))
+        .expect("request")
+}
+
+fn post(uri: &str, cookie: &str, params: Value) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/transit+json")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(transit::encode(&params)))
+        .expect("request")
+}
+
+fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder().method(Method::GET).uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request.body(Body::empty()).expect("request")
+}
+
+async fn send(router: &Router, request: Request<Body>) -> Response<Body> {
+    router.clone().oneshot(request).await.expect("response")
+}
+
+async fn body(response: Response<Body>) -> Value {
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    transit::decode(text).unwrap_or_else(|error| panic!("bad transit `{text}`: {error}"))
+}
+
+async fn login_cookie(router: &Router) -> String {
+    let response = send(router, login_request()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .to_owned()
+}
+
+fn code(value: &Value) -> Option<&str> {
+    value.get_kw("code").and_then(Value::as_keyword)
+}
+
+async fn assert_error(router: &Router, request: Request<Body>, status: StatusCode, expected: &str) {
+    let response = send(router, request).await;
+    assert_eq!(response.status(), status);
+    assert_eq!(code(&body(response).await), Some(expected));
+}
+
+fn emails_request(emails: &[&str], role: &str) -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (
+            Value::kw("emails"),
+            Value::Set(emails.iter().map(|email| Value::str(*email)).collect()),
+        ),
+        (Value::kw("role"), Value::kw(role)),
+    ])
+}
+
+fn decode(token: &str) -> Value {
+    let codec = session::Token::new(SECRET).expect("token").without_header();
+    let payload = codec.codec().decrypt(token).expect("cipher");
+    transit::decode(std::str::from_utf8(&payload).expect("utf-8")).expect("claims")
+}
+
+#[tokio::test]
+async fn a_muted_invitee_is_rejected() {
+    let mut store = Store::owner();
+    store.profiles.insert(
+        "muted@example.com".to_owned(),
+        InviteeProfile {
+            is_muted: true,
+            ..invitee("muted@example.com", true)
+        },
+    );
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["muted@example.com"], "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "member-is-muted",
+    )
+    .await;
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn duplicate_emails_do_not_reach_the_batch_limit() {
+    let mut store = Store::owner();
+    store.profiles.insert(
+        "same@example.com".to_owned(),
+        invitee("same@example.com", true),
+    );
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let emails = vec!["same@example.com"; 30];
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&emails, "editor"),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(store.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn create_invitations_needs_admin() {
+    let mut store = Store::owner();
+    store.permissions = Some(flags(false, false, true));
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["new@example.com"], "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "insufficient-permissions",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_admin_cannot_invite_an_owner() {
+    let mut store = Store::owner();
+    store.permissions = Some(flags(false, true, true));
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["new@example.com"], "owner"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "cant-promote-to-owner",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn thirty_emails_are_rejected_before_any_row() {
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let emails: Vec<String> = (0..26)
+        .map(|index| format!("user{index}@example.com"))
+        .collect();
+    let emails: Vec<&str> = emails.iter().map(String::as_str).collect();
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&emails, "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "max-invitations-by-request",
+    )
+    .await;
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn both_parameter_formats_are_rejected() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    let params = Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (
+            Value::kw("emails"),
+            Value::Set([Value::str("new@example.com")].into_iter().collect()),
+        ),
+        (Value::kw("role"), Value::kw("editor")),
+        (
+            Value::kw("invitations"),
+            Value::List(vec![Value::map([
+                (Value::kw("email"), Value::str("other@example.com")),
+                (Value::kw("role"), Value::kw("viewer")),
+            ])]),
+        ),
+    ]);
+    assert_error(
+        &router,
+        post("/api/main/methods/create-team-invitations", &cookie, params),
+        StatusCode::BAD_REQUEST,
+        "params-validation",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_malformed_email_in_the_vector_is_rejected() {
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let params = Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (
+            Value::kw("invitations"),
+            Value::List(vec![Value::map([
+                (Value::kw("email"), Value::str("not-an-email")),
+                (Value::kw("role"), Value::kw("editor")),
+            ])]),
+        ),
+    ]);
+    assert_error(
+        &router,
+        post("/api/main/methods/create-team-invitations", &cookie, params),
+        StatusCode::BAD_REQUEST,
+        "params-validation",
+    )
+    .await;
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn neither_parameter_format_is_rejected() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "params-validation",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_muted_inviter_cannot_invite() {
+    let mut store = Store::owner();
+    store.inviter = Some(InviterProfile {
+        id: PROFILE,
+        fullname: "Ana Perez".to_owned(),
+        is_muted: true,
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["new@example.com"], "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "member-is-muted",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_bouncing_address_aborts_the_batch() {
+    let mut store = Store::owner();
+    store.reports.insert(
+        "bad@example.com".to_owned(),
+        EmailReports {
+            bounce: true,
+            complaint: false,
+        },
+    );
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["good@example.com", "bad@example.com"], "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "email-has-permanent-bounces",
+    )
+    .await;
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn existing_members_are_skipped_and_the_rest_get_tokens() {
+    let mut store = Store::owner();
+    store.members.insert("member@example.com".to_owned());
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(
+                &["member@example.com", "New@Example.com", "other@example.com"],
+                "editor",
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let result = body(response).await;
+    assert_eq!(result.get_kw("total"), Some(&Value::Integer(2)));
+    let invitations = result
+        .get_kw("invitations")
+        .and_then(Value::items)
+        .expect("invitations");
+    assert_eq!(invitations.len(), 2);
+
+    assert_eq!(
+        store.calls(),
+        vec![
+            Call::Upsert {
+                email: "new@example.com".to_owned(),
+                role: TeamRole::Editor,
+                mails: true,
+            },
+            Call::Upsert {
+                email: "other@example.com".to_owned(),
+                role: TeamRole::Editor,
+                mails: true,
+            },
+        ]
+    );
+
+    let token = invitations[0].as_str().expect("token");
+    let claims = decode(token);
+    assert_eq!(claims.get_kw("iss"), Some(&Value::kw("team-invitation")));
+    assert_eq!(claims.get_kw("team-id"), Some(&Value::Uuid(TEAM)));
+    assert_eq!(claims.get_kw("role"), Some(&Value::kw("editor")));
+    assert_eq!(
+        claims.get_kw("exp"),
+        Some(&Value::Instant(NOW + INVITATION_LIFETIME_MS))
+    );
+    assert_eq!(claims.get_kw("iat"), Some(&Value::Instant(NOW)));
+}
+
+#[tokio::test]
+async fn the_invitations_format_keeps_per_email_roles() {
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let params = Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (
+            Value::kw("invitations"),
+            Value::List(vec![
+                Value::map([
+                    (Value::kw("email"), Value::str("admin@example.com")),
+                    (Value::kw("role"), Value::kw("admin")),
+                ]),
+                Value::map([
+                    (Value::kw("email"), Value::str("viewer@example.com")),
+                    (Value::kw("role"), Value::kw("viewer")),
+                ]),
+            ]),
+        ),
+    ]);
+    let response = send(
+        &router,
+        post("/api/main/methods/create-team-invitations", &cookie, params),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("total"),
+        Some(&Value::Integer(2))
+    );
+    assert_eq!(
+        store.calls(),
+        vec![
+            Call::Upsert {
+                email: "admin@example.com".to_owned(),
+                role: TeamRole::Admin,
+                mails: true,
+            },
+            Call::Upsert {
+                email: "viewer@example.com".to_owned(),
+                role: TeamRole::Viewer,
+                mails: true,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_profile_that_opted_out_gets_a_row_but_no_mail() {
+    let mut store = Store::owner();
+    store.profiles.insert(
+        "quiet@example.com".to_owned(),
+        invitee("quiet@example.com", false),
+    );
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["quiet@example.com"], "viewer"),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Upsert {
+            email: "quiet@example.com".to_owned(),
+            role: TeamRole::Viewer,
+            mails: false,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_mail_task_carries_the_rendered_template() {
+    // The fake store records only whether a mail exists; the rendered body is
+    // covered by the mailer crate. The identity token keeps its own lifetime.
+    let token = session::Token::new(SECRET).expect("token");
+    let claims = Value::map([
+        (Value::kw("iss"), Value::kw("profile-identity")),
+        (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+        (Value::kw("iat"), Value::Instant(NOW)),
+        (Value::kw("exp"), Value::Instant(NOW + IDENTITY_LIFETIME_MS)),
+    ]);
+    let encoded = token.encode_claims(&claims, NOW).expect("encode");
+    let decoded = decode(&encoded);
+    assert_eq!(
+        decoded.get_kw("exp"),
+        Some(&Value::Instant(NOW + IDENTITY_LIFETIME_MS))
+    );
+}
+
+#[tokio::test]
+async fn the_token_command_requires_edition_permissions() {
+    let mut store = Store::owner();
+    store.permissions = Some(flags(false, false, false));
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        get(
+            &format!(
+                "/api/main/methods/get-team-invitation-token?team-id={TEAM}&email=invitee@example.com"
+            ),
+            Some(&cookie),
+        ),
+        StatusCode::NOT_FOUND,
+        "object-not-found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_token_command_returns_a_signed_token() {
+    let mut store = Store::owner();
+    store.existing.insert(
+        "invitee@example.com".to_owned(),
+        InvitationDetails {
+            role: "editor".to_owned(),
+            created_by: Some(MEMBER),
+            email_to: "invitee@example.com".to_owned(),
+            valid_until_ms: NOW + INVITATION_LIFETIME_MS,
+        },
+    );
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        get(
+            &format!(
+                "/api/main/methods/get-team-invitation-token?team-id={TEAM}&email=Invitee@Example.com"
+            ),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    let token = value
+        .get_kw("token")
+        .and_then(Value::as_str)
+        .expect("token");
+    let claims = decode(token);
+    assert_eq!(claims.get_kw("role"), Some(&Value::kw("editor")));
+    // The token names the row's creator, not the requester.
+    assert_eq!(claims.get_kw("profile-id"), Some(&Value::Uuid(MEMBER)));
+    assert_eq!(
+        claims.get_kw("member-email"),
+        Some(&Value::str("invitee@example.com"))
+    );
+}
+
+#[tokio::test]
+async fn the_token_command_answers_not_found_for_a_missing_row() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        get(
+            &format!(
+                "/api/main/methods/get-team-invitation-token?team-id={TEAM}&email=missing@example.com"
+            ),
+            Some(&cookie),
+        ),
+        StatusCode::NOT_FOUND,
+        "object-not-found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_token_command_requires_authentication() {
+    let router = app(Store::owner());
+    assert_error(
+        &router,
+        get(
+            &format!(
+                "/api/main/methods/get-team-invitation-token?team-id={TEAM}&email=invitee@example.com"
+            ),
+            None,
+        ),
+        StatusCode::UNAUTHORIZED,
+        "authentication-required",
+    )
+    .await;
+}

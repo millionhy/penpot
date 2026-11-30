@@ -1,6 +1,10 @@
 //! Runnable Rust backend for the M18 login slice, the M19/M20 dashboard
 //! reads, M21/M22 project and file writes, M23 team trash, the M24 file
-//! search and the M25 settings profile writes.
+//! search, the M25 settings profile writes, M26 access tokens and M27 team
+//! webhooks, M28 team, member and invitation management, and M29 team
+//! invitation creation with the invite mail task, plus the M30 invitation
+//! acceptance (`verify-token`), the M31 registration and email verification
+//! loop, the M32 password recovery flow, and the M33 email-change flow.
 //!
 //! It wires the generic RPC router to PostgreSQL, reads the same token secret
 //! and cookie settings as the Clojure backend, and serves on port 6061 by
@@ -14,16 +18,28 @@ use std::sync::Arc;
 
 use config::Config;
 use db::{Database, DbOptions};
+use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
-    PgDashboardStore, PgFileStore, PgProfileSettingsStore, PgProfileStore, PgProjectStore,
-    PgSessionCreator, PgSessionStore,
+    PgAccessTokenSettingsStore, PgAccessTokenStore, PgCommentStore, PgDashboardStore,
+    PgEmailChangeStore, PgFileStore, PgInvitationStore, PgProfileSettingsStore, PgProfileStore,
+    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionStore,
+    PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
 };
+use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::auth::AuthCommands;
+use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
+use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::files::FileCommands;
+use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
-use rpc::commands::projects::ProjectCommands;
+use rpc::commands::projects::{ProjectCommands, ProjectStore};
+use rpc::commands::recovery::{RecoveryCommands, RecoveryOptions};
+use rpc::commands::registration::{RegistrationCommands, RegistrationOptions};
+use rpc::commands::teams::TeamCommands;
 use rpc::commands::templates::TemplatesCommands;
+use rpc::commands::verify_token::VerifyTokenCommands;
+use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
 use rpc::{
     build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult, Options,
     Registry, TokenResolver,
@@ -103,23 +119,34 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let deletion_delay = deletion_delay(&config);
     ProjectCommands::new(Arc::clone(&projects), config.tenant(), deletion_delay)
         .register(&mut registry);
+    register_team_commands(&mut registry, &database, &config, deletion_delay);
+    register_invitation_commands(&mut registry, &database, &config, token.clone());
+    register_registration_commands(
+        &mut registry,
+        &database,
+        &config,
+        token.clone(),
+        cookie.clone(),
+    );
+    register_recovery_commands(&mut registry, &database, &config, token.clone());
+    register_verify_token_commands(&mut registry, &database, token.clone(), cookie.clone());
     register_file_commands(
         &mut registry,
         &database,
         config.tenant(),
-        projects,
+        Arc::clone(&projects),
         deletion_delay,
     );
+    register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
 
     register_templates(&mut registry)?;
 
     register_profile_commands(&mut registry, &database, &config);
+    register_email_change_commands(&mut registry, &database, &config, token.clone());
+    register_access_token_commands(&mut registry, &database, token.clone());
+    register_comment_commands(&mut registry, &database);
 
-    let resolver = TokenResolver::new(token, Arc::new(PgSessionStore::new(database.clone())))
-        .with_options(AuthOptions {
-            cookie_name: cookie.name.clone(),
-            idle_max_age: cookie.max_age,
-        });
+    let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
     let options = Options {
         client_header_check: flags.contains("client-header-check-middleware"),
         transit_readable: flags.contains("transit-readable-response"),
@@ -132,6 +159,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_options(options);
     let app = build_router(state);
 
+    serve(app).await?;
+    database.close().await;
+    Ok(())
+}
+
+async fn serve(app: axum::Router) -> Result<(), Box<dyn Error>> {
     let addr: SocketAddr = std::env::var("PENPOT_RUST_HTTP_ADDR")
         .unwrap_or_else(|_| DEFAULT_ADDR.to_owned())
         .parse()
@@ -150,9 +183,103 @@ async fn run() -> Result<(), Box<dyn Error>> {
         result = axum::serve(listener, service) => result?,
         _ = tokio::signal::ctrl_c() => {}
     }
-
-    database.close().await;
     Ok(())
+}
+
+fn register_invitation_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    token: Token,
+) {
+    InvitationCommands::new(
+        Arc::new(PgInvitationStore::new(database.clone())),
+        token,
+        config.public_uri(),
+        config.tenant(),
+    )
+    .register(registry);
+}
+
+fn register_registration_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    token: Token,
+    cookie: CookiePolicy,
+) {
+    RegistrationCommands::new(
+        Arc::new(PgRegistrationStore::new(
+            database.clone(),
+            team_features(config),
+        )),
+        Arc::new(PgSessionCreator::new(database.clone())),
+        token,
+        cookie,
+        config.public_uri(),
+        config.tenant(),
+        registration_options(config),
+    )
+    .register(registry);
+}
+
+fn register_verify_token_commands(
+    registry: &mut Registry,
+    database: &Database,
+    token: Token,
+    cookie: CookiePolicy,
+) {
+    VerifyTokenCommands::new(
+        Arc::new(PgVerifyTokenStore::new(database.clone())),
+        Arc::new(PgSessionCreator::new(database.clone())),
+        token,
+        cookie,
+    )
+    .register(registry);
+}
+
+fn register_recovery_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    token: Token,
+) {
+    RecoveryCommands::new(
+        Arc::new(PgRecoveryStore::new(database.clone())),
+        token,
+        config.public_uri(),
+        config.tenant(),
+        recovery_options(config),
+    )
+    .register(registry);
+}
+
+/// Report thresholds and the resend window read by password recovery.
+fn recovery_options(config: &Config) -> RecoveryOptions {
+    let defaults = RecoveryOptions::default();
+    RecoveryOptions {
+        email_verify_threshold_ms: config
+            .duration("email-verify-threshold")
+            .map_or(defaults.email_verify_threshold_ms, |duration| {
+                i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+            }),
+        complaint_threshold: config
+            .i64("profile-complaint-threshold")
+            .unwrap_or(defaults.complaint_threshold),
+        complaint_max_age_ms: config
+            .duration("profile-complaint-max-age")
+            .map_or(defaults.complaint_max_age_ms, |duration| {
+                i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+            }),
+        bounce_threshold: config
+            .i64("profile-bounce-threshold")
+            .unwrap_or(defaults.bounce_threshold),
+        bounce_max_age_ms: config
+            .duration("profile-bounce-max-age")
+            .map_or(defaults.bounce_max_age_ms, |duration| {
+                i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+            }),
+    }
 }
 
 fn register_templates(registry: &mut Registry) -> Result<(), IoError> {
@@ -167,6 +294,72 @@ fn register_templates(registry: &mut Registry) -> Result<(), IoError> {
     Ok(())
 }
 
+/// `cfeat/get-enabled-features`, stored on the default team.
+fn team_features(config: &Config) -> Vec<String> {
+    config::enabled_features(config.flags())
+        .into_iter()
+        .collect()
+}
+
+/// Flags plus the two optional domain lists, mirroring the whitelist and
+/// blacklist components of `app.email`.
+fn registration_options(config: &Config) -> RegistrationOptions {
+    let flags = config.flags();
+    let mut whitelist: BTreeSet<String> = config
+        .set("registration-domain-whitelist")
+        .map(|domains| {
+            domains
+                .iter()
+                .map(|domain| domain.trim().to_lowercase())
+                .filter(|domain| !domain.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if flags.contains("email-whitelist") {
+        whitelist.extend(read_domain_file(config.str("email-domain-whitelist")));
+    }
+    let blacklist = if flags.contains("email-blacklist") {
+        read_domain_file(config.str("email-domain-blacklist"))
+    } else {
+        BTreeSet::new()
+    };
+
+    RegistrationOptions {
+        login_with_password: flags.contains("login-with-password"),
+        registration: flags.contains("registration"),
+        email_verification: flags.contains("email-verification"),
+        email_verify_threshold_ms: config
+            .duration("email-verify-threshold")
+            .map_or(15 * 60 * 1000, |duration| {
+                i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+            }),
+        whitelist: (!whitelist.is_empty()).then_some(whitelist),
+        blacklist,
+        version: "0.0".to_owned(),
+    }
+}
+
+/// `read-whitelist` / the blacklist reader: one domain per line, `#` starts a
+/// comment. A missing or unreadable file yields no domains, like the try/catch
+/// around the Clojure readers.
+fn read_domain_file(path: Option<&str>) -> BTreeSet<String> {
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return BTreeSet::new();
+    };
+    match std::fs::read_to_string(path) {
+        Ok(contents) => contents
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.trim().to_lowercase())
+            .filter(|line| !line.is_empty())
+            .collect(),
+        Err(error) => {
+            tracing::warn!(path, %error, "cannot read the email domain list");
+            BTreeSet::new()
+        }
+    }
+}
+
 fn register_profile_commands(registry: &mut Registry, database: &Database, config: &Config) {
     let max_size = config
         .i64("profile-props-max-size")
@@ -175,12 +368,100 @@ fn register_profile_commands(registry: &mut Registry, database: &Database, confi
     ProfileCommands::new(
         Arc::new(PgProfileSettingsStore::new(database.clone())),
         max_size,
+        config.public_uri(),
+        config.tenant(),
     )
     .register(registry);
 }
 
+fn register_email_change_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    token: Token,
+) {
+    EmailChangeCommands::new(
+        Arc::new(PgEmailChangeStore::new(database.clone())),
+        token,
+        config.public_uri(),
+        config.tenant(),
+        email_change_options(config),
+    )
+    .register(registry);
+}
+
+fn register_comment_commands(registry: &mut Registry, database: &Database) {
+    CommentCommands::new(Arc::new(PgCommentStore::new(database.clone()))).register(registry);
+}
+
+fn email_change_options(config: &Config) -> EmailChangeOptions {
+    let report = recovery_options(config);
+    EmailChangeOptions {
+        smtp: config.flags().contains("smtp"),
+        complaint_threshold: report.complaint_threshold,
+        complaint_max_age_ms: report.complaint_max_age_ms,
+        bounce_threshold: report.bounce_threshold,
+        bounce_max_age_ms: report.bounce_max_age_ms,
+    }
+}
+
+fn register_access_token_commands(registry: &mut Registry, database: &Database, token: Token) {
+    AccessTokenCommands::new(
+        Arc::new(PgAccessTokenSettingsStore::new(database.clone())),
+        token,
+    )
+    .register(registry);
+}
+
+fn register_webhook_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    projects: Arc<dyn ProjectStore>,
+) {
+    let transport = Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(config)));
+    WebhookCommands::new(
+        Arc::new(PgWebhookSettingsStore::new(database.clone())),
+        Arc::new(ProjectWebhookPermissions::new(projects)),
+        Arc::new(HttpWebhookValidator::new(transport)),
+    )
+    .register(registry);
+}
+
+fn token_resolver(
+    token: Token,
+    database: &Database,
+    cookie: &CookiePolicy,
+    access_tokens: bool,
+) -> TokenResolver {
+    let resolver = TokenResolver::new(token, Arc::new(PgSessionStore::new(database.clone())))
+        .with_options(AuthOptions {
+            cookie_name: cookie.name.clone(),
+            idle_max_age: cookie.max_age,
+        });
+    if access_tokens {
+        resolver.with_access_tokens(Arc::new(PgAccessTokenStore::new(database.clone())))
+    } else {
+        resolver
+    }
+}
+
 fn project_store(database: &Database) -> Arc<dyn rpc::commands::projects::ProjectStore> {
     Arc::new(PgProjectStore::new(database.clone()))
+}
+
+fn register_team_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    deletion_delay: std::time::Duration,
+) {
+    TeamCommands::new(
+        Arc::new(PgTeamStore::new(database.clone())),
+        config.tenant(),
+        deletion_delay,
+    )
+    .register(registry);
 }
 
 fn deletion_delay(config: &Config) -> std::time::Duration {
@@ -219,6 +500,11 @@ fn print_routes() {
     println!("  GET  /api/main/methods/get-project-files");
     println!("  GET  /api/main/methods/get-all-projects");
     println!("  POST /api/main/methods/login-with-password");
+    println!("  POST /api/main/methods/request-profile-recovery");
+    println!("  POST /api/main/methods/recover-profile");
+    println!("  POST /api/main/methods/prepare-register-profile");
+    println!("  POST /api/main/methods/register-profile");
+    println!("  POST /api/main/methods/verify-token");
     println!("  POST /api/main/methods/create-project");
     println!("  POST /api/main/methods/update-project-pin");
     println!("  POST /api/main/methods/rename-project");
@@ -227,6 +513,27 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-profile-password");
     println!("  POST /api/main/methods/update-profile-notifications");
     println!("  POST /api/main/methods/update-profile-props");
+    println!("  POST /api/main/methods/request-email-change");
+    println!("  GET  /api/main/methods/get-access-tokens");
+    println!("  POST /api/main/methods/create-access-token");
+    println!("  POST /api/main/methods/delete-access-token");
+    println!("  GET  /api/main/methods/get-webhooks");
+    println!("  POST /api/main/methods/create-webhook");
+    println!("  POST /api/main/methods/update-webhook");
+    println!("  POST /api/main/methods/delete-webhook");
+    println!("  GET  /api/main/methods/get-team-info");
+    println!("  GET  /api/main/methods/get-team-users");
+    println!("  GET  /api/main/methods/get-team-invitations");
+    println!("  POST /api/main/methods/create-team");
+    println!("  POST /api/main/methods/update-team");
+    println!("  POST /api/main/methods/delete-team");
+    println!("  POST /api/main/methods/update-team-member-role");
+    println!("  POST /api/main/methods/delete-team-member");
+    println!("  POST /api/main/methods/leave-team");
+    println!("  POST /api/main/methods/update-team-invitation-role");
+    println!("  POST /api/main/methods/delete-team-invitation");
+    println!("  POST /api/main/methods/create-team-invitations");
+    println!("  GET  /api/main/methods/get-team-invitation-token");
     println!("  POST /api/main/methods/rename-file");
     println!("  POST /api/main/methods/delete-file");
     println!("  POST /api/main/methods/move-files");

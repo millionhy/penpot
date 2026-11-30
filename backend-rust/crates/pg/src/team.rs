@@ -1,0 +1,527 @@
+//! Team reads and writes for the dashboard member, invitation and settings
+//! pages (M28).
+//!
+//! The reads restate `sql:team-permissions`, `sql:team-users`,
+//! `sql:team-invitations` and `sql:get-team-by-file` from
+//! `app.rpc.commands.teams`. The full `create-team` flow inserts the team,
+//! the owner relation, the default `Drafts` project and the project owner
+//! relation. `delete-team` soft deletes the row and enqueues `delete-object`
+//! in the same transaction.
+//!
+//! Team features come from the request. The Clojure command derives them from
+//! the running build flags instead; there is no Rust feature catalog yet, so
+//! this adapter stores what the shell sends.
+
+use async_trait::async_trait;
+use db::Database;
+use errors::Cause;
+use rpc::commands::projects::RoleFlags;
+use rpc::commands::teams::{
+    non_deletable_team, CreatedTeam, TeamInfo, TeamInvitationRow, TeamRole, TeamStore, TeamUserRow,
+};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::task;
+
+/// `sql:team-permissions` folded into one row.
+const SQL_TEAM_PERMISSIONS: &str = "SELECT count(*) AS row_count, \
+        COALESCE(bool_or(COALESCE(tpr.is_owner, false)), false) AS is_owner, \
+        COALESCE(bool_or(COALESCE(tpr.is_admin, false)), false) AS is_admin, \
+        COALESCE(bool_or(COALESCE(tpr.can_edit, false)), false) AS can_edit \
+   FROM team_profile_rel AS tpr \
+   JOIN team AS t ON (t.id = tpr.team_id) \
+  WHERE tpr.profile_id = $1 \
+    AND tpr.team_id = $2 \
+    AND t.deleted_at IS NULL";
+
+/// `sql:team-info` through `db/get*` (which drops soft-deleted rows).
+const SQL_TEAM_INFO: &str = "SELECT id, is_default, features \
+   FROM team \
+  WHERE id = $1 \
+    AND deleted_at IS NULL";
+
+/// `sql:get-team-by-file`.
+const SQL_TEAM_FOR_FILE: &str = "SELECT t.id \
+   FROM team AS t \
+   JOIN project AS p ON (p.team_id = t.id) \
+   JOIN file AS f ON (f.project_id = p.id) \
+  WHERE f.id = $1 \
+    AND t.deleted_at IS NULL";
+
+/// `sql:team-users`: team members, project members and file members.
+const SQL_TEAM_USERS: &str = "SELECT pf.id, pf.fullname, pf.photo_id, pf.email \
+   FROM profile AS pf \
+   INNER JOIN team_profile_rel AS tpr ON (tpr.profile_id = pf.id) \
+  WHERE tpr.team_id = $1 \
+  UNION \
+ SELECT pf.id, pf.fullname, pf.photo_id, pf.email \
+   FROM profile AS pf \
+   INNER JOIN project_profile_rel AS ppr ON (ppr.profile_id = pf.id) \
+   INNER JOIN project AS p ON (ppr.project_id = p.id) \
+  WHERE p.team_id = $1 \
+  UNION \
+ SELECT pf.id, pf.fullname, pf.photo_id, pf.email \
+   FROM profile AS pf \
+   INNER JOIN file_profile_rel AS fpr ON (fpr.profile_id = pf.id) \
+   INNER JOIN file AS f ON (fpr.file_id = f.id) \
+   INNER JOIN project AS p ON (f.project_id = p.id) \
+  WHERE p.team_id = $1";
+
+/// `sql:team-invitations`.
+const SQL_TEAM_INVITATIONS: &str = "SELECT email_to AS email, role, \
+        (valid_until < to_timestamp($1::bigint::double precision / 1000.0)) AS expired \
+   FROM team_invitation \
+  WHERE team_id = $2 \
+  ORDER BY valid_until DESC, created_at DESC";
+
+/// `create-team*` insert, returning the fields the response carries.
+const SQL_INSERT_TEAM: &str = "INSERT INTO team \
+        (id, name, features, is_default, created_at, modified_at) \
+   VALUES ($1, $2, $3, $4, \
+           to_timestamp($5::bigint::double precision / 1000.0), \
+           to_timestamp($6::bigint::double precision / 1000.0)) \
+  RETURNING id, name, is_default, features, photo_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms";
+
+/// `create-team-role` with `:owner`.
+const SQL_INSERT_TEAM_OWNER: &str = "INSERT INTO team_profile_rel \
+        (id, team_id, profile_id, is_owner, is_admin, can_edit) \
+   VALUES ($1, $2, $3, true, true, true)";
+
+/// `create-team-default-project`: the `Drafts` project.
+const SQL_INSERT_DEFAULT_PROJECT: &str = "INSERT INTO project \
+        (id, team_id, name, is_default, created_at, modified_at) \
+   VALUES ($1, $2, 'Drafts', true, \
+           to_timestamp($3::bigint::double precision / 1000.0), \
+           to_timestamp($4::bigint::double precision / 1000.0))";
+
+/// `create-project-role` with `:owner`.
+const SQL_INSERT_PROJECT_OWNER: &str = "INSERT INTO project_profile_rel \
+        (id, project_id, profile_id, is_owner, is_admin, can_edit) \
+   VALUES ($1, $2, $3, true, true, true)";
+
+/// PostgreSQL team store.
+#[derive(Debug, Clone)]
+pub struct PgTeamStore {
+    database: Database,
+}
+
+impl PgTeamStore {
+    #[must_use]
+    pub fn new(database: Database) -> Self {
+        Self { database }
+    }
+
+    #[must_use]
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+
+    async fn role_flags(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        let row = sqlx::query(SQL_TEAM_PERMISSIONS)
+            .bind(profile_id)
+            .bind(team_id)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let count: i64 = row.try_get("row_count").map_err(db::map_sqlx)?;
+        if count == 0 {
+            return Ok(None);
+        }
+        Ok(Some(RoleFlags {
+            is_owner: row.try_get("is_owner").map_err(db::map_sqlx)?,
+            is_admin: row.try_get("is_admin").map_err(db::map_sqlx)?,
+            can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
+        }))
+    }
+}
+
+#[async_trait]
+impl TeamStore for PgTeamStore {
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        self.role_flags(profile_id, team_id).await
+    }
+
+    async fn team_info(&self, team_id: Uuid) -> Result<Option<TeamInfo>, Cause> {
+        let row = sqlx::query(SQL_TEAM_INFO)
+            .bind(team_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        Ok(Some(TeamInfo {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+            features: features.unwrap_or_default(),
+        }))
+    }
+
+    async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        let row = sqlx::query(SQL_TEAM_FOR_FILE)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("id").map_err(db::map_sqlx))
+            .transpose()
+    }
+
+    async fn team_users(&self, team_id: Uuid) -> Result<Vec<TeamUserRow>, Cause> {
+        let rows = sqlx::query(SQL_TEAM_USERS)
+            .bind(team_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| TeamUserRow {
+                id: row.get("id"),
+                fullname: row.get("fullname"),
+                photo_id: row.get("photo_id"),
+                email: row.get("email"),
+            })
+            .collect())
+    }
+
+    async fn team_invitations(
+        &self,
+        team_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Vec<TeamInvitationRow>, Cause> {
+        let rows = sqlx::query(SQL_TEAM_INVITATIONS)
+            .bind(now_ms)
+            .bind(team_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| TeamInvitationRow {
+                email: row.get("email"),
+                role: row.get("role"),
+                expired: row.get("expired"),
+            })
+            .collect())
+    }
+
+    async fn create_team(
+        &self,
+        profile_id: Uuid,
+        name: &str,
+        features: &[String],
+        is_default: bool,
+        now_ms: i64,
+    ) -> Result<CreatedTeam, Cause> {
+        let mut tx = self.database.begin().await?;
+        let team_id = Uuid::new_v4();
+        let row = sqlx::query(SQL_INSERT_TEAM)
+            .bind(team_id)
+            .bind(name)
+            .bind(features)
+            .bind(is_default)
+            .bind(now_ms)
+            .bind(now_ms)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        sqlx::query(SQL_INSERT_TEAM_OWNER)
+            .bind(Uuid::new_v4())
+            .bind(team_id)
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(SQL_INSERT_DEFAULT_PROJECT)
+            .bind(project_id)
+            .bind(team_id)
+            .bind(now_ms)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        sqlx::query(SQL_INSERT_PROJECT_OWNER)
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+
+        let stored: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        Ok(CreatedTeam {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            name: row.try_get("name").map_err(db::map_sqlx)?,
+            is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+            features: stored.unwrap_or_default(),
+            photo_id: row.try_get("photo_id").map_err(db::map_sqlx)?,
+            created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+            default_project_id: project_id,
+        })
+    }
+
+    async fn rename_team(&self, team_id: Uuid, name: &str) -> Result<(), Cause> {
+        let result = sqlx::query(
+            "UPDATE team SET name = $2 \
+              WHERE id = $1 \
+                AND deleted_at IS NULL",
+        )
+        .bind(team_id)
+        .bind(name)
+        .execute(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        if result.rows_affected() == 0 {
+            return Err(not_found());
+        }
+        Ok(())
+    }
+
+    async fn delete_team(
+        &self,
+        team_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT is_default FROM team \
+              WHERE id = $1 \
+                AND deleted_at IS NULL \
+                FOR UPDATE",
+        )
+        .bind(team_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(not_found());
+        };
+        let is_default: bool = row.try_get("is_default").map_err(db::map_sqlx)?;
+        if is_default {
+            return Err(non_deletable_team());
+        }
+
+        sqlx::query(
+            "UPDATE team \
+                SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
+              WHERE id = $1",
+        )
+        .bind(team_id)
+        .bind(deleted_at_ms)
+        .execute(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+
+        task::enqueue_delete_object(&mut tx, "team", team_id, deleted_at_ms, now_ms, queue)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn team_member(
+        &self,
+        team_id: Uuid,
+        member_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        let row = sqlx::query(
+            "SELECT COALESCE(is_owner, false) AS is_owner, \
+                    COALESCE(is_admin, false) AS is_admin, \
+                    COALESCE(can_edit, false) AS can_edit \
+               FROM team_profile_rel \
+              WHERE team_id = $1 \
+                AND profile_id = $2",
+        )
+        .bind(team_id)
+        .bind(member_id)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        row.map(|row| {
+            Ok(RoleFlags {
+                is_owner: row.try_get("is_owner").map_err(db::map_sqlx)?,
+                is_admin: row.try_get("is_admin").map_err(db::map_sqlx)?,
+                can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn team_member_count(&self, team_id: Uuid) -> Result<i64, Cause> {
+        let row =
+            sqlx::query("SELECT count(*) AS member_count FROM team_profile_rel WHERE team_id = $1")
+                .bind(team_id)
+                .fetch_one(self.database.pool())
+                .await
+                .map_err(db::map_sqlx)?;
+        row.try_get("member_count").map_err(db::map_sqlx)
+    }
+
+    async fn set_team_member_role(
+        &self,
+        team_id: Uuid,
+        member_id: Uuid,
+        role: TeamRole,
+        clear_owner_for: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        if let Some(previous_owner) = clear_owner_for {
+            sqlx::query(
+                "UPDATE team_profile_rel SET is_owner = false \
+                  WHERE team_id = $1 \
+                    AND profile_id = $2",
+            )
+            .bind(team_id)
+            .bind(previous_owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        }
+        let flags = role.flags();
+        sqlx::query(
+            "UPDATE team_profile_rel \
+                SET is_owner = $3, is_admin = $4, can_edit = $5 \
+              WHERE team_id = $1 \
+                AND profile_id = $2",
+        )
+        .bind(team_id)
+        .bind(member_id)
+        .bind(flags.is_owner)
+        .bind(flags.is_admin)
+        .bind(flags.can_edit)
+        .execute(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn remove_team_member(&self, team_id: Uuid, member_id: Uuid) -> Result<(), Cause> {
+        sqlx::query(
+            "DELETE FROM team_profile_rel \
+              WHERE team_id = $1 \
+                AND profile_id = $2",
+        )
+        .bind(team_id)
+        .bind(member_id)
+        .execute(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn leave_team(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        if let Some(target) = reassign_to {
+            sqlx::query(
+                "UPDATE team_profile_rel SET is_owner = false \
+                  WHERE team_id = $1 \
+                    AND profile_id = $2",
+            )
+            .bind(team_id)
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+            sqlx::query(
+                "UPDATE team_profile_rel \
+                    SET is_owner = true, is_admin = true, can_edit = true \
+                  WHERE team_id = $1 \
+                    AND profile_id = $2",
+            )
+            .bind(team_id)
+            .bind(target)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        }
+
+        sqlx::query(
+            "DELETE FROM team_profile_rel \
+              WHERE team_id = $1 \
+                AND profile_id = $2",
+        )
+        .bind(team_id)
+        .bind(profile_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn update_invitation_role(
+        &self,
+        team_id: Uuid,
+        email: &str,
+        role: TeamRole,
+    ) -> Result<(), Cause> {
+        sqlx::query(
+            "UPDATE team_invitation \
+                SET role = $3, updated_at = now() \
+              WHERE team_id = $1 \
+                AND email_to = $2",
+        )
+        .bind(team_id)
+        .bind(email)
+        .bind(role.name())
+        .execute(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<(), Cause> {
+        sqlx::query(
+            "DELETE FROM team_invitation \
+              WHERE team_id = $1 \
+                AND email_to = $2",
+        )
+        .bind(team_id)
+        .bind(email)
+        .execute(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+}
+
+/// `not-found/object-not-found` for a row that vanished between the
+/// permission check and the write.
+fn not_found() -> Cause {
+    use transit::Value;
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("not-found")),
+        (Value::kw("code"), Value::kw("object-not-found")),
+        (Value::kw("hint"), Value::str("not found")),
+    ]))
+}

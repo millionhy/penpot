@@ -1,0 +1,1175 @@
+//! Team reads and mutations through the real router (M28).
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, Response, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use rpc::commands::auth::{
+    AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
+};
+use rpc::commands::projects::RoleFlags;
+use rpc::commands::teams::{
+    CreatedTeam, TeamCommands, TeamInfo, TeamInvitationRow, TeamRole, TeamStore, TeamUserRow,
+};
+use rpc::errors::Cause;
+use rpc::{
+    build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
+};
+use tower::ServiceExt;
+use transit::Value;
+use uuid::Uuid;
+
+const NOW: i64 = 1_700_000_000_000;
+const SECRET: &str = "team-test-secret";
+const EMAIL: &str = "user@example.com";
+const PASSWORD: &str = "Penpot-test-123!";
+const TENANT: &str = "acme";
+const PROFILE: Uuid = Uuid::from_u128(1);
+const SESSION: Uuid = Uuid::from_u128(2);
+const TEAM: Uuid = Uuid::from_u128(3);
+const MEMBER: Uuid = Uuid::from_u128(4);
+const FILE: Uuid = Uuid::from_u128(5);
+const NEW_TEAM: Uuid = Uuid::from_u128(6);
+const NEW_PROJECT: Uuid = Uuid::from_u128(7);
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+struct Profiles;
+
+#[async_trait::async_trait]
+impl ProfileStore for Profiles {
+    async fn find_by_email(&self, email: &str) -> Result<Option<AuthProfile>, Cause> {
+        Ok((email == EMAIL).then(profile))
+    }
+
+    async fn read(&self, id: Uuid) -> Result<Option<AuthProfile>, Cause> {
+        Ok((id == PROFILE).then(profile))
+    }
+}
+
+struct NewSessions;
+
+#[async_trait::async_trait]
+impl SessionCreator for NewSessions {
+    async fn create_session(
+        &self,
+        _profile_id: Uuid,
+        _user_agent: Option<&str>,
+    ) -> Result<CreatedSession, Cause> {
+        Ok(CreatedSession {
+            id: SESSION,
+            created_at_ms: NOW,
+            modified_at_ms: NOW,
+        })
+    }
+}
+
+struct SessionRows;
+
+#[async_trait::async_trait]
+impl SessionStore for SessionRows {
+    async fn read_session(&self, id: Uuid) -> Result<Option<SessionRecord>, Cause> {
+        Ok((id == SESSION).then_some(SessionRecord {
+            id: SESSION,
+            profile_id: PROFILE,
+            modified_at_ms: NOW,
+        }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Call {
+    Create {
+        profile_id: Uuid,
+        name: String,
+        features: Vec<String>,
+        is_default: bool,
+        now_ms: i64,
+    },
+    Rename {
+        team_id: Uuid,
+        name: String,
+    },
+    Delete {
+        team_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: String,
+    },
+    SetRole {
+        team_id: Uuid,
+        member_id: Uuid,
+        role: TeamRole,
+        clear_owner_for: Option<Uuid>,
+    },
+    RemoveMember {
+        team_id: Uuid,
+        member_id: Uuid,
+    },
+    Leave {
+        team_id: Uuid,
+        profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    },
+    SetInvitationRole {
+        team_id: Uuid,
+        email: String,
+        role: TeamRole,
+    },
+    DeleteInvitation {
+        team_id: Uuid,
+        email: String,
+    },
+}
+
+#[derive(Clone)]
+struct Store {
+    flags: Option<RoleFlags>,
+    info: Option<TeamInfo>,
+    file_team: Option<Uuid>,
+    users: Vec<TeamUserRow>,
+    invitations: Vec<TeamInvitationRow>,
+    member_flags: Option<RoleFlags>,
+    member_count: i64,
+    calls: Arc<Mutex<Vec<Call>>>,
+}
+
+impl Store {
+    fn owner() -> Self {
+        Self {
+            flags: Some(RoleFlags {
+                is_owner: true,
+                is_admin: true,
+                can_edit: true,
+            }),
+            info: Some(TeamInfo {
+                id: TEAM,
+                is_default: false,
+                features: vec!["variants/v1".to_owned()],
+            }),
+            file_team: Some(TEAM),
+            users: Vec::new(),
+            invitations: Vec::new(),
+            member_flags: Some(RoleFlags {
+                is_owner: false,
+                is_admin: false,
+                can_edit: true,
+            }),
+            member_count: 2,
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl TeamStore for Store {
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok((profile_id == PROFILE && team_id == TEAM)
+            .then_some(self.flags)
+            .flatten())
+    }
+
+    async fn team_info(&self, team_id: Uuid) -> Result<Option<TeamInfo>, Cause> {
+        Ok((team_id == TEAM).then_some(self.info.clone()).flatten())
+    }
+
+    async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        Ok((file_id == FILE).then_some(self.file_team).flatten())
+    }
+
+    async fn team_users(&self, team_id: Uuid) -> Result<Vec<TeamUserRow>, Cause> {
+        assert_eq!(team_id, TEAM);
+        Ok(self.users.clone())
+    }
+
+    async fn team_invitations(
+        &self,
+        team_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Vec<TeamInvitationRow>, Cause> {
+        assert_eq!(team_id, TEAM);
+        assert_eq!(now_ms, NOW);
+        Ok(self.invitations.clone())
+    }
+
+    async fn create_team(
+        &self,
+        profile_id: Uuid,
+        name: &str,
+        features: &[String],
+        is_default: bool,
+        now_ms: i64,
+    ) -> Result<CreatedTeam, Cause> {
+        self.calls.lock().expect("calls").push(Call::Create {
+            profile_id,
+            name: name.to_owned(),
+            features: features.to_vec(),
+            is_default,
+            now_ms,
+        });
+        Ok(CreatedTeam {
+            id: NEW_TEAM,
+            name: name.to_owned(),
+            is_default,
+            features: features.to_vec(),
+            photo_id: None,
+            created_at_ms: now_ms,
+            modified_at_ms: now_ms,
+            default_project_id: NEW_PROJECT,
+        })
+    }
+
+    async fn rename_team(&self, team_id: Uuid, name: &str) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Rename {
+            team_id,
+            name: name.to_owned(),
+        });
+        Ok(())
+    }
+
+    async fn delete_team(
+        &self,
+        team_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Delete {
+            team_id,
+            deleted_at_ms,
+            now_ms,
+            queue: queue.to_owned(),
+        });
+        Ok(())
+    }
+
+    async fn team_member(
+        &self,
+        team_id: Uuid,
+        member_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok((team_id == TEAM && member_id == MEMBER)
+            .then_some(self.member_flags)
+            .flatten())
+    }
+
+    async fn team_member_count(&self, team_id: Uuid) -> Result<i64, Cause> {
+        assert_eq!(team_id, TEAM);
+        Ok(self.member_count)
+    }
+
+    async fn set_team_member_role(
+        &self,
+        team_id: Uuid,
+        member_id: Uuid,
+        role: TeamRole,
+        clear_owner_for: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::SetRole {
+            team_id,
+            member_id,
+            role,
+            clear_owner_for,
+        });
+        Ok(())
+    }
+
+    async fn remove_team_member(&self, team_id: Uuid, member_id: Uuid) -> Result<(), Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::RemoveMember { team_id, member_id });
+        Ok(())
+    }
+
+    async fn leave_team(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Leave {
+            team_id,
+            profile_id,
+            reassign_to,
+        });
+        Ok(())
+    }
+
+    async fn update_invitation_role(
+        &self,
+        team_id: Uuid,
+        email: &str,
+        role: TeamRole,
+    ) -> Result<(), Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::SetInvitationRole {
+                team_id,
+                email: email.to_owned(),
+                role,
+            });
+        Ok(())
+    }
+
+    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<(), Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::DeleteInvitation {
+                team_id,
+                email: email.to_owned(),
+            });
+        Ok(())
+    }
+}
+
+fn profile() -> AuthProfile {
+    AuthProfile {
+        id: PROFILE,
+        email: EMAIL.to_owned(),
+        fullname: "Test User".to_owned(),
+        password_hash: password::derive(PASSWORD).expect("derive"),
+        is_active: true,
+        is_blocked: false,
+        is_demo: false,
+        is_muted: false,
+        photo_id: None,
+        lang: None,
+        theme: None,
+        auth_backend: Some("penpot".to_owned()),
+        default_project_id: Some(NEW_PROJECT),
+        default_team_id: Some(TEAM),
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+        props: Value::map([]),
+    }
+}
+
+fn app(store: Store) -> Router {
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+    }
+    .register(&mut registry);
+    let store: Arc<dyn TeamStore> = Arc::new(store);
+    TeamCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
+        .with_clock(Arc::new(|| NOW))
+        .register(&mut registry);
+
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+}
+
+fn login_request() -> Request<Body> {
+    let body = transit::encode(&Value::map([
+        (Value::kw("email"), Value::str(EMAIL)),
+        (Value::kw("password"), Value::str(PASSWORD)),
+    ]));
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/main/methods/login-with-password")
+        .header(header::CONTENT_TYPE, "application/transit+json")
+        .body(Body::from(body))
+        .expect("request")
+}
+
+fn post(uri: &str, cookie: Option<&str>, params: Value) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/transit+json");
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request
+        .body(Body::from(transit::encode(&params)))
+        .expect("request")
+}
+
+fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder().method(Method::GET).uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request.body(Body::empty()).expect("request")
+}
+
+async fn send(router: &Router, request: Request<Body>) -> Response<Body> {
+    router.clone().oneshot(request).await.expect("response")
+}
+
+async fn body(response: Response<Body>) -> Value {
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    transit::decode(text).unwrap_or_else(|error| panic!("bad transit `{text}`: {error}"))
+}
+
+async fn login_cookie(router: &Router) -> String {
+    let response = send(router, login_request()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .to_owned()
+}
+
+fn code(value: &Value) -> Option<&str> {
+    value.get_kw("code").and_then(Value::as_keyword)
+}
+
+async fn assert_error(router: &Router, request: Request<Body>, status: StatusCode, expected: &str) {
+    let response = send(router, request).await;
+    assert_eq!(response.status(), status);
+    assert_eq!(code(&body(response).await), Some(expected));
+}
+
+#[tokio::test]
+async fn get_team_info_is_public_and_returns_the_minimal_row() {
+    let router = app(Store::owner());
+    let response = send(
+        &router,
+        get(&format!("/api/main/methods/get-team-info?id={TEAM}"), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let info = body(response).await;
+    assert_eq!(info.get_kw("id").and_then(Value::as_uuid), Some(TEAM));
+    assert_eq!(info.get_kw("is-default"), Some(&Value::Bool(false)));
+    let features = info
+        .get_kw("features")
+        .and_then(Value::items)
+        .expect("features");
+    assert_eq!(
+        features.first().and_then(|value| value.as_str()),
+        Some("variants/v1")
+    );
+}
+
+#[tokio::test]
+async fn get_team_info_needs_an_id_or_a_file_id() {
+    let router = app(Store::owner());
+    assert_error(
+        &router,
+        get("/api/main/methods/get-team-info", None),
+        StatusCode::BAD_REQUEST,
+        "params-validation",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn get_team_info_with_only_a_file_id_answers_nil() {
+    // `get-team-info` reads `:id` only, so the file-id branch is empty.
+    let router = app(Store::owner());
+    let response = send(
+        &router,
+        get(
+            &format!("/api/main/methods/get-team-info?file-id={FILE}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn get_team_users_requires_membership() {
+    let mut store = Store::owner();
+    store.flags = None;
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        get(
+            &format!("/api/main/methods/get-team-users?team-id={TEAM}"),
+            Some(&cookie),
+        ),
+        StatusCode::NOT_FOUND,
+        "object-not-found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn get_team_users_resolves_a_file_id_and_returns_rows() {
+    let mut store = Store::owner();
+    store.users = vec![TeamUserRow {
+        id: MEMBER,
+        fullname: "Other User".to_owned(),
+        photo_id: None,
+        email: "other@example.com".to_owned(),
+    }];
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        get(
+            &format!("/api/main/methods/get-team-users?file-id={FILE}"),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let users = body(response).await;
+    let rows = users.items().expect("user list");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get_kw("id").and_then(Value::as_uuid), Some(MEMBER));
+    assert_eq!(
+        rows[0].get_kw("fullname").and_then(Value::as_str),
+        Some("Other User")
+    );
+    assert_eq!(rows[0].get_kw("photo-id"), Some(&Value::Nil));
+}
+
+#[tokio::test]
+async fn get_team_users_without_ids_is_params_validation() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        get("/api/main/methods/get-team-users", Some(&cookie)),
+        StatusCode::BAD_REQUEST,
+        "params-validation",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn get_team_invitations_returns_keywords_and_expiry() {
+    let mut store = Store::owner();
+    store.invitations = vec![
+        TeamInvitationRow {
+            email: "pending@example.com".to_owned(),
+            role: "editor".to_owned(),
+            expired: false,
+        },
+        TeamInvitationRow {
+            email: "old@example.com".to_owned(),
+            role: "viewer".to_owned(),
+            expired: true,
+        },
+    ];
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        get(
+            &format!("/api/main/methods/get-team-invitations?team-id={TEAM}"),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let invitations = body(response).await;
+    let rows = invitations.items().expect("invitation list");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].get_kw("role").and_then(Value::as_keyword),
+        Some("editor")
+    );
+    assert_eq!(rows[0].get_kw("expired"), Some(&Value::Bool(false)));
+    assert_eq!(rows[1].get_kw("expired"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test]
+async fn create_team_trims_the_name_and_answers_the_new_team() {
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let mut features = transit::Set::new();
+    features.insert(Value::str("variants/v1"));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("name"), Value::str("  Studio  ")),
+                (Value::kw("features"), Value::Set(features)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let team = body(response).await;
+    assert_eq!(team.get_kw("id").and_then(Value::as_uuid), Some(NEW_TEAM));
+    assert_eq!(
+        team.get_kw("default-project-id").and_then(Value::as_uuid),
+        Some(NEW_PROJECT)
+    );
+    assert_eq!(team.get_kw("created-at").and_then(Value::as_i64), Some(NOW));
+    assert_eq!(
+        store.calls(),
+        vec![Call::Create {
+            profile_id: PROFILE,
+            name: "Studio".to_owned(),
+            features: vec!["variants/v1".to_owned()],
+            is_default: false,
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn create_team_rejects_invalid_names() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    for name in ["", "   ", "a.b", "a:b", "a/b", &"x".repeat(251)] {
+        let response = send(
+            &router,
+            post(
+                "/api/main/methods/create-team",
+                Some(&cookie),
+                Value::map([(Value::kw("name"), Value::str(name))]),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert_eq!(code(&body(response).await), Some("params-validation"));
+    }
+}
+
+#[tokio::test]
+async fn update_team_needs_edit_permission_and_trims_the_name() {
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags::default());
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/update-team",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(TEAM)),
+                (Value::kw("name"), Value::str("Renamed")),
+            ]),
+        ),
+        StatusCode::NOT_FOUND,
+        "object-not-found",
+    )
+    .await;
+    assert!(store.calls().is_empty());
+
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-team",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(TEAM)),
+                (Value::kw("name"), Value::str("  Renamed  ")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Rename {
+            team_id: TEAM,
+            name: "Renamed".to_owned(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn delete_team_guards_owner_and_default_team() {
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: true,
+        can_edit: true,
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/delete-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "only-owner-can-delete-team",
+    )
+    .await;
+
+    let mut store = Store::owner();
+    store.info = Some(TeamInfo {
+        id: TEAM,
+        is_default: true,
+        features: Vec::new(),
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/delete-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "non-deletable-team",
+    )
+    .await;
+
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Delete {
+            team_id: TEAM,
+            deleted_at_ms: NOW + 7 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn update_team_member_role_enforces_admin_and_single_owner() {
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: false,
+        can_edit: true,
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/update-team-member-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+                (Value::kw("role"), Value::kw("viewer")),
+            ]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "insufficient-permissions",
+    )
+    .await;
+
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: true,
+        can_edit: true,
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/update-team-member-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+                (Value::kw("role"), Value::kw("owner")),
+            ]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "cant-promote-to-owner",
+    )
+    .await;
+
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-team-member-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+                (Value::kw("role"), Value::kw("owner")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::SetRole {
+            team_id: TEAM,
+            member_id: MEMBER,
+            role: TeamRole::Owner,
+            clear_owner_for: Some(PROFILE),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn update_team_member_role_rejects_a_missing_member_and_the_owner() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/update-team-member-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(Uuid::from_u128(99))),
+                (Value::kw("role"), Value::kw("viewer")),
+            ]),
+        ),
+        StatusCode::NOT_FOUND,
+        "member-does-not-exist",
+    )
+    .await;
+
+    let mut store = Store::owner();
+    store.member_flags = Some(RoleFlags {
+        is_owner: true,
+        is_admin: true,
+        can_edit: true,
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/update-team-member-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+                (Value::kw("role"), Value::kw("viewer")),
+            ]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "cant-change-role-to-owner",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn delete_team_member_guards_self_and_owner() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/delete-team-member",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(PROFILE)),
+            ]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "cant-remove-yourself",
+    )
+    .await;
+
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: true,
+        can_edit: true,
+    });
+    store.member_flags = Some(RoleFlags {
+        is_owner: true,
+        is_admin: true,
+        can_edit: true,
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/delete-team-member",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+            ]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "cant-remove-owner",
+    )
+    .await;
+
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team-member",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::RemoveMember {
+            team_id: TEAM,
+            member_id: MEMBER,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn leave_team_handles_the_last_member_and_owner_transfer() {
+    let mut store = Store::owner();
+    store.member_count = 1;
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/leave-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "no-enough-members-for-leave",
+    )
+    .await;
+
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/leave-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "owner-cant-leave-team",
+    )
+    .await;
+
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/leave-team",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(TEAM)),
+                (Value::kw("reassign-to"), Value::Uuid(MEMBER)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Leave {
+            team_id: TEAM,
+            profile_id: PROFILE,
+            reassign_to: Some(MEMBER),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn leave_team_ignores_reassign_to_for_a_non_owner() {
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: false,
+        can_edit: true,
+    });
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/leave-team",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(TEAM)),
+                (Value::kw("reassign-to"), Value::Uuid(MEMBER)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Leave {
+            team_id: TEAM,
+            profile_id: PROFILE,
+            reassign_to: None,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn invitation_writes_clean_the_email_and_check_admin() {
+    let store = Store::owner();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-team-invitation-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("email"), Value::str(" Invitee@Example.com ")),
+                (Value::kw("role"), Value::kw("editor")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team-invitation",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("email"), Value::str("Invitee@Example.com")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![
+            Call::SetInvitationRole {
+                team_id: TEAM,
+                email: "invitee@example.com".to_owned(),
+                role: TeamRole::Editor,
+            },
+            Call::DeleteInvitation {
+                team_id: TEAM,
+                email: "invitee@example.com".to_owned(),
+            },
+        ]
+    );
+
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: false,
+        can_edit: true,
+    });
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/delete-team-invitation",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("email"), Value::str("invitee@example.com")),
+            ]),
+        ),
+        StatusCode::BAD_REQUEST,
+        "insufficient-permissions",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn team_writes_require_a_session() {
+    let router = app(Store::owner());
+    for request in [
+        post(
+            "/api/main/methods/create-team",
+            None,
+            Value::map([(Value::kw("name"), Value::str("Studio"))]),
+        ),
+        post(
+            "/api/main/methods/delete-team",
+            None,
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+        post(
+            "/api/main/methods/delete-team-member",
+            None,
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+            ]),
+        ),
+        get(
+            &format!("/api/main/methods/get-team-users?team-id={TEAM}"),
+            None,
+        ),
+        get(
+            &format!("/api/main/methods/get-team-invitations?team-id={TEAM}"),
+            None,
+        ),
+    ] {
+        let response = send(&router, request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(code(&body(response).await), Some("authentication-required"));
+    }
+}

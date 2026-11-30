@@ -72,6 +72,7 @@ impl TokenHeader {
 pub struct TokenCodec {
     key: TokenKey,
     header: TokenHeader,
+    require_header: bool,
 }
 
 impl TokenCodec {
@@ -84,19 +85,53 @@ impl TokenCodec {
         Ok(Self {
             key: TokenKey::derive(secret)?,
             header: TokenHeader::PENPOT,
+            require_header: true,
         })
     }
 
     /// Build a codec around an already derived key.
     #[must_use]
     pub fn with_header(key: TokenKey, header: TokenHeader) -> Self {
-        Self { key, header }
+        Self {
+            key,
+            header,
+            require_header: true,
+        }
+    }
+
+    /// Build a codec that writes and accepts only `alg`/`enc`.
+    ///
+    /// `app.tokens/generate` passes no header when it mints access tokens, so
+    /// those tokens have no `kid`/`ver`. Cookie and Bearer tokens keep the
+    /// strict [`TokenHeader::PENPOT`] check through [`Self::new`].
+    #[must_use]
+    pub fn without_header(key: TokenKey) -> Self {
+        Self {
+            key,
+            header: TokenHeader::PENPOT,
+            require_header: false,
+        }
     }
 
     /// The header this codec writes and accepts.
+    ///
+    /// A headerless codec still reports [`TokenHeader::PENPOT`] here; check
+    /// [`Self::requires_header`] before reading a meaning into it.
     #[must_use]
     pub fn header(&self) -> TokenHeader {
         self.header
+    }
+
+    /// Whether this codec writes `kid`/`ver` and requires them on decode.
+    #[must_use]
+    pub fn requires_header(&self) -> bool {
+        self.require_header
+    }
+
+    /// The key this codec wraps content encryption keys with.
+    #[must_use]
+    pub fn key(&self) -> &TokenKey {
+        &self.key
     }
 
     /// Encrypt `plaintext` into a five-segment JWE compact token.
@@ -122,7 +157,7 @@ impl TokenCodec {
         cek: &[u8; CEK_LEN],
         iv: &[u8; IV_LEN],
     ) -> Result<String> {
-        let protected = URL_SAFE_NO_PAD.encode(self.header.to_json().as_bytes());
+        let protected = URL_SAFE_NO_PAD.encode(self.protected_header().as_bytes());
         let wrapped = aes_kw::wrap(self.key.as_bytes(), cek)?;
         let cipher = Aes256Gcm::new_from_slice(cek).map_err(|_| malformed())?;
         let mut buffer = plaintext.to_vec();
@@ -168,8 +203,14 @@ impl TokenCodec {
             return Err(malformed());
         }
         let header = parse_header(&header_bytes)?;
-        if header != self.header {
-            return Err(SessionError::invalid(InvalidReason::HeaderMismatch));
+        if self.require_header {
+            let actual = TokenHeader {
+                kid: header.kid.ok_or_else(header_mismatch)?,
+                ver: header.ver.ok_or_else(header_mismatch)?,
+            };
+            if actual != self.header {
+                return Err(header_mismatch());
+            }
         }
 
         let wrapped = decode_segment(wrapped)?;
@@ -196,10 +237,22 @@ impl TokenCodec {
             .map_err(|_| SessionError::invalid(InvalidReason::IntegrityFailed))?;
         Ok(ciphertext)
     }
+
+    fn protected_header(&self) -> String {
+        if self.require_header {
+            self.header.to_json()
+        } else {
+            format!(r#"{{"alg":"{ALGORITHM}","enc":"{ENCRYPTION}"}}"#)
+        }
+    }
 }
 
 fn malformed() -> SessionError {
     SessionError::invalid(InvalidReason::Malformed)
+}
+
+fn header_mismatch() -> SessionError {
+    SessionError::invalid(InvalidReason::HeaderMismatch)
 }
 
 /// Read the protected header of a compact token without decrypting it.
@@ -224,14 +277,23 @@ pub fn decode_header(token: &str) -> Result<TokenHeader> {
     if bytes.len() > MAX_HEADER_LEN {
         return Err(malformed());
     }
-    parse_header(&bytes)
+    let header = parse_header(&bytes)?;
+    Ok(TokenHeader {
+        kid: header.kid.ok_or_else(header_mismatch)?,
+        ver: header.ver.ok_or_else(header_mismatch)?,
+    })
 }
 
 fn decode_segment(segment: &str) -> Result<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(segment).map_err(|_| malformed())
 }
 
-fn parse_header(bytes: &[u8]) -> Result<TokenHeader> {
+struct ParsedHeader {
+    kid: Option<i64>,
+    ver: Option<i64>,
+}
+
+fn parse_header(bytes: &[u8]) -> Result<ParsedHeader> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| malformed())?;
     let object = value.as_object().ok_or_else(malformed)?;
 
@@ -242,15 +304,10 @@ fn parse_header(bytes: &[u8]) -> Result<TokenHeader> {
         return Err(SessionError::invalid(InvalidReason::UnsupportedAlgorithm));
     }
 
-    let kid = object
-        .get("kid")
-        .and_then(serde_json::Value::as_i64)
-        .ok_or_else(|| SessionError::invalid(InvalidReason::HeaderMismatch))?;
-    let ver = object
-        .get("ver")
-        .and_then(serde_json::Value::as_i64)
-        .ok_or_else(|| SessionError::invalid(InvalidReason::HeaderMismatch))?;
-    Ok(TokenHeader { kid, ver })
+    Ok(ParsedHeader {
+        kid: object.get("kid").and_then(serde_json::Value::as_i64),
+        ver: object.get("ver").and_then(serde_json::Value::as_i64),
+    })
 }
 
 #[cfg(test)]

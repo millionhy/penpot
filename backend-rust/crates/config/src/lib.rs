@@ -19,10 +19,12 @@
 //! [`Config::unrecognized`] typos.
 
 mod duration;
+mod features;
 mod flags;
 mod keys;
 
 pub use duration::{parse_duration, DurationError};
+pub use features::{enabled_features, feature_for_flag, DEFAULT_FEATURES};
 pub use flags::{FlagSet, ALL_FLAGS, DEFAULT_FLAGS};
 pub use keys::{key_status, KeyStatus, PENDING_KEYS};
 
@@ -178,6 +180,24 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "email-verify-threshold",
+        kind: ValueKind::Duration,
+        default: Some("15m"),
+        required: false,
+    },
+    KeySpec {
+        name: "email-domain-blacklist",
+        kind: ValueKind::Str,
+        default: None,
+        required: false,
+    },
+    KeySpec {
+        name: "email-domain-whitelist",
+        kind: ValueKind::Str,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "flags",
         kind: ValueKind::Set,
         default: None,
@@ -226,6 +246,30 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "profile-bounce-max-age",
+        kind: ValueKind::Duration,
+        default: Some("7d"),
+        required: false,
+    },
+    KeySpec {
+        name: "profile-bounce-threshold",
+        kind: ValueKind::Int,
+        default: Some("10"),
+        required: false,
+    },
+    KeySpec {
+        name: "profile-complaint-max-age",
+        kind: ValueKind::Duration,
+        default: Some("7d"),
+        required: false,
+    },
+    KeySpec {
+        name: "profile-complaint-threshold",
+        kind: ValueKind::Int,
+        default: Some("2"),
+        required: false,
+    },
+    KeySpec {
         name: "profile-props-max-size",
         kind: ValueKind::Int,
         default: None,
@@ -241,6 +285,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         name: "redis-uri",
         kind: ValueKind::Uri,
         default: Some("redis://redis/0"),
+        required: false,
+    },
+    KeySpec {
+        name: "registration-domain-whitelist",
+        kind: ValueKind::Set,
+        default: None,
         required: false,
     },
     KeySpec {

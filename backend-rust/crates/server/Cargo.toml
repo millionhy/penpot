@@ -11,6 +11,7 @@ publish.workspace = true
 axum.workspace = true
 config = { path = "../config" }
 db = { path = "../db" }
+httpclient = { path = "../httpclient" }
 pg = { path = "../pg" }
 rpc = { path = "../rpc" }
 session = { path = "../session" }

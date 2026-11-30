@@ -4295,6 +4295,418 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   404。夹具账号与临时脚本验后已删。
 - 提交：未提交（等用户明确要求）。
 
+### 7.124 本轮（2026-11-27，第一百二十三批：backend-rust M26 访问令牌与 MCP key）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 命令：`get-access-tokens`、`create-access-token`、
+  `delete-access-token`。三条都要求登录；集成页此前会因三条命令 404
+  无法加载。
+- `get-access-tokens`：按 `expires_at ASC, created_at ASC` 返回当前
+  profile 的行，去掉 `perms`；普通令牌去掉 `token`，`type = "mcp"`
+  的行保留明文令牌，供页面拼服务器 URL。
+- `create-access-token`：`name` 按 1–250 个 UTF-16 单元校验；可选
+  `expiration` 从前端字符串（如 `720h`）经 `config::parse_duration`
+  解析；可选 `type` 原样入库。命令生成 UUID 与无头 JWE，claims 为
+  `iss`/`uid`/`iat`/`tid`；普通令牌 issuer 为 `access-token`，MCP 为
+  `urn:penpot:mcp-token`。PG 在一个事务里插入空 `perms` 行；若是 MCP，
+  再删同 profile 的其它 MCP 行。
+- `delete-access-token`：按 `(id, profile_id)` 删除，缺失行也算成功，
+  回 204。
+- 会话包：`SessionClaims` 新增可选 `tid`；`TokenCodec` 增加不写也不
+  要求 `kid`/`ver` 的访问令牌模式，`TokenResolver` 的 `Token` 分支
+  改用它，并按 Clojure 的无头格式解码（单测覆盖）。cookie/Bearer 仍
+  要求 `kid=1/ver=1`。
+- 接线：`server` 注册三条命令并列入启动清单；`PENPOT_FLAGS` 含
+  `access-tokens` 时，`Authorization: Token` 走
+  `PgAccessTokenStore` 读取 profile/perms/expires_at。
+- 已知偏差：`quotes-access-tokens-per-profile` 未接（默认上限本身是
+  `Integer/MAX_VALUE`，与其它 Rust 切片一致）；弃用的
+  `get-current-mcp-token` 不承接；MCP 令牌 issuer 不同，正常
+  access-token resolver 不接受；遥测与 broadcast channel 不发送。
+- 测试：rpc access token 7 条（列表隐藏规则、创建与过期、无过期、
+  MCP 替换、五类 400、按 profile 删除、未登录 401）；session 新增
+  无头访问令牌与 `tid` 往返 1 条；rpc auth 新增无头令牌解析 1 条；
+  pg access token live 1 条。workspace 546 passed + 34 ignored；
+  fmt/clippy/build/doc/diff-check 均退出 0。
+- 真机验证：Rust `:6061` + Next `:3451`（`:3450` 被既有进程占用），
+  Chrome 用一次性账号登录。`/settings/integrations` 个人令牌创建
+  200、列表显示 `December 27, 2026` 过期并删除 204；MCP key 生成与
+  重生成各 200，始终只有一行且服务器 URL 随令牌变化；删除 MCP 后
+  URL 消失并恢复生成入口。API 请求无 4xx/5xx；一次性账号与临时脚本
+  验后已删。
+- 提交：未提交（等用户明确要求）。
+
+### 7.125 本轮（2026-11-27，第一百二十四批：backend-rust M27 团队 webhook 设置）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 命令：`get-webhooks`、`create-webhook`、`update-webhook`、
+  `delete-webhook`。`/dashboard/webhooks` 此前因四条命令 404 无法加载。
+- `get-webhooks`：任一团队成员可读；按 `uri` 排序，返回
+  `id`/`uri`/`mtype`/`is-active`/`error-code`/`error-count`/
+  `profile-id`；`uri` 写成 Transit URI 值，前端 `uri` handler 还原
+  字符串。
+- `create-webhook`：owner/admin/editor/`can-edit` 可写；每队上限 8 条，
+  先查配额再发 HEAD；`mtype` 只接受 `application/json` 与
+  `application/transit+json`；`is-active` 不在 Clojure 的 schema 里
+  但会入库，故 Rust schema 保持开放。
+- `update-webhook`：先读 hook 再按所属队伍校验；URI 未变时跳过 HEAD；
+  清空 `error_code` 并把 `error_count` 置 0，不改 `updated_at`。
+- `delete-webhook`：按 hook 所属队伍校验后删除，回 204。
+- HEAD：3 秒超时、无 body；200/204 通过；其它状态
+  `webhook-validation` hint `unexpected-status:<n>`；非法 URI/超时/
+  连接/TLS/SSRF 分别映射 `invalid-uri`/`timeout`/`connection-error`/
+  `ssl-validation-error`/`blocked-request:<hint>`，未分类失败回
+  `internal/webhook-validation`。传输类错误额外带 `webhook-uri`。
+- 包：`rpc` 新增 `ParamKind::Uri`；命令与 trait 在
+  `crates/rpc/src/commands/webhooks.rs`，PG 实现在
+  `crates/pg/src/webhook_store.rs`；权限复用
+  `ProjectStore::team_permissions`。
+- 接线：`server` 注册四条命令并列入启动清单；真实通道用
+  `ReqwestTransport` + `SsrfPolicy::from_config`。
+- 已知偏差：读取权限未接组织 owner 回退（与 M19–M24 一致）；变更
+  不发 broadcast；HEAD 不设 User-Agent；`quotes` 与遥测不接。
+- 测试：rpc 路由 16 条（列表列、viewer 可读、非成员 404、创建权限、
+  配额先于 HEAD、状态与传输 hint、更新同 URI 跳过、换 URI 探测、
+  清错误、viewer 拒绝、删除 204、未登录 401）、命令内 3 条（HEAD
+  方法/超时、状态 hint、失败映射）；pg live 1 条（计数、排序、读写、
+  删除与清理）。workspace 565 passed + 35 ignored；fmt/clippy/build/
+  doc/diff-check 均退出 0。
+- 提交：未提交（等用户明确要求）。
+
+### 7.126 本轮（2026-11-27，第一百二十五批：backend-rust M28 团队、成员与邀请管理）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 命令：`get-team-info`、`get-team-users`、`get-team-invitations`、
+  `create-team`、`update-team`、`delete-team`、
+  `update-team-member-role`、`delete-team-member`、`leave-team`、
+  `update-team-invitation-role`、`delete-team-invitation`。
+  `/dashboard/members`、`/dashboard/invitations` 与
+  `/dashboard/settings` 的读写路径由此接上。
+- `get-team-info`：公开命令，只读 `:id`，回 `id`/`is-default`/
+  `features`；只有 `file-id` 时按 Clojure 的 `db/get*` 语义回 204。
+  两个 id 都没有时回 `params-validation`。
+- `get-team-users`：支持 `team-id` 或 `file-id`，先验团队读权限；
+  非成员与不存在的文件都回 `not-found/object-not-found`。查询取团队、
+  项目与文件三张关系表的并集。
+- `get-team-invitations`：成员可读，按 `valid_until` 倒序、`created_at`
+  倒序；`expired` 由服务端时钟与 `valid_until` 比较得出。
+- `create-team`：一个事务写团队、owner 关系、默认 `Drafts` 项目与项目
+  owner 关系，回团队行加 `default-project-id`。团队名去空白，长度按
+  UTF-16 计 1–250，拒绝 `.`/`:`/`/`。
+- `update-team`：要 `can-edit`；权限失败回 204 的读口径是
+  `not-found/object-not-found`。
+- `delete-team`：只允许 owner，默认团队回 `non-deletable-team`；
+  软删 `deleted_at` 与 `delete-object` 任务同事务。
+- 成员写：`update-team-member-role` 要求 owner/admin，目标 owner 不可改，
+  admin 不可提升 owner；提升 owner 时同事务降级当前 owner。
+  `delete-team-member` 拒绝删自己和 admin 删 owner；
+  `leave-team` 在只剩一人时回 `no-enough-members-for-leave`，
+  owner 不带 `reassign-to` 回 `owner-cant-leave-team`，
+  非 owner 的 `reassign-to` 按 Clojure 忽略。
+- 邀请写：`update-team-invitation-role` 与
+  `delete-team-invitation` 要求 admin；admin 不可把邀请提升 owner；
+  邮箱先去空白再转小写，与 `profile/clean-email` 一致。
+- 包：命令与 trait 在 `crates/rpc/src/commands/teams.rs`，PG 实现在
+  `crates/pg/src/team.rs`；`server` 注册十一条命令并列入启动清单。
+- 已知偏差：邀请创建、邀请 token 与邮件模板、团队照片（multipart）、
+  组织/Nitrate 分支、配额、broadcast 与审计事件未接；`create-team`
+  直接存前端送来的 features，尚未按构建 flag 过滤。
+- 测试：rpc 路由 18 条（公开 info、缺参、file-id 分支、成员读权限、
+  邀请过期、创建/改名/删除、默认团队保护、角色与移出、owner 转移、
+  邮箱清洗、未登录 401）；pg live 1 条（创建四表、`Drafts`、文件解析、
+  邀请过期、改角色、改名、owner 转移、默认团队拒删、软删与任务入队、
+  清理）。workspace 583 passed + 36 ignored；fmt/clippy/build/doc/
+  diff-check 均退出 0；live PG `teams_live` 1 条通过。
+- 提交：未提交（等用户明确要求）。
+
+### 7.127 本轮（2026-11-27，第一百二十六批：backend-rust M29 团队邀请创建与邀请邮件）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 命令：`create-team-invitations` 与 `get-team-invitation-token`。
+  `/dashboard/members` 的邀请弹窗与邀请列表「复制链接」由此接上；M28
+  记录的「邀请创建/token/邮件未接」偏差在本片补齐。
+- 参数：`create-team-invitations` 兼容 `emails + role` 与
+  `invitations: [{email, role}]` 两种形态，二者互斥，缺一即
+  `params-validation`。仅 owner/admin 可写（否则
+  `insufficient-permissions`）；admin 不能邀请 owner
+  （`cant-promote-to-owner`）；单请求上限 25
+  （`max-invitations-by-request`），`emails` 形态先按 `clean-email`
+  去重再计数，与 Clojure 的 `(into #{} (map clean-email emails))` 一致；
+  `invitations` 向量是开放值，逐条邮箱再按 `is_email` 查形状（Clojure
+  由 `::sm/email` 负责）。
+- 过滤：已有成员跳过，重复地址只留第一条；邀请者与被邀请者的
+  `is_muted` 都回 `validation/member-is-muted`；`global_complaint_report`
+  命中 bounce/complaint 分别回 `restriction/email-has-permanent-bounces`
+  与 `restriction/email-has-complaints`。全部检查在写第一行之前完成，
+  被拒地址不留下半批数据。
+- 存储：`upsert-team-invitation` 冲突时保留原 `created_by`，刷新
+  `role`/`valid_until`/`updated_at`；5 分钟内重复请求只刷新不重发
+  （`sql:check-recent-invitation`）；邀请行与 `sendmail` 任务同事务提交，
+  任务优先级 200、最多重试 4 次、队列 `<tenant>:default`。
+- 令牌：新增 `Token::encode_claims`，接受任意 claims map（缺 `iat` 自动
+  补）。邀请令牌 `iss=team-invitation`、7 天有效，`profile-id` 取邀请行
+  的 `created_by`（`get-team-invitation-token` 同样取行内创建者）；邮件
+  `extra-data` 另附 30 天 `profile-identity` 令牌。两者都经
+  `without_header()` 签发，不带 `kid`/`ver`，与 `app.tokens/generate`
+  一致，鉴权解析器也不会把它们当会话。
+- 邮件：新增 `crates/mailer/src/template.rs`，编译期内嵌
+  `invite-to-team/{en.subj,en.txt,en.html}` 与 footer，实现最小 Selmer
+  子集：变量、`abbreviate:N`、单层/多行 `{% if %}` 与 `include`；HTML
+  转义变量，文本与主题不转义。`props.notifications.email-invites = :none`
+  时只建邀请行、不发信；无 profile 或 props 不可解析时按允许处理。
+- 包：命令与 trait 在 `crates/rpc/src/commands/invitations.rs`，PG 实现
+  在 `crates/pg/src/invitation.rs`，模板在 `crates/mailer/`；`server`
+  注册两条命令并列入启动清单，`main.rs` 顺手拆出 `serve` 与
+  `register_invitation_commands` 两个助手以便过行数门禁。
+- 已知偏差：组织/Nitrate 分支、团队访问请求自动入队、`quotes` 配额、
+  审计/broadcast、`create-team-with-invitations`、邮箱域黑名单与
+  `allow-send-emails?` 的按 profile 统计阈值未接；邮箱验证关闭时
+  「已有 profile 直接入队」的捷径未接；批量不是单事务（逐行提交，失败
+  会留下前面的行）；`invitations` 向量里的重复地址折叠成一行，Clojure
+  会写两次并回两个 token。
+- 测试：rpc 路由 18 条（未登录、非管理员、admin 邀 owner、两种参数
+  互斥、缺参、26 个去重后仍超限、重复邮件不越限、被邀请者静音、邀请者
+  静音、bounce 中止整批、跳过成员、逐邮件角色、opt-out 只建行、
+  邮件任务形态、向量里邮箱形状非法、token 命令权限/签发/缺行 404/
+  未登录）；命令内 2 条；mailer 模板 5 条；session 2 条
+  （`encode_claims` 补 `iat`、保留显式 `iat`）；pg 单测 3 条；pg live
+  1 条（建团队与 profile、权限与团队读、opt-out 属性、两次 upsert 只发
+  一封、角色与创建者、bounce 报告、清理）。workspace 613 passed +
+  37 ignored；fmt/clippy/build/doc/
+  diff-check 均退出 0；live PG `invitations_live` 与回归 `teams_live`
+  各 1 条通过。
+- 提交：未提交（等用户明确要求）。
+
+### 7.128 本轮（2026-11-27，第一百二十七批：backend-rust M30 团队邀请接受）
+
+- 口径不变：只改 `backend-rust/` 与进度文档，不接部署、不改
+  `backend/`/`common/`/`docker/`/`scripts/ci`。
+- 命令：公开 `verify-token`。邀请邮件与「复制链接」生成的 token 都从
+  `/auth/verify-token?token=...` 进入，前端据此走登录、注册或接受后
+  到最近文件页。
+- 解码：新增 `Token::decode_claims`，解无头 JWE 后直接返回 Transit
+  值，不套 session claims 的字段检查；邀请 token 的关键字 `iss`、
+  `team-id`、`role` 等可原样读取。错误密钥与篡改仍在 JWE 层拒绝，
+  单测覆盖关键字 issuer、未知 claim 往返与异密钥拒绝。
+- 校验：`token` 必填且最多 5000 个字符；`exp < now` 回
+  `validation/invalid-token` 加 `reason=token-expired`。只接受
+  `iss=team-invitation`；其它 issuer 回 `invalid-token`，带
+  `organization-id` 的 token 回 `invalid-invitation-token`。
+- 匿名分支：要求同团队、同清洗后邮箱的邀请行仍有效，回
+  `state=pending`、原始邀请 token 与 `iss=team-invitation`；token 有
+  `member-id` 时 `redirect-to=auth-login`，否则
+  `auth-register`。
+- 登录分支：读取当前 profile，按 token 的 `member-id` 或清洗后的
+  `member-email` 匹配；不符回 `invalid-token` 加
+  `reason=email-mismatch`，不写任何行；被封锁 profile 回
+  `restriction/profile-blocked`。成功后回原始 claims 加
+  `state=created`，`profile-id` 取邀请行 `created_by`（兼容旧 token），
+  `member-id` 取当前 profile。
+- 存储：`PgVerifyTokenStore` 先读 profile 与有效邀请行；接受事务再用
+  `FOR UPDATE` 锁行并复查 `valid_until`，按行内角色写
+  `team_profile_rel`，冲突时 `DO NOTHING` 不改已有角色；inactive
+  profile 置 active；删除邀请与同成员的同队 `team_access_request`；
+  全部提交后才回成功。
+- 包：命令与 trait 在 `crates/rpc/src/commands/verify_token.rs`，PG
+  实现在 `crates/pg/src/verify_token.rs`；`server` 注册公开命令并列入
+  启动清单。
+- 已知偏差：`verify-email`、`change-email` 与 `auth` issuer 属注册
+  流程，本片不接；组织/Nitrate 邀请明确回
+  `invalid-invitation-token`；`quotes` 配额、审计事件、broadcast 与
+  admin-console 成员探针不接。邀请行在预读后、接受事务内再次校验并
+  加锁，代价是多一次查询，换来并发消费的一致性。
+- 测试：rpc 路由 13 条（缺 token、超长 token、过期、异密钥、错误
+  issuer、组织 token、匿名注册/登录重定向、无有效邀请、成功接受、
+  邮箱不符、profile 封锁、member-id 命中改名 profile）；session
+  新增 3 条 `decode_claims`；pg live 2 条（成功接受后成员标志、
+  profile 激活、邀请与访问请求删除、二次消费为空，以及过期邀请不可
+  预读或接受）。workspace 629 passed + 39 ignored；
+  fmt/clippy/build/doc/diff-check 全绿；live PG
+  `verify_token_live` 2 条通过。
+- 提交：未提交（等用户明确要求）。
+
+### 7.129 本轮（2026-11-27，第一百二十八批：backend-rust M31 注册与邮箱验证闭环）
+
+- 目标：接上注册页与验证邮件之间缺失的两条命令
+  `prepare-register-profile`、`register-profile`，并把 `verify-token`
+  的 `:verify-email` issuer 补齐；完成「注册 → 邮件 → 点链接 → 进
+  应用」的闭环。
+- 准备阶段：`prepare-register-profile` 要求
+  `login-with-password` flag；没有邀请时必须开 `registration`，带
+  有效邀请时允许注册关闭；邀请 token 用无头 JWE 解码并校验
+  `iss=team-invitation`、`team-id` 与 `member-email`，邮箱不一致回
+  `restriction/email-does-not-match-invitation`。邮箱域先查黑名单
+  （含子域）再查白名单；邮箱不得等于密码；密码走 M25 的强度规则。
+  `global_complaint_report` 的 bounce/complaint 命中分别回
+  `email-has-permanent-bounces`/`email-has-complaints`。active profile
+  在准备阶段就回 `email-already-exists`，且 `prepared-register` JWE
+  刻意不写已有 profile 的 `profile-id`。
+- 寄存阶段：`register-profile` 解 7 天
+  `iss=prepared-register` 的 claims，读取 `email/fullname/password/
+  props/invitation-token`；`utm_*`/`mtm_*` 参数统一转为
+  `:penpot/utm-*`/`:penpot/mtm-*` props，`release-notes-viewed` 等
+  默认 props 与 Clojure 的 `create-profile` 一致。PG 事务先
+  `FOR UPDATE` 锁有效邀请行，再插 `profile`、默认 `Default` 团队、
+  团队 owner 关系、`Drafts` 项目与项目 owner 关系，回填
+  `default_team_id`/`default_project_id`，并在同一事务里入队
+  `sendmail`。默认团队 features 由 `config::enabled_features` 从
+  flags 派生，映射表与 `common/src/app/common/features.cljc` 做源码
+  对齐测试。
+- 三种结果：新 profile 且邮箱验证开启时保持 inactive，发 72 小时
+  `verify-email` JWE（邀请 token 嵌在 claims 内）与 30 天
+  `profile-identity` 的 `extra-data`，只回 `{id,email}`；验证关闭
+  或 claims 声明已激活时直接激活、建 `http_session_v2`、回完整
+  profile 与 cookie。新 profile 带匹配邀请且已激活时，重签邀请
+  token 并写入新 `member-id`，回 `{id,email,invitation-token}`。
+  已有 profile 走重复注册分支：blocked 只回 `{id,email}`；验证关闭
+  回 `email-already-exists`；验证开启且距 `modified_at` 超过
+  `email-verify-threshold`（默认 15 分钟）时，同事务刷新
+  `modified_at` 并入队重发邮件。该分支从不创建 session。
+- 验证阶段：`verify-token` 新增 `:verify-email` issuer。PG 事务锁
+  profile 行；inactive 时邮箱不符回 `validation/invalid-token`，否则
+  置 active；已 active 的 profile 允许旧链接继续登录（与 Clojure 的
+  `process-token :verify-email` 一致）。命令随后建 session、写 cookie、
+  返回原始 claims 加 `profile`，`invitation-token` 原样透传，供前端
+  接着完成团队邀请。
+- 登录补充：`login-with-password` 现在解析可选的
+  `invitation-token`；当邀请里的 `member-id` 等于当前 profile 时，
+  响应只回 `{invitation-token}`（同时照常建 session），让前端跳到
+  `auth-verify-token`，不匹配时照常回 profile。
+- 配置：`email-verify-threshold`（默认 `15m`）、
+  `registration-domain-whitelist`（集合）、`email-domain-blacklist`
+  与 `email-domain-whitelist`（文件路径）进入已实现键表；`server`
+  在 `email-blacklist`/`email-whitelist` flag 打开时读取域列表文件，
+  读失败只警告并忽略。
+- 包：命令与 trait 在 `crates/rpc/src/commands/registration.rs`；
+  邀请解码、邮箱验证与 `VerifyTokenStore` 的 PG 实现在
+  `crates/pg/src/registration.rs` 与 `crates/pg/src/verify_token.rs`；
+  注册邮件模板在 `crates/mailer/src/template.rs`；`server` 注册两条
+  公开命令并把 `PgSessionCreator` 传给 `verify-token`。
+- 已知偏差：`change-email` 与 `auth` issuer 不接；`climit` 的
+  `:auth/global` 并发限制、profile 级 bounce/complaint 阈值与静音
+  判断、审计事件、broadcast 与 UTM 审计元数据不接；注册邀请
+  行不消费，留给后续 `verify-token` 接受；重复邀请注册只重发普通
+  验证邮件，不带邀请 token。
+- 测试：rpc 注册 16 条（基础注册与邮件 token、验证关闭、邀请注册
+  与 member-id 重签、邀请邮箱不符、inactive 邀请邮件透传、阈值内
+  不重发、阈值外重发、blocked、active 不可准备、验证关闭时 inactive
+  已占用、注册关闭需邀请、黑白名单、bounce、邮箱作密码、登录邀请
+  透传与不匹配）；`verify_token` 新增 5 条 verify-email 与 1 条
+  未接 issuer；config 新增 features 与配置键源码对齐；mailer
+  新增 2 条注册模板；pg live 1 条覆盖 profile、默认团队/Drafts、
+  task、重发与激活。workspace 计数与门禁见提交前记录。
+- 提交：未提交（等用户明确要求）。
+
+### 7.130 本轮（2026-11-27，第一百二十九批：backend-rust M32 密码恢复闭环）
+
+- 目标：接上前端已有的「忘记密码 → 收邮件 → 设新密码 → 回登录」
+  流程，命令为 `request-profile-recovery` 与 `recover-profile`；同时
+  补上设置页改密的 `password-changed` 邮件。
+- 请求阶段：`request-profile-recovery` 清洗邮箱后读 profile 与两组报告。
+  未注册、`is_muted`、全局 bounce/complaint、profile 级
+  `profile_complaint_report` 达到 `profile-bounce-threshold`（默认 10）
+  或 `profile-complaint-threshold`（默认 2）、以及距 `modified_at`
+  不超过 `email-verify-threshold` 的请求都静默回 204，不暴露账号
+  是否存在。命中时同事务刷新 `modified_at` 并排队 `sendmail`；邮件
+  带 15 分钟 `iss=password-recovery` 无头 JWE，`extra-data` 附 30 天
+  `profile-identity` 令牌。
+- 重置阶段：`recover-profile` 先按 Clojure 顺序调用 Passay 同口径的
+  强度校验，再解令牌、检查过期与 `iss`，读取 `profile-id`。未知
+  profile 静默回 204；命中时同一事务写新 `password`、置
+  `is_active = true` 并排队 `password-changed` 邮件。重置不主动删除
+  其它 `http_session_v2` 会话，与 Clojure 一致。
+- 邮件：`password-recovery` 与 `password-changed` 两个模板编译期内嵌，
+  Selmer 子集渲染沿用 M29 的实现；HTML 转义、页脚与重置链接都有
+  golden 断言。设置页 `update-profile-password` 现在把模板渲染函数
+  交给 PG 事务，在改哈希、清旧会话的同一条事务里入队通知，关闭了
+  M25 的「改密邮件未发」偏差。
+- 配置：`profile-complaint-max-age`、`profile-complaint-threshold`、
+  `profile-bounce-max-age`、`profile-bounce-threshold` 从
+  `PENDING_KEYS` 移入 `KNOWN_KEYS`，默认值分别为 `7d`、`2`、`7d`、
+  `10`，与 `schema:config` 的源码表对齐测试通过。
+- 包：命令与 trait 在 `crates/rpc/src/commands/recovery.rs`，PG 实现在
+  `crates/pg/src/recovery.rs`；两条模板在 `crates/mailer/src/template.rs`；
+  `server` 注册两条公开命令并列入启动清单。
+- 已知偏差：Redis 登录锁定（`app.auth.login-lockout`）与审计事件未接；
+  `recover-profile` 的 `clear-attempts!` 因此没有对应组件；恢复邮件
+  仍受全局报告和 profile 级窗口阈值双重限制，profile 级实现只覆盖
+  恢复路径，注册路径仍只看全局报告。
+- 测试：rpc recovery 13 条（未知地址、muted、全局 bounce/complaint、
+  profile 阈值、重发窗口、清洗邮箱后发信、15 分钟令牌、30 天
+  identity、过期、错误 issuer、弱密码先于令牌、成功改密与通知、
+  未知 profile、坏邮箱、超长 token）；mailer 新增 2 条模板；
+  `profile` 测试补改密邮件断言；pg live 1 条覆盖候选报告计数、
+  `modified_at`、两条 `sendmail` 任务与密码/active 写入；
+  `profile_live` 补任务断言。workspace 计数与门禁见提交前记录。
+- 提交：未提交（等用户明确要求）。
+
+### 7.131 本轮（2026-11-30，第一百三十批：backend-rust M33 资料邮箱变更闭环）
+
+- 目标：接上设置页的「修改邮箱」，命令为 `request-email-change`；
+  邮件里的链接走公开 `verify-token` 的 `:change-email` issuer。M31 遗留的
+  `change-email` issuer 到此收口。
+- 无 SMTP：地址与当前不同时先按 `profile/get-profile-by-email` 口径查
+  占用（含等待物理删除的行），冲突回 `email-already-exists`；命中后在
+  行锁下直接改库并回 `{changed true}`。
+- 有 SMTP：按 Clojure 顺序先查地址冲突，再查 profile 的 `is_muted` 与
+  profile 级 bounce/complaint 窗口阈值，然后查新地址与当前地址的全局
+  bounce/complaint 报告；任一命中回既有错误码。通过后排队 15 分钟
+  `change-email` 无头 JWE（claims 带 `iss/exp/profile-id/email`）到当前
+  地址，`extra-data` 附 30 天 `profile-identity` 令牌。
+- 验证链接：`verify-token` 匿名接受 `:change-email`，不建 session；
+  PG 锁 profile 行，地址已被任何 profile 占用（包括自己）回
+  `email-already-exists`，否则写回并原样回 claims。
+- 模板：`change-email` 三件套编译期内嵌，沿用 M29/M32 的 Selmer 子集；
+  待确认地址、链接与 HTML 转义都有 golden 断言。`server` 注册命令并把
+  `PgEmailChangeStore` 接上。
+- 已知偏差：未知 profile 的链接回 `invalid-token`（Clojure 是无行更新）；
+  审计事件未接；请求阶段的事务边界比 Clojure 细（候选读取、占用查询与
+  入队各自一事务）。
+- 测试：rpc email-change 10 条（无 SMTP 改址与冲突、SMTP 冲突/静音/
+  profile 阈值/四个全局报告、15 分钟令牌、30 天 identity、收件人与
+  正文、未登录与坏地址）；`verify-token` 新增 4 条 change-email；mailer
+  新增 2 条模板；pg live 1 条（本机 PG 未起，待补跑）；workspace
+  689 passed + 42 ignored，fmt/clippy/build/doc 全绿。
+- 提交：未提交（等用户明确要求）。
+
+### 7.132 本轮（2026-11-30，第一百三十一批：backend-rust M34 文件评论纵切）
+
+- 目标：把 `app.rpc.commands.comments` 的命令组接到真实 PG，覆盖前端
+  已调用的 `get-comment-threads`/`get-comment-thread`/`get-comments`/
+  `get-profiles-for-file-comments`/`create-comment-thread`/
+  `create-comment`/`update-comment`/`update-comment-thread`/
+  `update-comment-thread-status`/`update-comment-thread-position`/
+  `update-comment-thread-frame`/`delete-comment`/`delete-comment-thread`/
+  `mark-all-threads-as-read`。
+- 权限：沿用文件关系三表并集（`file_profile_rel`、`team_profile_rel`、
+  `project_profile_rel`），任一关系行可读且可评论；`share-id` 可传但不
+  授权，匿名分享链接与页面级过滤另立一片。
+- 读：线程列表与单线程复用 `get-comment-threads-sql` 的 joined 行
+  （owner 联表、file/page/team/project、首条评论、评论总数与未读数），
+  `participants` 从 Transit JSONB 解码，`mentions` 为 `uuid[]`，position
+  由 PG point 转成 tagged point；评论列表按 `created_at` 升序并带
+  `file-id` 与作者字段；评论用户查询取该文件评论过的 profile 并并入
+  当前 profile。
+- 写：`create-comment-thread` 锁 file 行取 `comment_thread_seqn + 1`，
+  同事务插线程、首条评论、作者已读状态并回写 seqn，返回 `comment-id`；
+  `create-comment` 锁线程行，合并 participants/mentions、刷新
+  `modified_at` 并标读；`update-comment` 只允许作者改内容并合并 mentions；
+  删除按 `owner_id` 在 SQL 里原子过滤，非作者回 `validation/not-allowed`。
+- 未接：mention/thread 评论邮件、配额（quotes）、审计与 webhook 事件；线程缓存
+  `page-name` 存在 `file.data` 里，需要 Fressian，新线程写 `NULL`（旧行
+  照原样读）。
+- 测试：rpc 路由 11 条（成员校验、列表行与 position、单线程 404、
+  评论列表按线程文件鉴权、评论用户、创建线程参数与 mentions、坏
+  position 与超长内容、非作者改删、状态/位置/解决、创建评论、批量已读）；
+  rpc 单元 3 条（position 数值与有限性、mention 集合）；pg live 1 条覆盖
+  线程/评论/参与者/mentions/解决/移动/已读/删除（本机 PG 未起，待补跑）；
+  workspace 703 passed + 43 ignored，fmt/clippy/build/doc 全绿。
+- 提交：未提交（等用户明确要求）。
+
 ---
 
 ## 8. 开发环境备注（本机）

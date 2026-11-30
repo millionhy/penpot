@@ -450,6 +450,31 @@ pub(crate) async fn enqueue_delete_object(
     Ok(())
 }
 
+/// `app.email/send!` submits a `sendmail` task with `delay 0`,
+/// `max-retries 4` and `priority 200`. The row goes in with the caller's
+/// transaction so a rolled-back invitation does not mail anyone.
+pub(crate) async fn enqueue_sendmail(
+    tx: &mut Transaction<'_, Postgres>,
+    props: &transit::Value,
+    queue: &str,
+    now_ms: i64,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(SQL_INSERT_TASK)
+        .bind(Uuid::new_v4())
+        .bind("sendmail")
+        .bind(transit::encode_verbose(props))
+        .bind(queue)
+        .bind("")
+        .bind(200_i16)
+        .bind(4_i16)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;

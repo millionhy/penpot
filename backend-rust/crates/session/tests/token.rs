@@ -26,6 +26,7 @@ fn claims(exp_ms: Option<i64>) -> SessionClaims {
         sso_provider_id: Some(Uuid::from_u128(0x9abc)),
         sso_session_id: Some("sso-1".to_owned()),
         exp_ms,
+        tid: None,
     }
 }
 
@@ -202,4 +203,100 @@ fn codec_exposes_the_penpot_header() {
     let codec = TokenCodec::new(SECRET).unwrap();
     assert_eq!(codec.header().kid, 1);
     assert_eq!(codec.header().ver, 1);
+    assert!(codec.requires_header());
+}
+
+#[test]
+fn access_token_codec_omits_the_header_and_keeps_tid() {
+    let token = token().without_header();
+    assert!(!token.codec().requires_header());
+    let claims = SessionClaims {
+        iss: Some("access-token".to_owned()),
+        iat_ms: Some(NOW),
+        uid: Some(Uuid::from_u128(0x5678)),
+        tid: Some(Uuid::from_u128(0x9abc)),
+        ..SessionClaims::default()
+    };
+    let encoded = token.encode_at(&claims, NOW).unwrap();
+    let header = session::decode_header(&encoded);
+    assert!(
+        header.is_err(),
+        "access tokens carry no kid/ver for decode_header"
+    );
+    let decoded = token.verify(&encoded, Some("access-token"), NOW).unwrap();
+    assert_eq!(decoded.tid(), Some(Uuid::from_u128(0x9abc)));
+    assert_eq!(decoded.uid(), Some(Uuid::from_u128(0x5678)));
+}
+
+#[test]
+fn encode_claims_fills_a_missing_iat() {
+    let token = token().without_header();
+    let claims = Value::map([(Value::kw("iss"), Value::kw("team-invitation"))]);
+
+    let encoded = token.encode_claims(&claims, NOW).unwrap();
+    let payload = token.codec().decrypt(&encoded).unwrap();
+    let value = transit::decode(std::str::from_utf8(&payload).unwrap()).unwrap();
+    assert_eq!(value.get_kw("iss"), Some(&Value::kw("team-invitation")));
+    assert_eq!(value.get_kw("iat"), Some(&Value::Instant(NOW)));
+}
+
+#[test]
+fn encode_claims_keeps_an_explicit_iat() {
+    let token = token().without_header();
+    let claims = Value::map([(Value::kw("iat"), Value::Instant(NOW - 5))]);
+
+    let encoded = token.encode_claims(&claims, NOW).unwrap();
+    let payload = token.codec().decrypt(&encoded).unwrap();
+    let value = transit::decode(std::str::from_utf8(&payload).unwrap()).unwrap();
+    assert_eq!(value.get_kw("iat"), Some(&Value::Instant(NOW - 5)));
+}
+
+#[test]
+fn decode_claims_reads_a_keyword_issuer() {
+    let token = token().without_header();
+    let claims = Value::map([(Value::kw("iss"), Value::kw("team-invitation"))]);
+
+    let encoded = token.encode_claims(&claims, NOW).unwrap();
+    let decoded = token.decode_claims(&encoded).unwrap();
+    assert_eq!(decoded.get_kw("iss"), Some(&Value::kw("team-invitation")));
+}
+
+#[test]
+fn decode_claims_round_trips_unknown_claims() {
+    let token = token().without_header();
+    let member_id = Uuid::from_u128(0x1234);
+    let claims = Value::map([
+        (Value::kw("iss"), Value::kw("team-invitation")),
+        (Value::kw("exp"), Value::Instant(NOW + 60_000)),
+        (Value::kw("member-id"), Value::Uuid(member_id)),
+        (Value::kw("member-email"), Value::str("member@example.com")),
+        (Value::kw("role"), Value::kw("editor")),
+        (Value::kw("vendor-claim"), Value::str("kept")),
+    ]);
+
+    let encoded = token.encode_claims(&claims, NOW).unwrap();
+    let decoded = token.decode_claims(&encoded).unwrap();
+    assert_eq!(decoded.get_kw("iss"), Some(&Value::kw("team-invitation")));
+    assert_eq!(decoded.get_kw("exp"), Some(&Value::Instant(NOW + 60_000)));
+    assert_eq!(decoded.get_kw("member-id"), Some(&Value::Uuid(member_id)));
+    assert_eq!(
+        decoded.get_kw("member-email"),
+        Some(&Value::str("member@example.com"))
+    );
+    assert_eq!(decoded.get_kw("role"), Some(&Value::kw("editor")));
+    assert_eq!(decoded.get_kw("vendor-claim"), Some(&Value::str("kept")));
+    assert_eq!(decoded.get_kw("iat"), Some(&Value::Instant(NOW)));
+}
+
+#[test]
+fn decode_claims_rejects_another_secret() {
+    let token = token().without_header();
+    let claims = Value::map([(Value::kw("iss"), Value::kw("team-invitation"))]);
+    let encoded = token.encode_claims(&claims, NOW).unwrap();
+
+    let other = Token::new("other-secret").unwrap().without_header();
+    assert_eq!(
+        other.decode_claims(&encoded).unwrap_err(),
+        invalid(InvalidReason::IntegrityFailed)
+    );
 }

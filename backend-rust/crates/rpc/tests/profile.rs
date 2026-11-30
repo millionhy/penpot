@@ -119,6 +119,7 @@ enum Call {
 struct State {
     profile: AuthProfile,
     calls: Vec<Call>,
+    mails: Vec<Value>,
 }
 
 struct Settings {
@@ -131,12 +132,17 @@ impl Settings {
             state: Mutex::new(State {
                 profile: profile(),
                 calls: Vec::new(),
+                mails: Vec::new(),
             }),
         }
     }
 
     fn calls(&self) -> Vec<Call> {
         self.state.lock().expect("state").calls.clone()
+    }
+
+    fn mails(&self) -> Vec<Value> {
+        self.state.lock().expect("state").mails.clone()
     }
 }
 
@@ -189,6 +195,9 @@ impl ProfileSettingsStore for Settings {
         old_password: Option<&str>,
         new_password: &str,
         current_auth_session: Option<Uuid>,
+        mail: rpc::commands::profile::PasswordChangedMail<'_>,
+        _queue: &str,
+        _now_ms: i64,
     ) -> Result<PasswordChange, Cause> {
         let mut state = self.state.lock().expect("state");
         assert_eq!(profile_id, PROFILE);
@@ -208,6 +217,8 @@ impl ProfileSettingsStore for Settings {
         }
         validate_new_password(&state.profile.email, new_password)?;
         state.profile.password_hash = password::derive(new_password).expect("derive");
+        let props = mail(&state.profile.email, &state.profile.fullname);
+        state.mails.push(props);
         Ok(PasswordChange {
             email: state.profile.email.clone(),
             fullname: state.profile.fullname.clone(),
@@ -228,7 +239,14 @@ fn app() -> (Router, Arc<Settings>) {
     }
     .register(&mut registry);
     let settings = Arc::new(Settings::new());
-    ProfileCommands::new(settings.clone(), PROPS_LIMIT).register(&mut registry);
+    ProfileCommands::new(
+        settings.clone(),
+        PROPS_LIMIT,
+        "https://penpot.example",
+        "acme",
+    )
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -498,7 +516,14 @@ async fn update_profile_props_reports_the_configured_size_limit() {
         login_enabled: true,
     }
     .register(&mut registry);
-    ProfileCommands::new(Arc::new(Settings::new()), 8).register(&mut registry);
+    ProfileCommands::new(
+        Arc::new(Settings::new()),
+        8,
+        "https://penpot.example",
+        "acme",
+    )
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
@@ -548,6 +573,17 @@ async fn password_change_keeps_the_current_session_and_checks_the_old_one() {
             // The authenticated `http_session_v2.id`, not the client tab id.
             current_auth_session: Some(SESSION),
         }]
+    );
+    let mails = settings.mails();
+    assert_eq!(mails.len(), 1);
+    assert_eq!(
+        mails[0].get_kw("id").and_then(Value::as_str),
+        Some("password-changed")
+    );
+    assert_eq!(mails[0].get_kw("to").and_then(Value::as_str), Some(EMAIL));
+    assert_eq!(
+        mails[0].get_kw("subject").and_then(Value::as_str),
+        Some("Password changed")
     );
 
     let response = send(

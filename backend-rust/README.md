@@ -10,8 +10,11 @@ M7 `ws`、M9 `rpc` 鉴权接线、M10 `db`/`pg` 基础、M11 worker PG 仓储、
 M12 storage PG 仓储、M13 storage GC 执行器、M14 worker 的 `tasks-gc`/`session-gc`
 PG 服务、M15 worker 的 `run-webhook` 与 `httpclient`、M16 worker 的 `objects-gc`、
 M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板、M21
-项目写操作、M22 文件元数据写操作、M23 团队回收站、M24 文件搜索与 M25
-设置页资料写操作完成（2026-11-27）。**
+项目写操作、M22 文件元数据写操作、M23 团队回收站、M24 文件搜索、M25
+设置页资料写操作、M26 访问令牌/MCP key、M27 团队 webhook 设置、M28
+团队/成员/邀请管理与 M29 团队邀请创建/邀请邮件、M30 团队邀请接受
+`verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环完成
+（2026-11-27）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -202,9 +205,123 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   计上限（默认 2 MiB，可由 `PENPOT_PROFILE_PROPS_MAX_SIZE` 覆盖）。
   rpc profile 9 条 + pg profile live 1 条；workspace 537 passed +
   33 ignored；Chrome 已验四个设置页（资料 200、选项 200、通知 204、
-  改密 204 且旧密码错回 400）。已知偏差：改密邮件未发（模板工厂未移植）、命令未接
-  `:auth/global` 限流、`update-profile-photo`（multipart）未承接。
-- 执行计划：`PLAN.md`（里程碑 M0–M8、已核对的契约事实、风险、红线）
+  改密 204 且旧密码错回 400）。M32 起改密会在同一事务里排队
+  `password-changed` 邮件。已知偏差：命令未接 `:auth/global` 限流、
+  `update-profile-photo`（multipart）未承接。
+- M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
+  `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
+  令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
+  `create-access-token` 校验 1–250 UTF-16 的 `name`，`expiration` 支持
+  `720h` 等预设，签无头 JWE（`iss`/`uid`/`iat`/`tid`），MCP issuer 为
+  `urn:penpot:mcp-token`，并在同一事务里替换旧的 MCP key；
+  `delete-access-token` 按 `(id, profile_id)` 删除。`SessionClaims` 增
+  `tid`，`TokenResolver` 的 `Token` 分支改用无 `kid`/`ver` 的解码，
+  与 Clojure 令牌形态一致。rpc 7 条 + session 1 条 + rpc auth 1 条 +
+  pg live 1 条；workspace 546 passed + 34 ignored；Chrome 已验
+  `/settings/integrations` 的创建、列表、MCP 重生成与删除。已知偏差：
+  令牌配额、弃用的 `get-current-mcp-token`、MCP issuer 的正常 resolver
+  接受未接。
+- M27 已有：团队 webhook 设置。`get-webhooks` 成员可读并按 `uri`
+  排序，行带 `is-active`/`error-code`/`error-count`/`profile-id`；
+  `create-webhook` 先查编辑权限与每队 8 条配额，再发 HEAD 探针；
+  `update-webhook` 仅在 URI 变化时探测，并清空错误计数；
+  `delete-webhook` 按 hook 所属队伍校验权限后回 204。HEAD 的 200/204
+  视为通过，其它状态与传输失败按 Clojure 的 hint 映射。rpc 16 条 +
+  命令内 3 条 + pg live 1 条；workspace 565 passed + 35 ignored。
+  已知偏差：读取权限未接组织 owner 回退、变更不发 broadcast。
+- M28 已有：团队、成员与邀请列表管理。`get-team-info` 公开只回
+  id/is-default/features；`get-team-users` 支持 team-id 或 file-id；
+  `get-team-invitations` 回 email/role/expired。`create-team` 同事务写
+  团队、owner 关系、`Drafts` 项目与项目 owner 关系；`update-team`
+  要编辑权限；`delete-team` 只允许 owner、默认团队不可删，软删与
+  `delete-object` 任务同事务。成员角色、移出、离开（唯一 owner 转移）、
+  邀请改角色与删除都按 Clojure 的错误码实现。rpc 18 条 + pg live 1 条；
+  workspace 583 passed + 36 ignored。已知偏差：邀请创建/token/邮件、
+  团队照片、组织/Nitrate 分支、配额与 broadcast 未接。
+- M29 已有：团队邀请创建、邀请 token 与邀请邮件。
+  `create-team-invitations` 兼容 `emails + role` 与
+  `invitations: [{email, role}]` 两种参数（互斥），仅 owner/admin 可写，
+  admin 不能邀请 owner，单请求上限 25；邮件格式先清洗去重再计数；
+  跳过已是成员与重复地址，邀请者与被邀请者 `is_muted` 都拒。
+  `team_invitation` 行与 `sendmail` 任务同事务写入，5 分钟内重复请求
+  只刷新不重发；冲突时保留原 `created_by`。邀请令牌
+  `iss=team-invitation`（7 天），`profile-id` 取邀请行创建者；
+  邮件 `extra-data` 附 30 天 `profile-identity` 令牌，两者都无
+  `kid`/`ver` 头。`invite-to-team` 模板编译期内嵌，最小 Selmer 子集
+  渲染，`props.notifications.email-invites = :none` 时只建行不发信。
+  `get-team-invitation-token` 要编辑权限。rpc 18 条 + 命令内 2 条 +
+  mailer 5 条 + session 2 条 + pg 单测 3 条 + pg live 1 条；workspace
+  613 passed + 37 ignored。已知偏差：组织/Nitrate、访问请求自动入队、
+  配额、审计/broadcast、`create-team-with-invitations`、邮箱域黑名单与
+  按 profile 统计的静音阈值未接；批量逐行提交；邮箱验证关闭时
+  「已有 profile 直接入队」的捷径未接。
+- M30 已有：团队邀请接受。公开 `verify-token` 用无头 JWE 解邀请
+  claims，token 上限 5000；过期回 `invalid-token/token-expired`，
+  非 `team-invitation` issuer 回 `invalid-token`，组织/Nitrate
+  token 回 `invalid-invitation-token`。匿名者只有邀请行仍有效时得到
+  `state=pending`，带 `member-id` 指向登录、否则指向注册；已登录者
+  按 `member-id` 或清洗后的邮箱匹配，邮箱不符回
+  `invalid-token/email-mismatch`，被封锁 profile 回
+  `restriction/profile-blocked`。接受事务锁邀请行，按行内角色写
+  `team_profile_rel`（冲突不改已有角色）、激活 profile、删除邀请与
+  访问请求，回原始 claims 加 `state=created`，并以邀请行内创建者和
+  当前 profile 回填 `profile-id`/`member-id`。`Token::decode_claims`
+  支持任意 Transit claims map。rpc 13 条 + session 新增 3 条 + pg
+  live 2 条；workspace 629 passed + 39 ignored。已知偏差：
+  `verify-email`/`change-email`/`auth` issuer、组织/Nitrate 邀请、
+  配额、审计、broadcast 与 admin-console 成员探针未接。
+- M31 已有：注册与邮箱验证闭环。`prepare-register-profile` 校验
+  `login-with-password`/`registration` flag、可选邀请、邮箱域黑/白
+  名单、bounce/complaint 报告与密码强度，签 7 天
+  `prepared-register` 无头 JWE（不写已有 profile 的 `profile-id`）；
+  `register-profile` 在同一事务内锁有效邀请、插 profile、建默认
+  `Default` 团队与 `Drafts` 项目、回填默认引用并排队 `sendmail`。
+  邮箱验证开启时新 profile 保持 inactive 并发 72 小时验证邮件，
+  关闭时直接激活并开 session；已有 profile 不可借匿名注册拿
+  session，inactive 重复注册按 `email-verify-threshold`（默认
+  15 分钟）重发。`verify-token` 新增 `verify-email` issuer：激活
+  profile、写 session、回 claims 加 profile 并透传邀请 token；
+  `login-with-password` 在邀请 `member-id` 匹配时回
+  `{invitation-token}`。默认团队 features 从 flags 派生，域列表
+  支持环境集合与两个可选文件。rpc 16 条注册 + `verify-token` 新增
+  6 条 + config 表对齐 + mailer 2 条 + pg live 1 条；workspace
+  658 passed + 40 ignored。已知偏差：`change-email`/`auth` issuer、
+  `climit`、注册路径仍只查全局报告（profile 级阈值见 M32）、审计与
+  broadcast 未接。
+- M32 已有：密码恢复闭环。`request-profile-recovery` 对未注册、
+  muted、全局 bounce/complaint、profile 级 bounce/complaint 超阈值
+  或 `email-verify-threshold` 内的地址都静默回 204，避免泄露账号
+  是否存在；命中时同事务刷新 `modified_at` 并排队 15 分钟
+  `password-recovery` 邮件，`extra-data` 带 30 天
+  `profile-identity` 令牌。`recover-profile` 先按 Clojure 顺序校验
+  密码强度，再解令牌与 `iss`，同一事务写新哈希、置
+  `is_active = true` 并排队 `password-changed` 邮件；未知 profile
+  静默回 204。两个模板都编译期内嵌；`profile-complaint-*` 与
+  `profile-bounce-*` 四个配置键已接。rpc 13 条 + mailer 2 条 +
+  profile 测试补改密邮件 + pg live 1 条 + profile live 1 条；
+  workspace 673 passed + 41 ignored。已知偏差：Redis 登录锁定与审计事件
+  未接；重置密码不主动删除其它会话，与 Clojure 一致。
+- M33 已有：资料邮箱变更闭环。`request-email-change` 无 SMTP 时先查
+  占用（含待物理删除行）再行锁直改；有 SMTP 时按 Clojure 顺序查地址
+  冲突、`is_muted`、profile 级 bounce/complaint 阈值与两地址的全局
+  报告，通过后排队 15 分钟 `change-email` 确认信到当前地址，
+  `extra-data` 带 30 天 `profile-identity`。公开 `verify-token` 匿名
+  接受 `:change-email`，不建 session；PG 锁 profile 后拒绝任何占用
+  （含自己）再写回。`change-email` 模板编译期内嵌；`server` 接
+  `PgEmailChangeStore`。rpc 10 条 + `verify-token` 新增 4 条 + mailer
+  2 条 + pg live 1 条；workspace 689 passed + 42 ignored。已知偏差：
+  未知 profile 的链接回 `invalid-token`、审计未接、请求阶段事务边界
+  更细；pg live 待本机 PG 起后补跑。
+- M34 已有：文件评论纵切。前端 workspace 调用的 14 条评论命令接真实
+  PG：线程列表/单线程/评论列表/评论用户，创建线程（锁 file 取 seqn、
+  同事务插线程与首条评论）、创建与编辑评论、解决/移动/换 frame、
+  删除与批量已读。权限沿用文件关系三表并集，`share-id` 可传但不授权；
+  `participants` 解 Transit JSONB，`mentions` 为 `uuid[]`，position 为
+  tagged point；改删只允许作者。rpc 路由 11 条 + 单元 3 条 + pg live
+  1 条；workspace 703 passed + 43 ignored。已知偏差：评论邮件、配额、审计/
+  webhook、share-link 与 `team-id` 变体未接；新线程 `page-name` 为
+  NULL（需 Fressian）；pg live 待本机 PG 起后补跑。
+- 执行计划：`PLAN.md`（里程碑 M0–M34、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

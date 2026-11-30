@@ -30,7 +30,6 @@ use axum::http::{header, HeaderMap};
 use errors::Cause;
 use session::{TokenHeader, DEFAULT_COOKIE_NAME, DEFAULT_MAX_AGE};
 use tracing::debug;
-use transit::Value;
 use uuid::Uuid;
 
 use crate::context::{AuthType, Identity};
@@ -110,6 +109,7 @@ pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 /// [`SessionResolver`] backed by the `session` crate and two stores.
 pub struct TokenResolver {
     token: session::Token,
+    access_token_codec: session::Token,
     sessions: Arc<dyn SessionStore>,
     access_tokens: Option<Arc<dyn AccessTokenStore>>,
     options: AuthOptions,
@@ -120,8 +120,10 @@ impl TokenResolver {
     /// Build a resolver for session (cookie/Bearer) tokens.
     #[must_use]
     pub fn new(token: session::Token, sessions: Arc<dyn SessionStore>) -> Self {
+        let access_token_codec = token.without_header();
         Self {
             token,
+            access_token_codec,
             sessions,
             access_tokens: None,
             options: AuthOptions::default(),
@@ -199,14 +201,19 @@ impl TokenResolver {
         };
         let now = (self.clock)();
 
-        let claims = match self.token.verify(raw, Some(ACCESS_TOKEN_ISSUER), now) {
+        // `Token` credentials never go through `decode-header` in Clojure,
+        // and `tokens/generate` writes them without `kid`/`ver`.
+        let claims = match self
+            .access_token_codec
+            .verify(raw, Some(ACCESS_TOKEN_ISSUER), now)
+        {
             Ok(claims) => claims,
             Err(error) => {
                 debug!(%error, "access token rejected");
                 return Ok(None);
             }
         };
-        let Some(tid) = claims.get("tid").and_then(Value::as_uuid) else {
+        let Some(tid) = claims.tid() else {
             return Ok(None);
         };
         let Some(record) = store.read_token(tid).await? else {
@@ -310,6 +317,7 @@ fn unquote(value: &str) -> &str {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use transit::Value;
 
     fn headers(cookie: Option<&str>, authorization: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -373,6 +381,19 @@ mod tests {
 
     fn access_token(tid: Uuid, issuer: &str) -> String {
         let token = session::Token::new("test-secret").unwrap();
+        let claims = Value::map([
+            (Value::kw("iss"), Value::str(issuer)),
+            (Value::kw("tid"), Value::Uuid(tid)),
+            (Value::kw("iat"), Value::Instant(NOW)),
+        ]);
+        token
+            .codec()
+            .encrypt(transit::encode(&claims).as_bytes())
+            .unwrap()
+    }
+
+    fn clojure_access_token(tid: Uuid, issuer: &str) -> String {
+        let token = session::Token::new("test-secret").unwrap().without_header();
         let claims = Value::map([
             (Value::kw("iss"), Value::str(issuer)),
             (Value::kw("tid"), Value::Uuid(tid)),
@@ -560,6 +581,30 @@ mod tests {
             identity.token_perms,
             ["read".to_owned()].into_iter().collect::<BTreeSet<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn access_tokens_do_not_require_a_kid_or_ver_header() {
+        let tokens = Arc::new(Tokens(HashMap::from([(
+            TID,
+            AccessTokenRecord {
+                profile_id: Some(PROFILE),
+                perms: BTreeSet::new(),
+                expires_at_ms: None,
+            },
+        )])));
+        let authorization = format!("Token {}", clojure_access_token(TID, ACCESS_TOKEN_ISSUER));
+        let identity = TokenResolver::new(
+            session::Token::new("test-secret").unwrap(),
+            Arc::new(Sessions(HashMap::new())),
+        )
+        .with_access_tokens(tokens)
+        .with_clock(frozen())
+        .resolve(&headers(None, Some(&authorization)), None)
+        .await
+        .unwrap();
+        assert_eq!(identity.profile_id, Some(PROFILE));
+        assert_eq!(identity.auth_type, Some(AuthType::Token));
     }
 
     #[tokio::test]

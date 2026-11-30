@@ -19,6 +19,13 @@ pub enum ParamKind {
     Str,
     /// A trimmed address with exactly one `@` and no whitespace.
     Email,
+    /// `::sm/uri`: a trimmed reference kept verbatim.
+    ///
+    /// `app.common.schema/decode-uri` only parses and trims; it does not
+    /// require an absolute scheme. Callers that need to request the target
+    /// classify a relative or malformed value later (the webhook validator
+    /// reports `invalid-uri`).
+    Uri,
     Uuid,
     Int,
     Bool,
@@ -202,7 +209,7 @@ fn key_name(key: &Value) -> Option<&str> {
 }
 
 /// `::sm/email`'s shape rules, without the DNS or length corner cases.
-fn is_email(text: &str) -> bool {
+pub(crate) fn is_email(text: &str) -> bool {
     if text.is_empty() || text.len() > 254 || text.chars().any(char::is_whitespace) {
         return false;
     }
@@ -230,6 +237,25 @@ fn coerce(kind: &ParamKind, value: &Value) -> Result<Value, String> {
                 }
             }
             _ => Err("expected an email address".to_owned()),
+        },
+        ParamKind::Uri => match value {
+            Value::Uri(uri) => {
+                let uri = uri.trim();
+                if uri.is_empty() {
+                    Err("expected a URI".to_owned())
+                } else {
+                    Ok(Value::Uri(uri.to_owned()))
+                }
+            }
+            Value::Str(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    Err("expected a URI".to_owned())
+                } else {
+                    Ok(Value::Uri(text.to_owned()))
+                }
+            }
+            _ => Err("expected a URI".to_owned()),
         },
         ParamKind::Uuid => match value {
             Value::Uuid(uuid) => Ok(Value::Uuid(*uuid)),

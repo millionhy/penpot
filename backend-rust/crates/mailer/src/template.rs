@@ -1,0 +1,452 @@
+//! The transactional email templates, rendered without Selmer.
+//!
+//! `app.util.template` renders `backend/resources/app/email/` with Selmer.
+//! Porting Selmer is out of scope, so this module covers the subset the
+//! invitation mail uses and nothing more:
+//!
+//! * `{{ path }}` and `{{ path|abbreviate:N }}`;
+//! * `{% if path %} ... {% endif %}`, without `else` or nesting limits;
+//! * `{% include "path" %}`, resolved against the files embedded below.
+//!
+//! The templates are embedded at compile time, so a template edit without a
+//! rebuild is not possible, and a construct outside the subset stays visible
+//! in the output and fails the golden tests instead of disappearing.
+//!
+//! HTML values are escaped; text and subject values are not. Selmer escapes
+//! variables in HTML templates by default, and this module keeps that rule.
+
+use std::collections::BTreeMap;
+
+const INVITE_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/invite-to-team/en.subj");
+const INVITE_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/invite-to-team/en.txt");
+const INVITE_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/invite-to-team/en.html");
+const REGISTER_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/register/en.subj");
+const REGISTER_TEXT: &str = include_str!("../../../../backend/resources/app/email/register/en.txt");
+const REGISTER_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/register/en.html");
+const PASSWORD_RECOVERY_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/password-recovery/en.subj");
+const PASSWORD_RECOVERY_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/password-recovery/en.txt");
+const PASSWORD_RECOVERY_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/password-recovery/en.html");
+const PASSWORD_CHANGED_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/password-changed/en.subj");
+const PASSWORD_CHANGED_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/password-changed/en.txt");
+const PASSWORD_CHANGED_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/password-changed/en.html");
+const CHANGE_EMAIL_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/change-email/en.subj");
+const CHANGE_EMAIL_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/change-email/en.txt");
+const CHANGE_EMAIL_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/change-email/en.html");
+const FOOTER_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/includes/footer.html");
+
+/// One rendered email: the three template files of `app.email`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedEmail {
+    pub subject: String,
+    pub text: String,
+    pub html: String,
+}
+
+/// Values of the `invite-to-team` factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InviteTeamEmail<'a> {
+    pub public_uri: &'a str,
+    pub invited_by: &'a str,
+    pub team: &'a str,
+    pub token: &'a str,
+}
+
+/// Values of the `register` factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisterEmail<'a> {
+    pub public_uri: &'a str,
+    pub name: &'a str,
+    pub token: &'a str,
+}
+
+/// Values of the `password-recovery` factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordRecoveryEmail<'a> {
+    pub public_uri: &'a str,
+    pub name: &'a str,
+    pub token: &'a str,
+}
+
+/// Values of the `password-changed` factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordChangedEmail<'a> {
+    pub public_uri: &'a str,
+    pub name: &'a str,
+}
+
+/// Values of the `change-email` factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeEmailEmail<'a> {
+    pub public_uri: &'a str,
+    pub name: &'a str,
+    pub pending_email: &'a str,
+    pub token: &'a str,
+}
+
+/// Render `app/email/invite-to-team` for a plain team invitation.
+#[must_use]
+pub fn render_invite_to_team(email: &InviteTeamEmail<'_>) -> RenderedEmail {
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("invited-by", email.invited_by),
+        ("team", email.team),
+        ("token", email.token),
+    ]);
+    RenderedEmail {
+        subject: render_template(INVITE_SUBJECT, &values, false),
+        text: render_template(INVITE_TEXT, &values, false),
+        html: render_template(&expand_includes(INVITE_HTML), &values, true),
+    }
+}
+
+/// Render `app/email/register`, the address verification mail.
+#[must_use]
+pub fn render_register(email: &RegisterEmail<'_>) -> RenderedEmail {
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("name", email.name),
+        ("token", email.token),
+    ]);
+    RenderedEmail {
+        subject: render_template(REGISTER_SUBJECT, &values, false),
+        text: render_template(REGISTER_TEXT, &values, false),
+        html: render_template(&expand_includes(REGISTER_HTML), &values, true),
+    }
+}
+
+/// Render `app/email/password-recovery`, the reset-link mail.
+#[must_use]
+pub fn render_password_recovery(email: &PasswordRecoveryEmail<'_>) -> RenderedEmail {
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("name", email.name),
+        ("token", email.token),
+    ]);
+    RenderedEmail {
+        subject: render_template(PASSWORD_RECOVERY_SUBJECT, &values, false),
+        text: render_template(PASSWORD_RECOVERY_TEXT, &values, false),
+        html: render_template(&expand_includes(PASSWORD_RECOVERY_HTML), &values, true),
+    }
+}
+
+/// Render `app/email/password-changed`, the confirmation after a reset or a
+/// settings change.
+#[must_use]
+pub fn render_password_changed(email: &PasswordChangedEmail<'_>) -> RenderedEmail {
+    let values = BTreeMap::from([("public-uri", email.public_uri), ("name", email.name)]);
+    RenderedEmail {
+        subject: render_template(PASSWORD_CHANGED_SUBJECT, &values, false),
+        text: render_template(PASSWORD_CHANGED_TEXT, &values, false),
+        html: render_template(&expand_includes(PASSWORD_CHANGED_HTML), &values, true),
+    }
+}
+
+/// Render `app/email/change-email`, the address-confirmation mail.
+#[must_use]
+pub fn render_change_email(email: &ChangeEmailEmail<'_>) -> RenderedEmail {
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("name", email.name),
+        ("pending-email", email.pending_email),
+        ("token", email.token),
+    ]);
+    RenderedEmail {
+        subject: render_template(CHANGE_EMAIL_SUBJECT, &values, false),
+        text: render_template(CHANGE_EMAIL_TEXT, &values, false),
+        html: render_template(&expand_includes(CHANGE_EMAIL_HTML), &values, true),
+    }
+}
+
+/// Replace the `include` tags with the embedded template they name.
+fn expand_includes(template: &str) -> String {
+    template.replace(
+        "{% include \"app/email/includes/footer.html\" %}",
+        FOOTER_HTML,
+    )
+}
+
+fn render_template(template: &str, values: &BTreeMap<&str, &str>, escape: bool) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut emitting = Vec::new();
+    let mut rest = template;
+
+    while let Some(index) = rest.find('{') {
+        let (text, tail) = rest.split_at(index);
+        if emitting.iter().all(|value| *value) {
+            out.push_str(text);
+        }
+        if tail.starts_with("{{") {
+            let Some(end) = tail.find("}}") else {
+                out.push_str(tail);
+                return out;
+            };
+            if emitting.iter().all(|value| *value) {
+                let expression = &tail[2..end];
+                let value = evaluate(expression, values);
+                if escape {
+                    out.push_str(&escape_html(&value));
+                } else {
+                    out.push_str(&value);
+                }
+            }
+            rest = &tail[end + 2..];
+        } else if tail.starts_with("{%") {
+            let Some(end) = tail.find("%}") else {
+                out.push_str(tail);
+                return out;
+            };
+            let tag = tail[2..end].trim();
+            if let Some(path) = tag.strip_prefix("if") {
+                // The template wraps one `if` tag across two lines.
+                let path = path.trim_start();
+                let condition = values.get(path).is_some_and(|value| !value.is_empty());
+                emitting.push(condition);
+            } else if tag == "endif" {
+                emitting.pop();
+            } else if tag.starts_with("include") {
+                // Unresolved includes stay visible instead of being dropped.
+                if emitting.iter().all(|value| *value) {
+                    out.push_str(&tail[..end + 2]);
+                }
+            }
+            rest = &tail[end + 2..];
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    if emitting.iter().all(|value| *value) {
+        out.push_str(rest);
+    }
+    out
+}
+
+/// `{{ path }}` or `{{ path|abbreviate:N }}`.
+fn evaluate(expression: &str, values: &BTreeMap<&str, &str>) -> String {
+    let mut parts = expression.split('|');
+    let path = parts.next().unwrap_or_default().trim();
+    let mut value = values.get(path).copied().unwrap_or_default().to_owned();
+    for filter in parts {
+        let filter = filter.trim();
+        if let Some(limit) = filter.strip_prefix("abbreviate:") {
+            if let Ok(limit) = limit.trim().parse::<usize>() {
+                value = abbreviate(&value, limit);
+            }
+        }
+    }
+    value
+}
+
+/// `cuerdas.core/abbreviate`: keep at most `limit` characters and use a
+/// three-dot ellipsis when the value does not fit.
+fn abbreviate(value: &str, limit: usize) -> String {
+    let length = value.chars().count();
+    if length <= limit {
+        return value.to_owned();
+    }
+    if limit <= 3 {
+        return value.chars().take(limit).collect();
+    }
+    let mut out: String = value.chars().take(limit - 3).collect();
+    out.push_str("...");
+    out
+}
+
+fn escape_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invite() -> InviteTeamEmail<'static> {
+        InviteTeamEmail {
+            public_uri: "https://penpot.example",
+            invited_by: "Ana Perez",
+            team: "Design",
+            token: "jwe-token",
+        }
+    }
+
+    #[test]
+    fn subject_names_the_inviter_and_the_team() {
+        let email = render_invite_to_team(&invite());
+        assert_eq!(
+            email.subject.trim(),
+            "Ana Perez has invited you to join the team \u{201c}Design\u{201d}"
+        );
+    }
+
+    #[test]
+    fn text_carries_the_accept_link() {
+        let email = render_invite_to_team(&invite());
+        assert!(email
+            .text
+            .contains("https://penpot.example/?screen=auth-verify-token&token=jwe-token"));
+        assert!(email
+            .text
+            .contains("Ana Perez has invited you to join the team"));
+        assert!(!email.text.contains("{{"));
+        assert!(!email.text.contains("organization"));
+    }
+
+    #[test]
+    fn html_keeps_the_footer_and_drops_the_organization_blocks() {
+        let email = render_invite_to_team(&invite());
+        assert!(email.html.contains("logo-penpot.svg"));
+        assert!(email.html.contains("Penpot | Made with"));
+        assert!(email
+            .html
+            .contains("href=\"https://penpot.example/?screen=auth-verify-token&token=jwe-token\""));
+        assert!(!email.html.contains("organization"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn variables_in_html_are_escaped() {
+        let email = render_invite_to_team(&InviteTeamEmail {
+            invited_by: "<b>Ana</b>",
+            ..invite()
+        });
+        assert!(email.html.contains("&lt;b&gt;Ana&lt;/b&gt;"));
+        assert!(!email.html.contains("<b>Ana</b>"));
+        assert!(email.subject.contains("<b>Ana</b>"));
+    }
+
+    #[test]
+    fn abbreviate_keeps_short_values() {
+        assert_eq!(abbreviate("Design", 25), "Design");
+        assert_eq!(abbreviate("abcdefgh", 5), "ab...");
+        assert_eq!(abbreviate("abcdefgh", 3), "abc");
+    }
+
+    #[test]
+    fn register_mail_carries_the_verification_link() {
+        let email = render_register(&RegisterEmail {
+            public_uri: "https://penpot.example",
+            name: "Ana Perez",
+            token: "jwe-token",
+        });
+        assert_eq!(email.subject.trim(), "Verify your Penpot account");
+        assert!(email
+            .text
+            .contains("https://penpot.example/?screen=auth-verify-token&token=jwe-token"));
+        assert!(email.text.contains("Hi Ana Perez,"));
+        assert!(email
+            .html
+            .contains("href=\"https://penpot.example/?screen=auth-verify-token&token=jwe-token\""));
+        assert!(email.html.contains("Penpot | Made with"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn register_values_are_escaped_in_html() {
+        let email = render_register(&RegisterEmail {
+            public_uri: "https://penpot.example",
+            name: "<b>Ana</b>",
+            token: "t",
+        });
+        assert_eq!(email.subject.trim(), "Verify your Penpot account");
+        assert!(email.html.contains("&lt;b&gt;Ana&lt;/b&gt;"));
+        assert!(!email.html.contains("<b>Ana</b>"));
+    }
+
+    #[test]
+    fn recovery_mail_carries_the_reset_link() {
+        let email = render_password_recovery(&PasswordRecoveryEmail {
+            public_uri: "https://penpot.example",
+            name: "Ana Perez",
+            token: "jwe-token",
+        });
+        assert_eq!(email.subject.trim(), "Password reset");
+        assert!(email
+            .text
+            .contains("https://penpot.example/?screen=auth-recovery&token=jwe-token"));
+        assert!(email.text.contains("Hello Ana Perez!"));
+        assert!(email
+            .html
+            .contains("href=\"https://penpot.example/?screen=auth-recovery&token=jwe-token\""));
+        assert!(email.html.contains("Penpot | Made with"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn changed_mail_names_the_profile() {
+        let email = render_password_changed(&PasswordChangedEmail {
+            public_uri: "https://penpot.example",
+            name: "Ana Perez",
+        });
+        assert_eq!(email.subject.trim(), "Password changed");
+        assert!(email.text.contains("Hello Ana Perez!"));
+        assert!(email.text.contains("Your password has been changed."));
+        assert!(email.html.contains("Your password has been changed."));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn change_email_mail_names_the_pending_address() {
+        let email = render_change_email(&ChangeEmailEmail {
+            public_uri: "https://penpot.example",
+            name: "Ana Perez",
+            pending_email: "new@example.com",
+            token: "jwe-token",
+        });
+        assert_eq!(email.subject.trim(), "Email change");
+        assert!(email.text.contains("Hello Ana Perez!"));
+        assert!(email.text.contains("new@example.com"));
+        assert!(email
+            .text
+            .contains("https://penpot.example/?screen=auth-verify-token&token=jwe-token"));
+        assert!(email
+            .html
+            .contains("href=\"https://penpot.example/?screen=auth-verify-token&token=jwe-token\""));
+        assert!(email.html.contains("new@example.com"));
+        assert!(email.html.contains("Penpot | Made with"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn change_email_values_are_escaped_in_html() {
+        let email = render_change_email(&ChangeEmailEmail {
+            public_uri: "https://penpot.example",
+            name: "<b>Ana</b>",
+            pending_email: "<new@example.com>",
+            token: "t",
+        });
+        assert!(email.html.contains("&lt;b&gt;Ana&lt;/b&gt;"));
+        assert!(email.html.contains("&lt;new@example.com&gt;"));
+        assert!(!email.html.contains("<b>Ana</b>"));
+    }
+}

@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::task;
 
 /// `sql:file-permissions`, folded like `get-file-permissions`.
-const SQL_FILE_PERMISSIONS: &str = "WITH perms AS ( \
+pub(crate) const SQL_FILE_PERMISSIONS: &str = "WITH perms AS ( \
         SELECT COALESCE(fpr.is_owner, false) AS is_owner, \
                COALESCE(fpr.is_admin, false) AS is_admin, \
                COALESCE(fpr.can_edit, false) AS can_edit \

@@ -4,15 +4,20 @@
 //! and compare:
 //!
 //! * [`ALL_FLAGS`] / [`DEFAULT_FLAGS`] with `common/src/app/common/flags.cljc`;
+//! * [`DEFAULT_FEATURES`] and the `flag->feature` table with
+//!   `common/src/app/common/features.cljc`;
 //! * [`KNOWN_KEYS`] and its decoded [`ValueKind`] with the `schema:config`
 //!   entries of `backend/src/app/config.clj`. Schema keys that this crate does
 //!   not read yet are listed in [`PENDING_KEYS`] so that adding one on either
 //!   side fails here until both are updated.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use config::{ValueKind, ALL_FLAGS, DEFAULT_FLAGS, KNOWN_KEYS, PENDING_KEYS};
+use config::{
+    feature_for_flag, ValueKind, ALL_FLAGS, DEFAULT_FEATURES, DEFAULT_FLAGS, KNOWN_KEYS,
+    PENDING_KEYS,
+};
 
 fn source(relative: &[&str]) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,6 +39,10 @@ fn flags_source() -> String {
 
 fn config_source() -> String {
     source(&["backend", "src", "app", "config.clj"])
+}
+
+fn features_source() -> String {
+    source(&["common", "src", "app", "common", "features.cljc"])
 }
 
 fn block<'a>(source: &'a str, def: &str, open: char, close: char) -> &'a str {
@@ -80,6 +89,20 @@ fn keywords(text: &str) -> BTreeSet<String> {
     out
 }
 
+fn quoted_strings(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('"') {
+        let tail = &rest[start + 1..];
+        let Some(end) = tail.find('"') else {
+            break;
+        };
+        out.insert(tail[..end].to_owned());
+        rest = &tail[end + 1..];
+    }
+    out
+}
+
 #[test]
 fn all_flags_matches_the_cljc_sets() {
     let source = flags_source();
@@ -102,6 +125,64 @@ fn default_flags_match_the_cljc_vector() {
         .map(|name| (*name).to_owned())
         .collect();
     assert_eq!(actual, expected, "DEFAULT_FLAGS drifted from flags.cljc");
+}
+
+#[test]
+fn default_features_match_the_cljc_set() {
+    let source = features_source();
+    let expected = quoted_strings(block(&source, "default-features", '#', '}'));
+    let actual: BTreeSet<String> = DEFAULT_FEATURES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "DEFAULT_FEATURES drifted from features.cljc"
+    );
+}
+
+#[test]
+fn flag_feature_table_matches_the_cljc_case() {
+    let source = features_source();
+    let start = source
+        .find("(defn- flag->feature")
+        .expect("no (defn- flag->feature) in features.cljc");
+    let end = source[start..]
+        .find("(defn migrate-legacy-features")
+        .map_or(source.len(), |offset| start + offset);
+
+    let mut expected = BTreeMap::new();
+    for line in source[start..end].lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() == 2
+            && parts[0].starts_with(':')
+            && parts[1].starts_with('"')
+            && parts[1].ends_with('"')
+        {
+            expected.insert(
+                parts[0].trim_start_matches(':').to_owned(),
+                parts[1].trim_matches('"').to_owned(),
+            );
+        }
+    }
+    assert!(!expected.is_empty(), "no flag->feature pairs found");
+
+    for (flag, feature) in &expected {
+        assert_eq!(
+            feature_for_flag(flag).map(str::to_owned),
+            Some(feature.clone()),
+            "feature_for_flag(`{flag}`) drifted from features.cljc"
+        );
+    }
+    let extra: Vec<&str> = ALL_FLAGS
+        .iter()
+        .filter(|flag| feature_for_flag(flag).is_some() && !expected.contains_key(**flag))
+        .copied()
+        .collect();
+    assert!(
+        extra.is_empty(),
+        "feature_for_flag maps flags features.cljc does not: {extra:?}"
+    );
 }
 
 /// `schema:config` entries as `(name, entry text)`, in source order.
@@ -152,6 +233,9 @@ fn schema_kind(text: &str) -> ValueKind {
         ValueKind::Duration
     } else if text.contains("::sm/uri") {
         ValueKind::Uri
+    } else if text.contains("::fs/path") {
+        // A filesystem path is decoded as a plain string.
+        ValueKind::Str
     } else if text.trim_end().ends_with(":keyword]") {
         ValueKind::Keyword
     } else {

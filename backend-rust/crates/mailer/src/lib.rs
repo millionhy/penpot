@@ -20,9 +20,15 @@ mod header;
 mod mailer;
 mod mime;
 mod smtp;
+mod template;
 
 pub use address::Mailbox;
 pub use error::MailError;
 pub use mailer::{render_email, SmtpMailer};
 pub use mime::{Attachment, Body, Email, MimeDefaults, RenderedMessage, MAX_MESSAGE_BYTES};
 pub use smtp::{dot_stuff, SmtpClient, SmtpConfig, SmtpTransport, DEFAULT_TIMEOUT};
+pub use template::{
+    render_change_email, render_invite_to_team, render_password_changed, render_password_recovery,
+    render_register, ChangeEmailEmail, InviteTeamEmail, PasswordChangedEmail,
+    PasswordRecoveryEmail, RegisterEmail, RenderedEmail,
+};

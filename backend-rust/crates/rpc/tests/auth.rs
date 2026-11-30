@@ -47,7 +47,7 @@ fn session_token(exp_ms: Option<i64>) -> String {
 }
 
 fn access_token() -> String {
-    let token = session::Token::new("test-secret").unwrap();
+    let token = session::Token::new("test-secret").unwrap().without_header();
     let claims = Value::map([
         (Value::kw("iss"), Value::str("access-token")),
         (Value::kw("tid"), Value::Uuid(TID)),

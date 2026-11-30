@@ -6,9 +6,8 @@
 //! props coercion in this crate; the PostgreSQL adapter runs the row locks,
 //! updates and session cleanup in one transaction.
 //!
-//! The password-changed email is not sent yet: the Rust mailer has no template
-//! factories, so the hash and session invalidation land here while the email
-//! remains a known gap.
+//! `update-profile-password` also queues the `password-changed` notice inside
+//! the same store transaction as the hash update.
 
 use std::sync::Arc;
 
@@ -17,13 +16,14 @@ use errors::Cause;
 use transit::{Map, Value};
 use uuid::Uuid;
 
+use crate::auth::Clock;
 use crate::commands::auth::{filter_props, profile_map, AuthProfile};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
-use super::{authentication_required, params_validation};
+use super::{authentication_required, params_validation, password_changed_mail};
 
 /// `default-props-max-size`: 2 MiB.
 pub const DEFAULT_PROPS_MAX_SIZE: usize = 2 * 1024 * 1024;
@@ -42,6 +42,10 @@ pub struct PasswordChange {
     pub email: String,
     pub fullname: String,
 }
+
+/// Renders the `password-changed` mail from the identity the store reads
+/// while it holds the profile row lock.
+pub type PasswordChangedMail<'a> = &'a (dyn Fn(&str, &str) -> Value + Send + Sync);
 
 /// Profile writes. Each method owns the transaction it needs.
 #[async_trait]
@@ -74,6 +78,9 @@ pub trait ProfileSettingsStore: Send + Sync {
         old_password: Option<&str>,
         new_password: &str,
         current_auth_session: Option<Uuid>,
+        mail: PasswordChangedMail<'_>,
+        queue: &str,
+        now_ms: i64,
     ) -> Result<PasswordChange, Cause>;
 }
 
@@ -81,15 +88,32 @@ pub trait ProfileSettingsStore: Send + Sync {
 pub struct ProfileCommands {
     pub store: Arc<dyn ProfileSettingsStore>,
     pub props_max_size: usize,
+    public_uri: String,
+    queue: String,
+    clock: Clock,
 }
 
 impl ProfileCommands {
     #[must_use]
-    pub fn new(store: Arc<dyn ProfileSettingsStore>, props_max_size: usize) -> Self {
+    pub fn new(
+        store: Arc<dyn ProfileSettingsStore>,
+        props_max_size: usize,
+        public_uri: &str,
+        tenant: &str,
+    ) -> Self {
         Self {
             store,
             props_max_size,
+            public_uri: public_uri.trim_end_matches('/').to_owned(),
+            queue: format!("{tenant}:default"),
+            clock: Arc::new(system_now_ms),
         }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn register(&self, registry: &mut Registry) {
@@ -106,9 +130,18 @@ impl ProfileCommands {
         );
 
         let store = Arc::clone(&self.store);
+        let public_uri = self.public_uri.clone();
+        let queue = self.queue.clone();
+        let clock = Arc::clone(&self.clock);
         registry.register(
             Command::new("update-profile-password", move |ctx| {
-                update_profile_password(Arc::clone(&store), ctx)
+                update_profile_password(
+                    Arc::clone(&store),
+                    public_uri.clone(),
+                    queue.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
             })
             .params(ParamSchema::new([
                 ParamSpec::required("password", ParamKind::Str),
@@ -158,24 +191,29 @@ fn update_profile(store: Arc<dyn ProfileSettingsStore>, ctx: CommandContext) -> 
 
 fn update_profile_password(
     store: Arc<dyn ProfileSettingsStore>,
+    public_uri: String,
+    queue: String,
+    clock: Clock,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let new_password = required_word(&ctx, "password", PASSWORD_MAX)?;
         let old_password = optional_word(&ctx, "old-password", PASSWORD_MAX)?;
-        let change = store
+        let now_ms = (clock)();
+        let mail =
+            |email: &str, fullname: &str| password_changed_mail(&public_uri, email, fullname);
+        store
             .change_password(
                 profile_id,
                 old_password.as_deref(),
                 &new_password,
                 ctx.identity.auth_session_id,
+                &mail,
+                &queue,
+                now_ms,
             )
             .await?;
-        // The Clojure command sends `password-changed` to this address. The
-        // template factory is not ported, so the value stays here for that
-        // follow-up instead of being discarded silently by the adapter.
-        let _ = (change.email, change.fullname);
         Ok(CommandResult::empty())
     })
 }
@@ -220,6 +258,14 @@ fn profile_result(profile: &AuthProfile) -> CommandResult {
         .filter(|(_, value)| !value.is_nil())
         .collect::<Vec<_>>();
     CommandResult::ok(Value::map(entries))
+}
+
+fn system_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 /// `::sm/word-string`: nonblank, `count` at most `max`. The value keeps its
@@ -489,6 +535,18 @@ pub fn validate_new_password(email: &str, password: &str) -> Result<(), Cause> {
     if email.to_lowercase() == password.to_lowercase() {
         return Err(email_as_password());
     }
+    validate_password_strength(password)
+}
+
+/// `app.auth.passwords/validate-password`: the strength rules alone.
+///
+/// The password-recovery flow calls this without the email comparison that
+/// `update-profile-password` adds before it.
+///
+/// # Errors
+///
+/// `weak-password` with the translation keys under `details`.
+pub fn validate_password_strength(password: &str) -> Result<(), Cause> {
     if utf16_len(password) < 8 {
         return Err(weak_password(&["errors.weak-password.too-short"]));
     }

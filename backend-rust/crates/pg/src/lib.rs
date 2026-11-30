@@ -22,8 +22,9 @@
 //! The `tasks-gc` and `session-gc` services delete old task rows and expired
 //! HTTP sessions; the former supports the `rollback?` prop.
 //!
-//! The webhook adapter posts one event through an injected transport and
-//! records the attempt in `webhook` and `webhook_delivery`.
+//! The webhook adapters post one event through an injected transport and
+//! record the attempt in `webhook` and `webhook_delivery`, and serve the team
+//! webhook settings page.
 //!
 //! The storage adapter covers `storage_object`: live reads, the dual-encoding
 //! deduplication probe, the write-ahead insert, promotion, touch and soft
@@ -48,27 +49,45 @@ use rpc::auth::{AccessTokenRecord, AccessTokenStore, SessionRecord, SessionStore
 use sqlx::Row;
 use uuid::Uuid;
 
+mod access_token;
+mod comment;
 mod dashboard;
+mod email_change;
 mod files;
+mod invitation;
 mod objects_gc;
 mod profile;
 mod project;
+mod recovery;
+mod registration;
 mod storage;
 mod storage_gc;
 mod task;
 mod task_services;
+mod team;
+mod verify_token;
 mod webhook;
+mod webhook_store;
 
+pub use access_token::PgAccessTokenSettingsStore;
+pub use comment::PgCommentStore;
 pub use dashboard::PgDashboardStore;
+pub use email_change::PgEmailChangeStore;
 pub use files::PgFileStore;
+pub use invitation::PgInvitationStore;
 pub use objects_gc::PgObjectsGc;
 pub use profile::{PgProfileSettingsStore, PgProfileStore, PgSessionCreator};
 pub use project::PgProjectStore;
+pub use recovery::PgRecoveryStore;
+pub use registration::PgRegistrationStore;
 pub use storage::PgStorageRepository;
 pub use storage_gc::PgStorageGcRepository;
 pub use task::PgTaskRepository;
 pub use task_services::{PgSessionGc, PgTasksGc};
+pub use team::PgTeamStore;
+pub use verify_token::PgVerifyTokenStore;
 pub use webhook::PgWebhookRunner;
+pub use webhook_store::PgWebhookSettingsStore;
 
 /// `http_session_v2` reader.
 #[derive(Debug, Clone)]

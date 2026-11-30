@@ -11,14 +11,30 @@
 
 | 项 | 值 |
 | --- | --- |
-| HEAD（快照时） | `:sparkles: Add file management, search and settings to backend-rust`（M22–M25） |
-| 工作区 | M0–M25 已提交；`.g2-tmp/` 与 `backend-rust/.ci-*` 临时日志未跟踪，不要入提交 |
+| HEAD（快照时） | `f5cdb987cf :sparkles: Add file management, search and settings to backend-rust`（M22–M25 已提交；M26–M34 未提交） |
+| 工作区 | M0–M25 已提交，M26–M34 已完成待提交；`.g2-tmp/` 与 `backend-rust/.ci-*` 临时日志未跟踪，不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
 | 阶段 B（M9–M24） | **M9 ✅（2026-11-25）**：`rpc` 的 `TokenResolver` 接 cookie/Bearer 会话令牌与 `Token` 访问令牌，16 条 auth 单测 + 10 条 oneshot，存储走 trait；**M10 ✅（2026-11-25）**：`db` 的池/命名/错误/事务助手与 `pg` 的会话、访问令牌存储，鉴权 trait 改 async；**M11 ✅（2026-11-25）**：worker 的 `PgTaskRepository` 与 `DispatchBatch` 事务边界，pg 4 条单测 + 1 条 live `#[ignore]`；**M12 ✅（2026-11-25）**：storage 的 `PgStorageRepository`，pg 4 条 storage 单测 + 1 条 live `#[ignore]`；**M13 ✅（2026-11-25）**：storage 的 `StorageGc` 三阶段执行器与 `PgStorageGcRepository`，storage 7 条单测 + 1 条 live `#[ignore]`；**M14 ✅（2026-11-25）**：`PgTasksGc` 与 `PgSessionGc`，pg 2 条单测 + 2 条 live `#[ignore]`；**M15 ✅（2026-11-26）**：`crates/httpclient` 的 SSRF 校验与 `ReqwestTransport`，`PgWebhookRunner` 写 `webhook_delivery` 并在三次失败后停用，httpclient 12 条 + pg 7 条单测 + 2 条 live `#[ignore]`；**M16 ✅（2026-11-26）**：`PgObjectsGc` 按 11 个 procedure 清理软删域对象并做 profile/team/project/file 级联与存储对象 touch，pg 6 条单测 + 1 条 live `#[ignore]`；**M17 ✅（2026-11-26）**：`crates/mailer` 的 SMTP/MIME 投递、8 个 SMTP 配置键、TLS/STARTTLS 与 AUTH，37 条测试 + 1 条 live `#[ignore]`；**M18 ✅（2026-11-26）**：`password` 的 buddy `argon2id` 校验、`login-with-password`/`get-profile`、`http_session_v2` 写入与 JWE cookie、`server` 可运行二进制，rpc 4 条 + password 6 条 + pg 1 条 live；**M19 ✅（2026-11-26）**：仪表盘最近文件/字体变体/团队成员/未读评论线程四条只读命令接真实 PG，rpc 6 条 + pg 5 条单测 + 1 条 live；**M20 ✅（2026-11-26）**：`get-builtin-templates` 编译期读 `backend/resources/app/onboarding.edn`，严格 EDN 子集解析，解析 4 条单测 + 路由 1 条；**M21 ✅（2026-11-26）**：`create-project`/`update-project-pin`/`rename-project`/`delete-project`/`get-project-files` 接真实 PG，rpc 12 条 + pg 1 条 live，删除与 `delete-object` 任务同事务，`deletion-delay` 默认 7 天；**M22 ✅（2026-11-26）**：`rename-file`/`delete-file`/`move-files`/`get-file-info`/`get-all-projects` 接真实 PG，rpc 14 条 + pg 1 条 live，文件权限三表并集，删除同事务清库关系并入队，跨团队移动暂拒；**M23 ✅（2026-11-27）**：`get-team-deleted-files`/`permanently-delete-team-files`/`restore-deleted-team-files` 接真实 PG，rpc 5 条新测 + pg 1 条 live，列表读权限、写命令编辑权限，删除同事务入队，恢复清 file/五张子表/项目，两条写命令回 SSE progress/end；**M24 ✅（2026-11-27）**：`search-files` 接真实 PG，团队读权限，可编辑项目过滤，`ILIKE` 名称搜索，返回缩略图与时间，缺词先验权限再 204，rpc 4 条新测 + pg dashboard live 扩展；M8 不交付；C1/C2 真实向量与应答语料待 devenv |
-| `rewrite.md` | §7.96 为 G5 收口记录，§7.100 为 backend-rust M3，§7.101 为 M4，§7.102 为 M5，§7.103 为 M6，§7.104 为 M7，§7.105 为 M7 Redis 适配器，§7.106 为 M6 Redis 队列，§7.107 为 M9 鉴权接线，§7.108 为 M10 `db`/`pg`，§7.109 为 M11 worker PG 仓储，§7.110 为 M12 storage PG 仓储，§7.111 为 M13 storage GC 执行器，§7.112 为 M14 `tasks-gc`/`session-gc` 服务，§7.113 为 M15 `run-webhook`，§7.114 为 M16 `objects-gc` 服务，§7.115 为 M17 `sendmail`，§7.116 为 M18 登录纵切，§7.117 为 M19 仪表盘只读命令，§7.118 为 M20 内置模板，§7.119 为 M21 项目写操作，§7.120 为 M22 文件元数据写操作，§7.121 为 M23 团队回收站，§7.122 为 M24 文件搜索；里程碑状态见本文与 `PLAN.md` |
+| `rewrite.md` | §7.96 为 G5 收口记录，§7.100 为 backend-rust M3，§7.101 为 M4，§7.102 为 M5，§7.103 为 M6，§7.104 为 M7，§7.105 为 M7 Redis 适配器，§7.106 为 M6 Redis 队列，§7.107 为 M9 鉴权接线，§7.108 为 M10 `db`/`pg`，§7.109 为 M11 worker PG 仓储，§7.110 为 M12 storage PG 仓储，§7.111 为 M13 storage GC 执行器，§7.112 为 M14 `tasks-gc`/`session-gc` 服务，§7.113 为 M15 `run-webhook`，§7.114 为 M16 `objects-gc` 服务，§7.115 为 M17 `sendmail`，§7.116 为 M18 登录纵切，§7.117 为 M19 仪表盘只读命令，§7.118 为 M20 内置模板，§7.119 为 M21 项目写操作，§7.120 为 M22 文件元数据写操作，§7.121 为 M23 团队回收站，§7.122 为 M24 文件搜索，§7.123 为 M25 设置页资料写操作，§7.124 为 M26 访问令牌与 MCP key，§7.125 为 M27 团队 webhook 设置，§7.126 为 M28 团队、成员与邀请管理，§7.127 为 M29 团队邀请创建与邀请邮件，§7.128 为 M30 团队邀请接受，§7.129 为 M31 注册与邮箱验证闭环，§7.130 为 M32 密码恢复闭环，§7.131 为 M33 资料邮箱变更闭环，§7.132 为 M34 文件评论纵切；里程碑状态见本文与 `PLAN.md` |
 
-| 阶段 B（M25） | **M25 ✅（2026-11-27）**：`update-profile`/`update-profile-password`/`update-profile-notifications`/`update-profile-props` 接真实 PG，锁行后改资料、验旧密码与 Passay 强度、整体替换通知、闭集 props 合并（默认 2 MiB，`PENPOT_PROFILE_PROPS_MAX_SIZE` 可覆盖）；改密只保留当前 `http_session_v2` 会话。rpc profile 9 条 + pg profile live 1 条；workspace 537 passed + 33 ignored；记录见 `rewrite.md` §7.123。已知偏差：改密邮件未发、无限流、photo 未接 |
+| 阶段 B（M25） | **M25 ✅（2026-11-27）**：`update-profile`/`update-profile-password`/`update-profile-notifications`/`update-profile-props` 接真实 PG，锁行后改资料、验旧密码与 Passay 强度、整体替换通知、闭集 props 合并（默认 2 MiB，`PENPOT_PROFILE_PROPS_MAX_SIZE` 可覆盖）；改密只保留当前 `http_session_v2` 会话。rpc profile 9 条 + pg profile live 1 条；workspace 537 passed + 33 ignored；记录见 `rewrite.md` §7.123。已知偏差：无限流、photo 未接；改密邮件已在 M32 补上 |
+
+| 阶段 B（M26） | **M26 ✅（2026-11-27）**：`get-access-tokens`/`create-access-token`/`delete-access-token` 接真实 PG；列表去掉 `perms` 且普通令牌隐藏 `token`，MCP 保留明文；创建签无头 JWE（claims `iss`/`uid`/`iat`/`tid`），MCP 同事务替换旧 key；删除按 `(id, profile_id)`。`SessionClaims` 增 `tid`，`TokenResolver` 的 `Token` 分支改用无 `kid`/`ver` 编解码；`access-tokens` flag 打开时接 `PgAccessTokenStore`。rpc 7 条 + session 1 条 + rpc auth 1 条 + pg live 1 条；workspace 546 passed + 34 ignored；记录见 `rewrite.md` §7.124。已知偏差：配额、弃用的 `get-current-mcp-token`、MCP issuer 的正常 resolver 接受未接 |
+
+| 阶段 B（M27） | **M27 ✅（2026-11-27）**：`get-webhooks`/`create-webhook`/`update-webhook`/`delete-webhook` 接真实 PG。成员可读；写命令要求 owner/admin/editor/`can-edit`；创建先查每队 8 条配额再发 HEAD；更新仅在 URI 变化时探测并清空错误计数；删除按 hook 所属队伍校验权限。HEAD 的 200/204 通过，其它状态与传输失败按 Clojure 的 hint 映射。rpc 路由 16 条 + 命令内 3 条 + pg live 1 条；workspace 565 passed + 35 ignored；记录见 `rewrite.md` §7.125。已知偏差：读取未接组织 owner 回退、变更不发 broadcast |
+
+| 阶段 B（M28） | **M28 ✅（2026-11-27）**：`get-team-info`/`get-team-users`/`get-team-invitations`/`create-team`/`update-team`/`delete-team`/`update-team-member-role`/`delete-team-member`/`leave-team`/`update-team-invitation-role`/`delete-team-invitation` 接真实 PG。`create-team` 同事务写团队、owner 关系、`Drafts` 项目与项目 owner 关系；`delete-team` 只允许 owner、默认团队不可删，软删与 `delete-object` 同事务；角色、移出、唯一 owner 转移和邀请写都按 Clojure 错误码。rpc 18 条 + pg live 1 条；workspace 583 passed + 36 ignored；记录见 `rewrite.md` §7.126。已知偏差：邀请创建/token/邮件、团队照片、组织/Nitrate 分支、配额与 broadcast 未接 |
+
+| 阶段 B（M29） | **M29 ✅（2026-11-27）**：`create-team-invitations`/`get-team-invitation-token` 接真实 PG。`create-team-invitations` 兼容 `emails + role` 与 `invitations: [{email, role}]`（互斥），仅 owner/admin 可写，admin 不能邀请 owner，单请求上限 25（邮件格式先去重），跳过既有成员与重复地址，邀请者与被邀请者 `is_muted` 都拒；邀请行与 `sendmail` 任务同事务，5 分钟内重复请求只刷新不重发。邀请令牌 `iss=team-invitation`、7 天，`profile-id` 取行内创建者；邮件附 30 天 `profile-identity` 令牌，二者无 `kid`/`ver` 头。`invite-to-team` 模板编译期内嵌，最小 Selmer 子集渲染；`email-invites = :none` 时只建行不发信。rpc 18 条 + 命令内 2 条 + mailer 5 条 + session 2 条 + pg 单测 3 条 + pg live 1 条；workspace 613 passed + 37 ignored；记录见 `rewrite.md` §7.127。已知偏差：组织/Nitrate、访问请求自动入队、配额、审计/broadcast、`create-team-with-invitations`、邮箱域黑名单、按 profile 统计的静音阈值与邮箱验证关闭时的直入队捷径未接 |
+
+| 阶段 B（M30） | **M30 ✅（2026-11-27）**：公开 `verify-token` 接团队邀请。`Token::decode_claims` 解任意 Transit claims，最大 token 5000；过期、错误 issuer、组织 token 各有 400；匿名回 `pending` 与 login/register 重定向；登录 profile 按 `member-id` 或清洗邮箱匹配，失败不消费，被封锁回 `profile-blocked`。PG 接受事务锁邀请行、按行内角色写 `team_profile_rel`（冲突不改角色）、激活 profile、删邀请与访问请求。rpc 13 条 + session 新增 3 条 + pg live 2 条；workspace 629 passed + 39 ignored；记录见 `rewrite.md` §7.128。已知偏差：`verify-email`/`change-email`/`auth` issuer、组织/Nitrate、配额、审计/broadcast 与 admin-console 成员探针未接 |
+
+| 阶段 B（M31） | **M31 ✅（2026-11-27）**：注册与邮箱验证闭环。`prepare-register-profile` 校验 flag、邀请、域黑白名单、bounce/complaint 与密码强度，签 7 天 `prepared-register` 无头 JWE（不写已有 profile 的 `profile-id`）；`register-profile` 同事务锁邀请、插 profile、建 `Default` 团队与 `Drafts` 项目、回填默认引用并入队 `sendmail`。验证开启时新 profile 保持 inactive 并发 72 小时验证邮件（邀请 token 嵌在 claims），关闭时直接激活开 session；已有 profile 不可匿名接管，inactive 重发按 15 分钟阈值。`verify-token` 新增 `verify-email`，激活、写 session、回 claims+profile；登录匹配邀请时回 `{invitation-token}`。默认团队 features 从 flags 派生，域列表支持环境集合与文件。rpc 注册 16 条 + verify-email 6 条 + config 表对齐 + mailer 2 条 + pg live 1 条；workspace 658 passed + 40 ignored；记录见 `rewrite.md` §7.129。已知偏差：`change-email`/`auth` issuer、`climit`、profile 级静音阈值、审计与 broadcast 未接 |
+
+| 阶段 B（M32） | **M32 ✅（2026-11-27）**：密码恢复闭环。`request-profile-recovery` 对未注册、muted、全局 bounce/complaint、profile 级 bounce/complaint 超阈值或重发窗口内的地址静默回 204；命中时同事务刷新 `modified_at` 并排队 15 分钟 `password-recovery` 邮件，`extra-data` 带 30 天 `profile-identity`。`recover-profile` 先校验强度，再解 `password-recovery` 令牌；同一事务写新哈希、置 active、排队 `password-changed` 邮件；未知 profile 静默 204。`password-recovery` 与 `password-changed` 模板编译期内嵌，设置页 `update-profile-password` 也补上同事务改密邮件；`profile-complaint-*`/`profile-bounce-*` 四个配置键已接。rpc recovery 13 条 + mailer 2 条 + profile 测试补邮件断言 + pg live 1 条 + profile live 1 条；记录见 `rewrite.md` §7.130。已知偏差：登录锁定与审计未接；重置不删其它会话，与 Clojure 一致 |
+| 阶段 B（M33） | **M33 ✅（2026-11-30）**：资料邮箱变更闭环。`request-email-change` 无 SMTP 时查占用后行锁直改并回 `{changed true}`；有 SMTP 时按 Clojure 顺序查地址冲突、`is_muted`、profile 级 bounce/complaint 阈值、新地址与当前地址的全局报告，通过后排队 15 分钟 `change-email` 无头 JWE 到当前地址，`extra-data` 带 30 天 `profile-identity`。`verify-token` 匿名接受 `:change-email`，不建 session；PG 锁 profile 并按 `get-profile-by-email` 口径拒绝任何占用（含自己），成功写回后原样回 claims。`change-email` 模板编译期内嵌；`server` 接 `PgEmailChangeStore`。rpc email-change 10 条 + `verify-token` 新增 4 条 + mailer 2 条 + pg live 1 条；workspace 689 passed + 42 ignored；记录见 `rewrite.md` §7.131。已知偏差：未知 profile 的链接回 `invalid-token`（Clojure 是无行更新）、审计未接、请求阶段事务边界更细；pg live 待本机 PG 起后补跑 |
+| 阶段 B（M34） | **M34 ✅（2026-11-30）**：文件评论纵切。`get-comment-threads`/`get-comment-thread`/`get-comments`/`get-profiles-for-file-comments` 与 `create-comment-thread`/`create-comment`/`update-comment`/`update-comment-thread`/`update-comment-thread-status`/`update-comment-thread-position`/`update-comment-thread-frame`/`delete-comment`/`delete-comment-thread`/`mark-all-threads-as-read` 接真实 PG。权限沿用文件关系三表并集，`share-id` 可传但不授权；线程列表复用 joined 行与未读计数，`participants` 解 Transit JSONB、`mentions` 为 `uuid[]`、position 转 tagged point；创建线程锁 file 取 seqn 并同事务插线程/首条评论/已读状态，创建评论锁线程合并参与者与 mentions，改删只允许作者（非作者回 `validation/not-allowed`）。rpc 路由 11 条 + 单元 3 条 + pg live 1 条；workspace 703 passed + 43 ignored；记录见 `rewrite.md` §7.132。已知偏差：评论邮件、配额、审计/webhook、share-link 与 `team-id` 变体未接；新线程 `page-name` 为 NULL（需 Fressian）；pg live 待本机 PG 起后补跑 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
@@ -66,7 +82,7 @@ indexmap 2.14.2 / tracing 0.1.44 / thiserror 2.0.21 / proptest 1.11 / aws-sdk-s3
 base64 0.23.1 / mime / url / hex` 为旧机清单。当前机器实测 M0–M7 实际声明的依赖均可离线构建。
 `redis 0.27.6` 已联网拉取一次并锁进 `Cargo.lock`。依赖只选已验证版本并**提交 `Cargo.lock`**。
 
-**B. 已完成切片 = M0 + M1 的 T1.1–T1.6（离线部分）+ M2 + M3 + M4 + M5 + M6 + M7 + M9 + M10 + M11 + M12 + M13 + M14 + M15 + M16 + M17 + M18 + M19 + M20 + M21 + M22 + M23 + M24**
+**B. 已完成切片 = M0 + M1 的 T1.1–T1.6（离线部分）+ M2 + M3 + M4 + M5 + M6 + M7 + M9 + M10 + M11 + M12 + M13 + M14 + M15 + M16 + M17 + M18 + M19 + M20 + M21 + M22 + M23 + M24 + M25 + M26 + M27 + M28 + M29 + M30 + M31**
 
 - M18：`crates/password`（buddy 六段 `argon2id`）、`crates/rpc/src/commands/auth.rs`
   （`login-with-password`/`get-profile`）、`crates/pg/src/profile.rs`
@@ -133,6 +149,82 @@ base64 0.23.1 / mime / url / hex` 为旧机清单。当前机器实测 M0–M7 �
   rpc dashboard 15 条、pg dashboard live 1 条；workspace 525 passed +
   32 ignored；fmt/clippy/build/doc 全绿。Chrome 已验
   `/dashboard/search` 出结果。
+
+- M25：`crates/rpc/src/commands/profile.rs` 与 `crates/pg/src/profile.rs`
+  补 `update-profile`、`update-profile-password`、
+  `update-profile-notifications`、`update-profile-props`。PG 在事务里锁
+  profile；改密验旧密码、Passay 强度与邮箱当密码，成功后只保留当前
+  `http_session_v2` 会话；通知整体替换；props 按闭集合并并按 verbose
+  transit 字节计 2 MiB 上限。rpc profile 9 条、pg profile live 1 条；
+  workspace 537 passed + 33 ignored；Chrome 已验四个设置页。
+
+- M26：`crates/rpc/src/commands/access_token.rs` 与
+  `crates/pg/src/access_token.rs` 补 `get-access-tokens`、
+  `create-access-token`、`delete-access-token`。列表按
+  `expires_at, created_at`，去 `perms`，普通令牌隐藏 `token`，MCP 保留；
+  创建签无头 JWE（`iss`/`uid`/`iat`/`tid`），MCP 同事务替换旧 key；
+  删除按 `(id, profile_id)`。`SessionClaims` 增 `tid`，
+  `TokenCodec`/`TokenResolver` 支持无 `kid`/`ver` 的访问令牌；
+  `server` 注册三条命令，`access-tokens` flag 打开时接
+  `PgAccessTokenStore`。rpc 7 条 + session 1 条 + rpc auth 1 条 +
+  pg live 1 条；workspace 546 passed + 34 ignored；Chrome 已验
+  `/settings/integrations` 创建/列表/重生成/删除。
+
+- M27：`crates/rpc/src/commands/webhooks.rs` 与
+  `crates/pg/src/webhook_store.rs` 补 `get-webhooks`、
+  `create-webhook`、`update-webhook`、`delete-webhook`。列表按 `uri`
+  排序并回 Transit URI；创建查 8 条配额后发 3 秒 HEAD；更新只在 URI
+  变化时探测并清空错误计数；删除按 hook 所属队伍校验权限。
+  `ParamKind::Uri` 新增；`server` 用 `ReqwestTransport` +
+  `SsrfPolicy::from_config` 接真实探针；权限复用
+  `ProjectStore::team_permissions`。rpc 路由 16 条 + 命令内 3 条 +
+  pg live 1 条；workspace 565 passed + 35 ignored。
+
+- M28：`crates/rpc/src/commands/teams.rs` 与 `crates/pg/src/team.rs`
+  补团队信息、成员、邀请列表与全部团队写命令。`create-team` 同事务
+  写团队、owner、`Drafts` 项目与项目 owner；`delete-team` 只允许
+  owner；角色、移出、离开、邀请改角色与删除均按 Clojure 错误码。
+  rpc 18 条 + pg live 1 条；workspace 583 passed + 36 ignored。
+
+- M29：`crates/rpc/src/commands/invitations.rs`、
+  `crates/pg/src/invitation.rs` 与 `crates/mailer/src/template.rs`
+  补邀请创建、复制链接 token 与邀请邮件。邀请行和 `sendmail` 任务同
+  事务，5 分钟内重复请求只刷新；邮箱验证关闭时的直入队捷径、组织
+  Nitrate、配额与审计仍不接。rpc 18 条 + 命令内 2 条 + mailer 5 条 +
+  session 2 条 + pg 单测 3 条 + pg live 1 条；workspace 613 passed +
+  37 ignored。
+
+- M30：`crates/rpc/src/commands/verify_token.rs` 与
+  `crates/pg/src/verify_token.rs` 补公开邀请接受。匿名回登录/注册
+  重定向；登录 profile 按成员 id 或清洗邮箱匹配；PG 在事务内锁邀请
+  行、写成员关系、激活 profile、删邀请与访问请求。`Token::decode_claims`
+  支持任意 Transit claims。rpc 13 条 + session 新增 3 条 + pg live 2 条；
+  workspace 629 passed + 39 ignored。注册邮箱验证与组织邀请仍不接。
+
+- M31：`crates/rpc/src/commands/registration.rs`、`crates/pg/src/registration.rs`
+  与 `crates/pg/src/verify_token.rs` 补注册、默认团队、验证邮件与
+  `verify-email`。`crates/mailer/src/template.rs` 内嵌注册模板；
+  `config` 新增 `enabled_features`/`feature_for_flag` 与四个邮箱配置键；
+  `server` 注册两条公开命令并把 `PgSessionCreator` 传给 `verify-token`。
+  rpc 注册 16 条 + verify-email 6 条 + config 表对齐 + mailer 2 条 +
+  pg live 1 条；workspace 658 passed + 40 ignored。`change-email`/`auth`
+  issuer、`climit` 与 profile 级静音阈值仍不接。
+
+- M33：`crates/rpc/src/commands/email_change.rs`、
+  `crates/pg/src/email_change.rs` 与 `verify_token` 的 `:change-email`
+  补邮箱变更。无 SMTP 时行锁直改；有 SMTP 时按 Clojure 顺序查地址
+  冲突、静音/profile 阈值与两地址的全局报告，再排 15 分钟确认信
+  （`extra-data` 带 30 天 identity）。公开验证链接不建 session，PG 锁
+  profile 后拒绝任何占用。`change-email` 模板内嵌；`server` 接线。
+  rpc 10 条 + `verify-token` 新增 4 条 + mailer 2 条 + pg live 1 条；
+  workspace 689 passed + 42 ignored；pg live 待本机 PG 起后补跑。
+
+- M34：`crates/rpc/src/commands/comments.rs` 与
+  `crates/pg/src/comment.rs` 补评论命令组。`server` 注册 14 条命令；
+  权限复用文件关系三表并集，线程读复用 joined 行（首条评论、计数、
+  参与者、mentions、position），创建线程锁 file 取 seqn，创建评论锁
+  线程合并参与者，改删按作者过滤。rpc 11 条 + 单元 3 条 + pg live 1 条；
+  workspace 703 passed + 43 ignored；评论邮件与 share-link 仍不接。
 
 - M0：workspace（`members = ["crates/*"]`、`[workspace.dependencies]` 锁版）、`rust-toolchain.toml`（用 `stable`，
   别把 channel 钉死到具体小版本）、`.gitignore`（`target/`、`fixtures/online/`）、`backend-rust/Makefile`

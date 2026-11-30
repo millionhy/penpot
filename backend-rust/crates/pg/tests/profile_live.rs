@@ -124,6 +124,16 @@ async fn settings_profile_writes_round_trip() {
 
     let current = Uuid::new_v4();
     let other = Uuid::new_v4();
+    let queue = format!("acme:{}", Uuid::new_v4());
+    let now_ms = 1_800_000_000_000_i64;
+    let mail = |to: &str, name: &str| {
+        Value::map([
+            (Value::kw("id"), Value::str("password-changed")),
+            (Value::kw("to"), Value::str(to)),
+            (Value::kw("subject"), Value::str("Password changed")),
+            (Value::kw("body"), Value::str(format!("Hello {name}"))),
+        ])
+    };
     for session in [current, other] {
         sqlx::query("INSERT INTO http_session_v2 (id, profile_id) VALUES ($1, $2)")
             .bind(session)
@@ -134,25 +144,57 @@ async fn settings_profile_writes_round_trip() {
     }
 
     let cause = store
-        .change_password(id, Some("wrong"), NEW_PASSWORD, Some(current))
+        .change_password(
+            id,
+            Some("wrong"),
+            NEW_PASSWORD,
+            Some(current),
+            &mail,
+            &queue,
+            now_ms,
+        )
         .await
         .expect_err("wrong old password");
     assert_eq!(error_code(&cause), Some("old-password-not-match"));
 
     let cause = store
-        .change_password(id, Some(OLD_PASSWORD), &email, Some(current))
+        .change_password(
+            id,
+            Some(OLD_PASSWORD),
+            &email,
+            Some(current),
+            &mail,
+            &queue,
+            now_ms,
+        )
         .await
         .expect_err("email as password");
     assert_eq!(error_code(&cause), Some("email-as-password"));
 
     let cause = store
-        .change_password(id, Some(OLD_PASSWORD), "shorter1", Some(current))
+        .change_password(
+            id,
+            Some(OLD_PASSWORD),
+            "shorter1",
+            Some(current),
+            &mail,
+            &queue,
+            now_ms,
+        )
         .await
         .expect_err("weak password");
     assert_eq!(error_code(&cause), Some("weak-password"));
 
     let change = store
-        .change_password(id, Some(OLD_PASSWORD), NEW_PASSWORD, Some(current))
+        .change_password(
+            id,
+            Some(OLD_PASSWORD),
+            NEW_PASSWORD,
+            Some(current),
+            &mail,
+            &queue,
+            now_ms,
+        )
         .await
         .expect("change password");
     assert_eq!(change.email, email);
@@ -166,6 +208,15 @@ async fn settings_profile_writes_round_trip() {
         .get("password");
     assert!(password::verify(NEW_PASSWORD, &hash).expect("verify"));
     assert!(!password::verify(OLD_PASSWORD, &hash).expect("verify old"));
+    let tasks: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, props::text FROM task WHERE queue = $1")
+            .bind(&queue)
+            .fetch_all(database.pool())
+            .await
+            .expect("tasks");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].0, "sendmail");
+    assert!(tasks[0].1.contains("password-changed"));
 
     let remaining: Vec<Uuid> = sqlx::query("SELECT id FROM http_session_v2 WHERE profile_id = $1")
         .bind(id)
@@ -191,7 +242,15 @@ async fn settings_profile_writes_round_trip() {
         .await
         .expect("insert session");
     store
-        .change_password(id, Some(NEW_PASSWORD), NEW_PASSWORD, None)
+        .change_password(
+            id,
+            Some(NEW_PASSWORD),
+            NEW_PASSWORD,
+            None,
+            &mail,
+            &queue,
+            now_ms,
+        )
         .await
         .expect("token password change");
     let count: i64 =
@@ -210,6 +269,11 @@ async fn settings_profile_writes_round_trip() {
         .execute(&mut *tx)
         .await
         .expect("disable deletion protection");
+    sqlx::query("DELETE FROM task WHERE queue = $1")
+        .bind(&queue)
+        .execute(&mut *tx)
+        .await
+        .expect("delete tasks");
     sqlx::query("DELETE FROM http_session_v2 WHERE profile_id = $1")
         .bind(id)
         .execute(&mut *tx)
