@@ -193,6 +193,21 @@ async fn visible_snapshots_filter_and_order() {
     .expect("data probe");
     assert!(data_deleted.is_none());
 
+    let bundle = store
+        .snapshot_bundle(file, user_snapshot, now_ms)
+        .await
+        .expect("snapshot bundle")
+        .expect("visible bundle");
+    assert_eq!(bundle.revn, 4);
+    assert_eq!(bundle.version, Some(67));
+    assert_eq!(bundle.features, vec!["components/v2".to_owned()]);
+    assert!(bundle.data.is_none());
+    assert!(store
+        .snapshot_bundle(other_file, user_snapshot, now_ms)
+        .await
+        .expect("foreign bundle")
+        .is_none());
+
     assert!(store
         .lock_snapshot(user_snapshot, profile)
         .await

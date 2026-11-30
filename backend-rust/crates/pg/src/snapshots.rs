@@ -1,11 +1,13 @@
-//! PostgreSQL adapter for the M51 snapshot list and M52 metadata writes.
+//! PostgreSQL adapter for the M51 snapshot list, M52 metadata writes and
+//! M53 preview.
 //!
 //! Restates `sql:get-visible-snapshots` of `app.features.file-snapshots`.
 //! Rows without a label are ordinary file changes, not snapshots.
 
 use async_trait::async_trait;
 use errors::Cause;
-use rpc::commands::snapshots::{SnapshotRef, SnapshotRow, SnapshotStore};
+use rpc::commands::files::FileDataBackend;
+use rpc::commands::snapshots::{SnapshotBundleRow, SnapshotRef, SnapshotRow, SnapshotStore};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -55,6 +57,26 @@ const SQL_MINIMAL_SNAPSHOT: &str = "SELECT c.id, c.file_id, c.label, c.created_b
                  WHEN c.created_by = 'system' \
                  THEN c.deleted_at IS NULL OR deleted_at >= \
                       to_timestamp($2::bigint::double precision / 1000.0) \
+            END";
+
+/// `fsnap/sql:get-snapshot`, trimmed to the fields the preview needs.
+const SQL_SNAPSHOT_BUNDLE: &str = "SELECT c.id, c.revn, c.version, c.features, \
+            COALESCE(fd.backend, 'legacy-db') AS backend, \
+            fd.metadata->>'storage-ref-id' AS storage_ref_id, \
+            CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
+                 THEN c.data ELSE fd.data END AS data \
+       FROM file_change AS c \
+       LEFT JOIN file_data AS fd ON (fd.file_id = c.file_id \
+                                     AND fd.id = c.id \
+                                     AND fd.type = 'snapshot') \
+      WHERE c.label IS NOT NULL \
+        AND c.file_id = $1 \
+        AND c.id = $2 \
+        AND CASE WHEN c.created_by = 'user' \
+                 THEN c.deleted_at IS NULL \
+                 WHEN c.created_by = 'system' \
+                 THEN c.deleted_at IS NULL OR c.deleted_at >= \
+                      to_timestamp($3::bigint::double precision / 1000.0) \
             END";
 
 const SQL_UNDELETE_SNAPSHOT_DATA: &str = "UPDATE file_data \
@@ -136,6 +158,35 @@ impl SnapshotStore for PgFileStore {
             })
         })
         .transpose()
+    }
+
+    async fn snapshot_bundle(
+        &self,
+        file_id: Uuid,
+        id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<SnapshotBundleRow>, Cause> {
+        let row = sqlx::query(SQL_SNAPSHOT_BUNDLE)
+            .bind(file_id)
+            .bind(id)
+            .bind(now_ms)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
+        let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        Ok(Some(SnapshotBundleRow {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            revn: row.try_get("revn").map_err(db::map_sqlx)?,
+            version: row.try_get("version").map_err(db::map_sqlx)?,
+            features: features.unwrap_or_default(),
+            backend: FileDataBackend::parse(&backend)?,
+            data: row.try_get("data").map_err(db::map_sqlx)?,
+            storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
+        }))
     }
 
     async fn update_snapshot(

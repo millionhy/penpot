@@ -21,7 +21,9 @@ use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
 };
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
-use rpc::commands::snapshots::{SnapshotCommands, SnapshotRef, SnapshotRow, SnapshotStore};
+use rpc::commands::snapshots::{
+    SnapshotBundleRow, SnapshotCommands, SnapshotRef, SnapshotRow, SnapshotStore,
+};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -196,6 +198,7 @@ struct Files {
     shared_dependents: bool,
     team_shared_rows: Vec<TeamSharedFileRow>,
     snapshots: Vec<SnapshotRow>,
+    snapshot_bundle: Option<SnapshotBundleRow>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -256,6 +259,7 @@ impl Files {
             shared_dependents: false,
             team_shared_rows: Vec::new(),
             snapshots: Vec::new(),
+            snapshot_bundle: None,
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -585,6 +589,15 @@ impl SnapshotStore for Files {
             }))
     }
 
+    async fn snapshot_bundle(
+        &self,
+        _file_id: Uuid,
+        _id: Uuid,
+        _now_ms: i64,
+    ) -> Result<Option<SnapshotBundleRow>, Cause> {
+        Ok(self.snapshot_bundle.clone())
+    }
+
     async fn update_snapshot(
         &self,
         id: Uuid,
@@ -818,18 +831,21 @@ fn app_with_features(
     if let Some(blobs) = blobs.clone() {
         files = files.with_blob_store(blobs);
     }
-    if let Some(blobs) = blobs {
+    if let Some(blobs) = blobs.clone() {
         library = library.with_blob_store(blobs);
     }
     files.register(&mut registry);
     library.register(&mut registry);
-    SnapshotCommands::new(
+    let mut snapshots = SnapshotCommands::new(
         snapshot_store,
         TENANT,
         Duration::from_millis((7 * DAY_MS) as u64),
     )
-    .with_clock(Arc::new(|| NOW))
-    .register(&mut registry);
+    .with_clock(Arc::new(|| NOW));
+    if let Some(blobs) = blobs {
+        snapshots = snapshots.with_blob_store(blobs);
+    }
+    snapshots.register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -3728,4 +3744,131 @@ async fn unlock_file_snapshot_rejects_an_unlocked_row() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(code(&body(response).await), Some("snapshot-not-locked"));
     assert!(files.calls().is_empty());
+}
+
+fn snapshot_bundle_row(data: Value) -> SnapshotBundleRow {
+    SnapshotBundleRow {
+        id: snapshot_id(),
+        revn: 3,
+        version: Some(67),
+        features: vec!["components/v2".to_owned()],
+        backend: FileDataBackend::Db,
+        data: Some(blob_value(&data)),
+        storage_ref_id: None,
+    }
+}
+
+fn snapshot_preview_params() -> Value {
+    Value::map([
+        (Value::kw("file-id"), Value::Uuid(FILE_A)),
+        (Value::kw("id"), Value::Uuid(snapshot_id())),
+    ])
+}
+
+#[tokio::test]
+async fn get_file_snapshot_overlays_the_snapshot_fields() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(FileDataBackend::Db, None));
+    files.snapshot_bundle = Some(snapshot_bundle_row(Value::map([(
+        Value::kw("pages-index"),
+        Value::map([(Value::str("page"), Value::map([]))]),
+    )])));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    assert_eq!(file.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(file.get_kw("name").and_then(Value::as_str), Some("Landing"));
+    assert_eq!(file.get_kw("revn").and_then(Value::as_i64), Some(3));
+    assert_eq!(file.get_kw("version").and_then(Value::as_i64), Some(67));
+    let vern = file.get_kw("vern").and_then(Value::as_i64).expect("vern");
+    assert!((0..100_000).contains(&vern));
+    let features = file.get_kw("features").expect("features");
+    assert!(
+        matches!(features, Value::Set(items) if items.len() == 1),
+        "one snapshot feature"
+    );
+    let data = file.get_kw("data").expect("data");
+    assert!(matches!(data.get_kw("pages-index"), Some(Value::Map(_))));
+    assert!(matches!(file.get_kw("permissions"), Some(Value::Map(_))));
+}
+
+#[tokio::test]
+async fn get_file_snapshot_reports_a_missing_row() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(FileDataBackend::Db, None));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("snapshot-not-found"));
+}
+
+#[tokio::test]
+async fn get_file_snapshot_hides_a_foreign_file() {
+    let mut files = Files::editor();
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn get_file_snapshot_reads_a_storage_blob() {
+    let object_id = Uuid::from_u128(500);
+    let data = Value::map([(Value::kw("pages-index"), Value::map([]))]);
+    let blobs = Arc::new(Blobs::with(object_id, blob_value(&data)));
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(FileDataBackend::Db, None));
+    files.snapshot_bundle = Some(SnapshotBundleRow {
+        storage_ref_id: Some(object_id.to_string()),
+        backend: FileDataBackend::Storage,
+        data: None,
+        ..snapshot_bundle_row(data)
+    });
+    let router = app_with_blobs(files, Projects::same_team(), Some(blobs));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    assert!(matches!(
+        file.get_kw("data")
+            .and_then(|data| data.get_kw("pages-index")),
+        Some(Value::Map(_))
+    ));
 }

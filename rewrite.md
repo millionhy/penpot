@@ -5197,6 +5197,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.151 本轮（2026-11-30，第一百五十批：backend-rust M53 快照预览）
+
+- 目标：承接 `get-file-snapshot`，给版本预览提供历史页面的只读文件包。
+- 命令：参数 `file-id`、`id` 与可选 `features`；需登录与文件读关系。
+  先按创建者规则取可见快照（用户行未删、系统行未到期），查不到回
+  `snapshot-not-found`；再取当前文件元数据行，用快照的
+  `data`/`revn`/`version`/`features` 覆盖。
+- 数据：`file_data` 按 `(file_id, id, type='snapshot')` 左连接，兼容
+  `db`、`legacy-db` 与 `storage` 三种后端；`storage` 走对象存储读取，
+  复用 `decode_file_blob`。解码后不再跑迁移或 realize，和 Clojure 的预览
+  口径一致。
+- 回包：与 `get-file` 同形（名称、时间、`is-shared`、`comment-thread-seqn`
+  等），另带快照的 `revn`/`version`/`features` 与 `permissions`。
+- 偏差：`vern` 用时钟取 0–99999 的稳定值，Clojure 是 `rand-int`；
+  预览不做 ETag/304；`features` 参数只校验不参与计算；创建与恢复快照
+  仍需写 blob，继续排除。
+- 测试：rpc 新增 4 条（覆盖字段、缺失行、外来文件、storage 读取），
+  `files` 测试 80 passed；`snapshots_live` 扩展快照包与跨文件查询；
+  backend-rust workspace 827 passed + 49 ignored；fmt 与 clippy
+  （all targets, `-D warnings`）通过。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

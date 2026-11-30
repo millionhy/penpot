@@ -2,10 +2,11 @@
 //!
 //! Mirrors `fsnap/get-visible-snapshots`: labelled `file_change` rows split
 //! into unexpired system rows and live user rows, each side capped at 500.
-//! M52 added the label, delete, lock and unlock writes. The blob-backed
-//! create, preview and restore commands stay out of scope until the write
-//! path lands.
+//! M52 added the label, delete, lock and unlock writes and M53 the read-only
+//! preview. The blob-backed create and restore commands stay out of scope
+//! until the write path lands.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +15,7 @@ use errors::Cause;
 use transit::Value;
 use uuid::Uuid;
 
-use super::files::FileStore;
+use super::files::{decode_file_blob, permission_map, FileBlobStore, FileDataBackend, FileStore};
 use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
 use crate::context::CommandContext;
@@ -51,6 +52,18 @@ pub struct SnapshotRef {
     pub locked_by: Option<Uuid>,
 }
 
+/// One `fsnap/get-snapshot` row: the label metadata plus the blob handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotBundleRow {
+    pub id: Uuid,
+    pub revn: i64,
+    pub version: Option<i32>,
+    pub features: Vec<String>,
+    pub backend: FileDataBackend,
+    pub data: Option<Vec<u8>>,
+    pub storage_ref_id: Option<String>,
+}
+
 /// The snapshot reads of `app.features.file-snapshots`.
 #[async_trait]
 pub trait SnapshotStore: FileStore {
@@ -63,6 +76,14 @@ pub trait SnapshotStore: FileStore {
 
     /// `fsnap/get-minimal-snapshot`: one visible labelled row by id.
     async fn minimal_snapshot(&self, id: Uuid, now_ms: i64) -> Result<Option<SnapshotRef>, Cause>;
+
+    /// `fsnap/get-snapshot`: a labelled row with its file data handle.
+    async fn snapshot_bundle(
+        &self,
+        file_id: Uuid,
+        id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<SnapshotBundleRow>, Cause>;
 
     /// `fsnap/update!`: relabel the row and clear its deleted markers.
     async fn update_snapshot(
@@ -93,6 +114,7 @@ pub trait SnapshotStore: FileStore {
 /// Registers the M51 snapshot list and the M52 metadata writes.
 pub struct SnapshotCommands {
     pub store: Arc<dyn SnapshotStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
     /// Task queue of `delete-object`, already carrying the tenant prefix.
     pub queue: String,
     /// `deletion-delay` in milliseconds.
@@ -105,6 +127,7 @@ impl SnapshotCommands {
     pub fn new(store: Arc<dyn SnapshotStore>, tenant: &str, deletion_delay: Duration) -> Self {
         Self {
             store,
+            blob_store: None,
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             clock: Arc::new(system_now_ms),
@@ -119,6 +142,13 @@ impl SnapshotCommands {
         self
     }
 
+    /// Read `storage`-backed snapshot blobs through the object store.
+    #[must_use]
+    pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
+        self.blob_store = Some(blob_store);
+        self
+    }
+
     pub fn register(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
@@ -130,6 +160,25 @@ impl SnapshotCommands {
                 "file-id",
                 ParamKind::Uuid,
             )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        let blob_store = self.blob_store.clone();
+        registry.register(
+            Command::new("get-file-snapshot", move |ctx| {
+                get_file_snapshot(
+                    Arc::clone(&store),
+                    blob_store.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
+            ])),
         );
 
         let store = Arc::clone(&self.store);
@@ -240,6 +289,72 @@ fn snapshot_map(row: &SnapshotRow) -> Value {
             row.deleted_at_ms.map_or(Value::Nil, Value::Instant),
         ),
     ])
+}
+
+fn get_file_snapshot(
+    store: Arc<dyn SnapshotStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let id = required_uuid(&ctx, "id")?;
+        let Some(flags) = store.file_permissions(profile_id, file_id).await? else {
+            return Err(not_found());
+        };
+        let now_ms = clock();
+        let Some(snapshot) = store.snapshot_bundle(file_id, id, now_ms).await? else {
+            return Err(cause(
+                "not-found",
+                "snapshot-not-found",
+                Some("unable to find snapshot with the provided id"),
+            ));
+        };
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let data = decode_file_blob(
+            snapshot.backend,
+            snapshot.data.as_deref(),
+            snapshot.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
+        let features: BTreeSet<String> = snapshot.features.into_iter().collect();
+        let vern = i32::try_from(now_ms.rem_euclid(100_000)).unwrap_or(0);
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(row.id)),
+            (
+                Value::kw("features"),
+                Value::Set(features.into_iter().map(Value::str).collect()),
+            ),
+            (
+                Value::kw("has-media-trimmed"),
+                Value::Bool(row.has_media_trimmed),
+            ),
+            (
+                Value::kw("comment-thread-seqn"),
+                Value::Integer(row.comment_thread_seqn),
+            ),
+            (Value::kw("name"), Value::str(row.name)),
+            (Value::kw("revn"), Value::Integer(snapshot.revn)),
+            (Value::kw("vern"), Value::Integer(i64::from(vern))),
+            (
+                Value::kw("version"),
+                snapshot
+                    .version
+                    .map_or(Value::Nil, |version| Value::Integer(i64::from(version))),
+            ),
+            (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+            (Value::kw("is-shared"), Value::Bool(row.is_shared)),
+            (Value::kw("project-id"), Value::Uuid(row.project_id)),
+            (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+            (Value::kw("data"), data),
+            (Value::kw("permissions"), permission_map(flags)),
+        ])))
+    })
 }
 
 fn update_file_snapshot(

@@ -523,10 +523,12 @@ fn register_file_commands(
         .register(registry);
     let library_store: Arc<dyn LibraryStore> = store.clone();
     LibraryCommands::new(library_store, projects)
-        .with_blob_store(blob_store)
+        .with_blob_store(Arc::clone(&blob_store))
         .register(registry);
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
-    SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay).register(registry);
+    SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
+        .with_blob_store(blob_store)
+        .register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
 }
