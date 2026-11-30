@@ -973,6 +973,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-profile-photo");
     println!("  POST /api/main/methods/delete-profile-photo");
     println!("  POST /api/main/methods/delete-profile");
+    println!("  GET  /api/main/methods/get-subscription-usage");
     println!("  POST /api/main/methods/add-profile-plugin");
     println!("  POST /api/main/methods/remove-profile-plugin");
     println!("  POST /api/main/methods/update-font");

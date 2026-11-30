@@ -41,6 +41,14 @@ pub struct OwnedTeamParticipants {
     pub participants: i64,
 }
 
+/// One `sql:get-subscription-editors` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubscriptionEditor {
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+}
+
 /// `default-props-max-size`: 2 MiB.
 pub const DEFAULT_PROPS_MAX_SIZE: usize = 2 * 1024 * 1024;
 
@@ -120,6 +128,13 @@ pub trait ProfileSettingsStore: Send + Sync {
     /// `sql:owned-teams`: live teams the profile owns, with the number of
     /// other members.
     async fn owned_teams(&self, profile_id: Uuid) -> Result<Vec<OwnedTeamParticipants>, Cause>;
+
+    /// `sql:get-subscription-editors`: distinct editors in the teams the
+    /// profile owns.
+    async fn subscription_editors(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Vec<SubscriptionEditor>, Cause>;
 
     /// Soft delete the profile, queue `delete-object` and drop every session.
     async fn delete_profile(
@@ -284,7 +299,39 @@ impl ProfileCommands {
             })
             .params(ParamSchema::new([])),
         );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-subscription-usage", move |ctx| {
+                get_subscription_usage(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
     }
+}
+
+fn get_subscription_usage(
+    store: Arc<dyn ProfileSettingsStore>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let editors = store.subscription_editors(profile_id).await?;
+        let items: Vec<Value> = editors
+            .iter()
+            .map(|editor| {
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(editor.id)),
+                    (Value::kw("name"), Value::str(editor.name.clone())),
+                    (Value::kw("email"), Value::str(editor.email.clone())),
+                ])
+            })
+            .collect();
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("editors"),
+            Value::vector(items),
+        )])))
+    })
 }
 
 fn update_profile(store: Arc<dyn ProfileSettingsStore>, ctx: CommandContext) -> HandlerFuture {

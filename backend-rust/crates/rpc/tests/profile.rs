@@ -12,7 +12,7 @@ use rpc::commands::auth::{
 };
 use rpc::commands::profile::{
     merge_profile_props, validate_new_password, OwnedTeamParticipants, PasswordChange,
-    ProfileCommands, ProfileMediaStore, ProfileSettingsStore,
+    ProfileCommands, ProfileMediaStore, ProfileSettingsStore, SubscriptionEditor,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -125,11 +125,13 @@ enum Call {
         now_ms: i64,
         queue: String,
     },
+    SubscriptionEditors,
 }
 
 struct State {
     profile: AuthProfile,
     owned_teams: Vec<OwnedTeamParticipants>,
+    editors: Vec<SubscriptionEditor>,
     calls: Vec<Call>,
     mails: Vec<Value>,
 }
@@ -144,6 +146,7 @@ impl Settings {
             state: Mutex::new(State {
                 profile: profile(),
                 owned_teams: Vec::new(),
+                editors: Vec::new(),
                 calls: Vec::new(),
                 mails: Vec::new(),
             }),
@@ -160,6 +163,10 @@ impl Settings {
 
     fn set_owned_teams(&self, teams: Vec<OwnedTeamParticipants>) {
         self.state.lock().expect("state").owned_teams = teams;
+    }
+
+    fn set_editors(&self, editors: Vec<SubscriptionEditor>) {
+        self.state.lock().expect("state").editors = editors;
     }
 }
 
@@ -261,6 +268,16 @@ impl ProfileSettingsStore for Settings {
         Ok(state.owned_teams.clone())
     }
 
+    async fn subscription_editors(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Vec<SubscriptionEditor>, Cause> {
+        let mut state = self.state.lock().expect("state");
+        assert_eq!(profile_id, PROFILE);
+        state.calls.push(Call::SubscriptionEditors);
+        Ok(state.editors.clone())
+    }
+
     async fn delete_profile(
         &self,
         profile_id: Uuid,
@@ -349,6 +366,14 @@ fn post(uri: &str, cookie: Option<&str>, params: Value) -> Request<Body> {
     request
         .body(Body::from(transit::encode(&params)))
         .expect("request")
+}
+
+fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder().method(Method::GET).uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    request.body(Body::empty()).expect("request")
 }
 
 async fn send(router: &Router, request: Request<Body>) -> Response<Body> {
@@ -984,4 +1009,54 @@ async fn delete_profile_queues_cleanup_and_clears_the_cookie() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn get_subscription_usage_lists_distinct_editors() {
+    let (router, settings) = app();
+    settings.set_editors(vec![
+        SubscriptionEditor {
+            id: Uuid::from_u128(30),
+            name: "Owner".to_owned(),
+            email: "owner@example.com".to_owned(),
+        },
+        SubscriptionEditor {
+            id: Uuid::from_u128(31),
+            name: "Editor".to_owned(),
+            email: "editor@example.com".to_owned(),
+        },
+    ]);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        get("/api/main/methods/get-subscription-usage", Some(&cookie)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    let editors = value
+        .get_kw("editors")
+        .and_then(Value::items)
+        .expect("editors");
+    assert_eq!(editors.len(), 2);
+    assert_eq!(
+        editors[0].get_kw("id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(30))
+    );
+    assert_eq!(
+        editors[0].get_kw("name").and_then(Value::as_str),
+        Some("Owner")
+    );
+    assert_eq!(
+        editors[1].get_kw("email").and_then(Value::as_str),
+        Some("editor@example.com")
+    );
+    assert_eq!(settings.calls(), vec![Call::SubscriptionEditors]);
+
+    let response = send(
+        &router,
+        get("/api/main/methods/get-subscription-usage", None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

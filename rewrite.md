@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.205 本轮（2026-12-01，第二百零四批：backend-rust M107 订阅用量）
+
+- 目标：补 `get-subscription-usage`，让设置页的订阅用量不再依赖
+  Java 后端。
+- rpc：`ProfileSettingsStore` 新增 `subscription_editors`；命令无参数，
+  走默认会话鉴权，回 `{editors: [{id, name, email}]}`。
+- PG：按 `sql:get-subscription-editors` 复述：以当前 profile 为
+  `is_owner` 的存活团队为范围，列出团队内 `can_edit` 的不同 profile
+  （id、fullname、email）。
+- 测试：rpc 1 条路由（含未登录 401）+ pg 1 条 `#[ignore]` live
+  （owner/editor/outsider，且普通成员查询为空）；workspace
+  1072 passed + 71 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。live 用例因本机未设
+  `PENPOT_TEST_DATABASE_URL` 未跑。
+- 已知偏差：Clojure 不校验该结果 schema，本实现同样只透出三列；
+  `climit` 与组织/Nitrate 分支未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.204 本轮（2026-12-01，第二百零三批：backend-rust M106 错误报告浏览）
 
 - 目标：补 `get-error-reports` 与 `get-error-report`，让运维查询脱离

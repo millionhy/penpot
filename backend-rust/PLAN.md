@@ -1505,8 +1505,12 @@ stored ZIP 写入器打包，存 `tempfile` 桶 30 分钟并回
 `error-reports:read` 的 Access Token，列表按 `(created_at, id)`
 游标分页并把过滤条件下推 `server_error_report`，详情读原始 Transit
 content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
-同时接受 RFC 3339 字符串，GET 游标可直接传 ISO 时间。下一步转向
-`update-file` 与 binfile 依赖；`clone-template` 仍依赖 binfile。
+同时接受 RFC 3339 字符串，GET 游标可直接传 ISO 时间。M107 补了
+`get-subscription-usage`：会话鉴权、无参数，按
+`sql:get-subscription-editors` 列出当前 profile 拥有的存活团队里
+所有 `can_edit` 成员，回 `{editors: [{id, name, email}]}`。下一步
+转向 `update-file` 与 binfile 依赖；`clone-template` 仍依赖
+binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

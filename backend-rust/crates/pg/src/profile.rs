@@ -15,7 +15,7 @@ use rpc::commands::plugins::clamp_profile_plugins;
 use rpc::commands::profile::{
     merge_profile_props as merge_props, old_password_not_match, owner_teams_with_people,
     validate_new_password, OwnedTeamParticipants, PasswordChange, PasswordChangedMail,
-    ProfileSettingsStore,
+    ProfileSettingsStore, SubscriptionEditor,
 };
 use sqlx::Row;
 use transit::Value;
@@ -43,6 +43,18 @@ const SQL_OWNED_TEAM_PARTICIPANTS: &str = "WITH owner_teams AS ( \
        FROM team_profile_rel AS tpr \
       WHERE tpr.team_id IN (SELECT id FROM owner_teams) \
       GROUP BY tpr.team_id";
+
+const SQL_SUBSCRIPTION_EDITORS: &str = "SELECT DISTINCT p.id, \
+        p.fullname AS name, \
+        p.email AS email \
+   FROM team_profile_rel AS tpr1 \
+   JOIN team AS t ON (tpr1.team_id = t.id) \
+   JOIN team_profile_rel AS tpr2 ON (tpr1.team_id = tpr2.team_id) \
+   JOIN profile AS p ON (tpr2.profile_id = p.id) \
+  WHERE tpr1.profile_id = $1 \
+    AND tpr1.is_owner IS TRUE \
+    AND tpr2.can_edit IS TRUE \
+    AND t.deleted_at IS NULL";
 
 /// `profile` reader for login and `get-profile`.
 #[derive(Debug, Clone)]
@@ -230,6 +242,26 @@ impl ProfileSettingsStore for PgProfileSettingsStore {
         owned_team_participants(self.database.pool(), profile_id)
             .await
             .map_err(db::map_sqlx)
+    }
+
+    async fn subscription_editors(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Vec<SubscriptionEditor>, Cause> {
+        let rows = sqlx::query(SQL_SUBSCRIPTION_EDITORS)
+            .bind(profile_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SubscriptionEditor {
+                    id: row.try_get("id").map_err(db::map_sqlx)?,
+                    name: row.try_get("name").map_err(db::map_sqlx)?,
+                    email: row.try_get("email").map_err(db::map_sqlx)?,
+                })
+            })
+            .collect()
     }
 
     async fn delete_profile(
