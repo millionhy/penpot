@@ -556,7 +556,7 @@ backend-rust/
     ├── httpclient/       ✅ SSRF 校验（地址固定）与 4s POST 传输，可替换 Transport
     ├── mailer/           ✅ SMTP/MIME、TLS/STARTTLS、AUTH PLAIN/LOGIN，可替换 Transport
     ├── fdata/            ✅ 只读 blob 解码：v1/v3/v4/v5 + Fressian 子集 + pointer/objects map
-    └── pg/               ✅ PostgreSQL 适配器：鉴权、task、storage_object、GC、objects-gc 与任务服务
+    └── pg/               ✅ PostgreSQL 适配器：鉴权、task、storage_object、GC、objects-gc、任务服务与 audit_log
 ```
 
 依赖方向：`rpc → {transit, errors, config, session, storage, worker, ws, fdata}`；

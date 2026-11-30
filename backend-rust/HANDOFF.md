@@ -98,6 +98,8 @@
 
 | 阶段 B（M74） | **M74 ✅（2026-12-01）**：Redis 重连 live 用例。`CLIENT KILL TYPE pubsub` 掐掉监听连接后，轮询 `PUBSUB NUMSUB` 等退避重连与重订阅完成，再发布 `join-file` 并断言收到；由 `PENPOT_TEST_REDIS_KILL=1` 显式开启（会杀掉同库所有 pub/sub 客户端），本机 db15 实跑通过。记录见 `rewrite.md` §7.172。已知偏差：混合 Clojure/Rust 双进程与浏览器两标签页仍未自动化 |
 
+| 阶段 B（M75） | **M75 ✅（2026-12-01）**：`push-audit-events` 写入口。新增 `rpc::commands::audit`：按 schema 校验 name/type/props/timestamp/context，异常时间戳改用请求时间并记 `:original-tracked-at`；从请求头组 context。`audit-log` 写 `source="frontend"`，`telemetry` 另写裁剪后的 `telemetry:frontend`（props 只留 uuid/bool/number、context 四个安全键、时间截天）。`pg::PgAuditStore` 用 verbose Transit JSON 写 `audit_log`，`server` 按 flags 注册；写入失败只记日志。rpc 4 条测试；workspace 913 passed + 62 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.173。已知偏差：无 `db/read-only?` 判定、行 id 用 v4、live PG 未验 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

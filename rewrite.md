@@ -5806,6 +5806,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.173 本轮（2026-12-01，第一百七十二批：backend-rust M75 push-audit-events）
+
+- 目标：接上前端事件采集命令 `push-audit-events`，把事件落到
+  `audit_log`；这是审计子系统的第一个写入口。
+- 校验：新增 `rpc::commands::audit`。name 最多 250 字符且符合
+  ASCII `[\w-]{1,50}`；type 只收 `action`/`identify`/`trigger`；
+  props 必须是 map；timestamp 必须是 instant；context 可选。
+  时间戳落后或超前 1 小时以上时改用请求时间，并在 context 记
+  `:original-tracked-at`。
+- 上下文：从请求头收 `x-event-origin`、`user-agent`、
+  `x-frontend-version`、`x-external-session-id`，再加 `request-id`
+  与 `initiator`（管理 key，或 `app`）。
+- 分流：`audit-log` flag 写 `source="frontend"` 的完整行；
+  `telemetry` flag 另写 `telemetry:frontend`，props 只留
+  keyword→uuid/bool/number，context 只留四个安全键，时间截到天，
+  IP 固定 `0.0.0.0`。两个 flag 都关时直接回 204。
+- 存储：`pg::PgAuditStore` 逐行写 `audit_log`，`props`/`context`
+  用 verbose Transit JSON；`server` 按 flags 注册命令。写失败只记
+  日志，不影响 204，与 Clojure 的 `try/catch` 一致。
+- 测试：rpc 4 条（正常两行与时间调整、telemetry 裁剪、flag 关闭
+  与存储失败、畸形事件 400）。workspace 913 passed + 62 ignored；
+  fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：没有 `db/read-only?` 判定；`ip_addr` 取 `client_ip`，
+  缺失回 `0.0.0.0`；行 id 用 v4 而非 Clojure 的 `uuid/next`；本机
+  PG 未起，live 写入未验。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

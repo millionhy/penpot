@@ -50,6 +50,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 mod access_token;
+mod audit;
 mod comment;
 mod cron;
 mod dashboard;
@@ -77,6 +78,7 @@ mod webhook;
 mod webhook_store;
 
 pub use access_token::PgAccessTokenSettingsStore;
+pub use audit::PgAuditStore;
 pub use comment::PgCommentStore;
 pub use cron::PgCronLock;
 pub use dashboard::PgDashboardStore;

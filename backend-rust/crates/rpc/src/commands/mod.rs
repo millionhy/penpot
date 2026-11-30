@@ -4,6 +4,7 @@ use errors::Cause;
 use transit::Value;
 
 pub mod access_token;
+pub mod audit;
 pub mod auth;
 pub mod comments;
 pub mod dashboard;

@@ -1392,7 +1392,9 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `notification_router` 可注入假身份与放行策略，测试真起 axum、真握手
 并断言 `BusNotifier` 的消息到达客户端。M74 补了 Redis 重连 live 用例：
 杀掉 pub/sub 客户端后监听会退避重连并重开主题；用例要
-`PENPOT_TEST_REDIS_KILL=1` 且串行跑。下一步是浏览器两标签页联调
+`PENPOT_TEST_REDIS_KILL=1` 且串行跑。M75 补了前端事件采集命令
+`push-audit-events`：按 Clojure schema 校验后写 `audit_log`，
+`audit-log` 与 `telemetry` 两种行分开生成。下一步是浏览器两标签页联调
 （需要 PG 与前端 dev server）。
 
 ## 10. 换机器 / devenv 起来之后的采集清单

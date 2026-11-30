@@ -27,12 +27,13 @@ use config::Config;
 use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
-    PgAccessTokenSettingsStore, PgAccessTokenStore, PgCommentStore, PgDashboardStore,
+    PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
     PgEmailChangeStore, PgFileStore, PgInvitationStore, PgProfileSettingsStore, PgProfileStore,
     PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker,
     PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
+use rpc::commands::audit::AuditCommands;
 use rpc::commands::auth::{AuthCommands, LogoutCommands};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
@@ -187,6 +188,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_email_change_commands(&mut registry, &database, &config, token.clone());
     register_access_token_commands(&mut registry, &database, token.clone());
     register_comment_commands(&mut registry, &database);
+    register_audit_commands(&mut registry, &database, &config);
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -482,6 +484,16 @@ fn register_email_change_commands(
 
 fn register_comment_commands(registry: &mut Registry, database: &Database) {
     CommentCommands::new(Arc::new(PgCommentStore::new(database.clone()))).register(registry);
+}
+
+fn register_audit_commands(registry: &mut Registry, database: &Database, config: &Config) {
+    let flags = config.flags();
+    AuditCommands::new(
+        Arc::new(PgAuditStore::new(database.clone())),
+        flags.contains("audit-log"),
+        flags.contains("telemetry"),
+    )
+    .register(registry);
 }
 
 fn email_change_options(config: &Config) -> EmailChangeOptions {
