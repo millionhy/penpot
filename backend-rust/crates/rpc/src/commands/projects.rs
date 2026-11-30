@@ -84,6 +84,18 @@ pub struct AllProjectRow {
     pub is_default_team: bool,
 }
 
+/// The complete `project` row `get-project` returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDetail {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub name: String,
+    pub is_default: bool,
+    pub created_at_ms: i64,
+    pub modified_at_ms: i64,
+    pub deleted_at_ms: Option<i64>,
+}
+
 /// Team and project permission reads plus the four project mutations.
 ///
 /// Every method that writes owns its transaction: the router's
@@ -107,6 +119,9 @@ pub trait ProjectStore: Send + Sync {
 
     /// The live project's team, or `None` when the project is gone.
     async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause>;
+
+    /// The live project row, or `None` when the project is gone.
+    async fn project_detail(&self, project_id: Uuid) -> Result<Option<ProjectDetail>, Cause>;
 
     async fn project_files(&self, project_id: Uuid) -> Result<Vec<ProjectFileRow>, Cause>;
 
@@ -249,6 +264,17 @@ impl ProjectCommands {
             })
             .params(ParamSchema::new([])),
         );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-project", move |ctx| {
+                get_project(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "id",
+                ParamKind::Uuid,
+            )])),
+        );
     }
 }
 
@@ -370,6 +396,24 @@ fn get_all_projects(store: Arc<dyn ProjectStore>, ctx: CommandContext) -> Handle
     })
 }
 
+fn get_project(store: Arc<dyn ProjectStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let project_id = required_uuid(&ctx, "id")?;
+        if store
+            .project_permissions(profile_id, project_id)
+            .await?
+            .is_none()
+        {
+            return Err(not_found());
+        }
+        let Some(project) = store.project_detail(project_id).await? else {
+            return Err(not_found());
+        };
+        Ok(CommandResult::ok(project_detail_map(&project)))
+    })
+}
+
 fn required_uuid(ctx: &CommandContext, name: &str) -> Result<Uuid, Cause> {
     ctx.param(name)
         .and_then(Value::as_uuid)
@@ -423,6 +467,21 @@ fn all_project_map(row: &AllProjectRow) -> Value {
         (
             Value::kw("is-default-team"),
             Value::Bool(row.is_default_team),
+        ),
+    ])
+}
+
+fn project_detail_map(row: &ProjectDetail) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(row.id)),
+        (Value::kw("team-id"), Value::Uuid(row.team_id)),
+        (Value::kw("name"), Value::str(row.name.clone())),
+        (Value::kw("is-default"), Value::Bool(row.is_default)),
+        (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+        (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+        (
+            Value::kw("deleted-at"),
+            row.deleted_at_ms.map_or(Value::Nil, Value::Instant),
         ),
     ])
 }

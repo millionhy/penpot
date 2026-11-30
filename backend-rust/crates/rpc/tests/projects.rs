@@ -13,7 +13,7 @@ use rpc::commands::auth::{
 };
 use rpc::commands::dashboard::ProjectRow;
 use rpc::commands::projects::{
-    AllProjectRow, ProjectCommands, ProjectFileRow, ProjectStore, RoleFlags,
+    AllProjectRow, ProjectCommands, ProjectDetail, ProjectFileRow, ProjectStore, RoleFlags,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -163,6 +163,18 @@ impl ProjectStore for Store {
 
     async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause> {
         Ok((project_id == PROJECT).then_some(TEAM))
+    }
+
+    async fn project_detail(&self, project_id: Uuid) -> Result<Option<ProjectDetail>, Cause> {
+        Ok((project_id == PROJECT).then_some(ProjectDetail {
+            id: PROJECT,
+            team_id: TEAM,
+            name: "Landing".to_owned(),
+            is_default: false,
+            created_at_ms: NOW,
+            modified_at_ms: NOW,
+            deleted_at_ms: None,
+        }))
     }
 
     async fn project_files(&self, project_id: Uuid) -> Result<Vec<ProjectFileRow>, Cause> {
@@ -770,9 +782,57 @@ async fn project_commands_require_a_session() {
             None,
         ),
         get("/api/main/methods/get-all-projects", None),
+        get(&format!("/api/main/methods/get-project?id={PROJECT}"), None),
     ] {
         let response = send(&router, request).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(code(&body(response).await), Some("authentication-required"));
     }
+}
+
+#[tokio::test]
+async fn get_project_answers_the_readable_row() {
+    let router = app(Store::editor());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-project",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(PROJECT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let project = body(response).await;
+    assert_eq!(project.get_kw("id").and_then(Value::as_uuid), Some(PROJECT));
+    assert_eq!(
+        project.get_kw("team-id").and_then(Value::as_uuid),
+        Some(TEAM)
+    );
+    assert_eq!(
+        project.get_kw("name").and_then(Value::as_str),
+        Some("Landing")
+    );
+    assert_eq!(project.get_kw("is-default"), Some(&Value::Bool(false)));
+    assert_eq!(project.get_kw("created-at"), Some(&Value::Instant(NOW)));
+    assert_eq!(project.get_kw("deleted-at"), Some(&Value::Nil));
+}
+
+#[tokio::test]
+async fn get_project_hides_a_project_without_a_relation() {
+    let router = app(Store::editor());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-project",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(Uuid::from_u128(404)))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
 }

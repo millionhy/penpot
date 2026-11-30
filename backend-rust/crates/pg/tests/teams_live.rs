@@ -72,6 +72,25 @@ async fn teams_round_trip() {
     assert_eq!(info.id, created.id);
     assert_eq!(info.features, features);
 
+    let detail = store
+        .team_detail(owner_id, created.id)
+        .await
+        .expect("team detail")
+        .expect("owner relation");
+    assert_eq!(detail.id, created.id);
+    assert_eq!(detail.name, "Studio");
+    assert!(!detail.is_default, "the fresh profile has no default team");
+    assert_eq!(detail.features, features);
+    assert!(detail.flags.is_owner);
+    assert!(
+        store
+            .team_detail(Uuid::new_v4(), created.id)
+            .await
+            .expect("stranger detail")
+            .is_none(),
+        "a stranger cannot read the team row"
+    );
+
     let owner_flags = store
         .team_permissions(owner_id, created.id)
         .await

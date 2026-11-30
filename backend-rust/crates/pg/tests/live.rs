@@ -779,6 +779,17 @@ async fn project_writes_round_trip_and_enqueue_the_delete_task() {
         "a stranger has no project relation"
     );
 
+    let detail = store
+        .project_detail(draft)
+        .await
+        .expect("project detail")
+        .expect("project row");
+    assert_eq!(detail.id, draft);
+    assert_eq!(detail.team_id, team);
+    assert_eq!(detail.name, "Drafts");
+    assert!(detail.is_default);
+    assert!(detail.deleted_at_ms.is_none());
+
     let files = store.project_files(draft).await.expect("project files");
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].id, file);

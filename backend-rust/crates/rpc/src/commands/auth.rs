@@ -1,4 +1,4 @@
-//! `login-with-password` and `get-profile` (M18).
+//! `login-with-password`, `get-profile` and `logout` (M18, M41).
 //!
 //! Ports the password half of `backend/src/app/rpc/commands/auth.clj` and the
 //! read half of `backend/src/app/rpc/commands/profile.clj`, plus the write
@@ -102,6 +102,58 @@ pub trait SessionCreator: Send + Sync {
         profile_id: Uuid,
         user_agent: Option<&str>,
     ) -> Result<CreatedSession, Cause>;
+}
+
+/// Deletes `http_session_v2` rows.
+#[async_trait::async_trait]
+pub trait SessionRevoker: Send + Sync {
+    /// Remove the session. A missing row is not an error.
+    async fn delete_session(&self, session_id: Uuid) -> Result<(), Cause>;
+}
+
+/// The `logout` command: revoke the current session and clear the cookie.
+///
+/// Clojure compares `(:profile-id params)` with the request's profile id, so
+/// an anonymous call without the parameter also takes the clearing branch.
+/// The SSO logout redirect stays out of this slice.
+#[derive(Clone)]
+pub struct LogoutCommands {
+    pub sessions: Arc<dyn SessionRevoker>,
+    pub cookie: CookiePolicy,
+}
+
+impl LogoutCommands {
+    pub fn register(&self, registry: &mut Registry) {
+        let logout = self.clone();
+        registry.register(
+            Command::new("logout", move |ctx| logout.logout(ctx))
+                .public()
+                .params(ParamSchema::new([ParamSpec::optional(
+                    "profile-id",
+                    ParamKind::Uuid,
+                )])),
+        );
+    }
+
+    fn logout(&self, ctx: CommandContext) -> HandlerFuture {
+        let sessions = Arc::clone(&self.sessions);
+        let cookie = self.cookie.clone();
+
+        Box::pin(async move {
+            let requested = ctx.param("profile-id").and_then(Value::as_uuid);
+            if requested != ctx.profile_id() {
+                return Ok(CommandResult::ok(Value::Map(Map::new())));
+            }
+            if let Some(session_id) = ctx.identity.auth_session_id {
+                sessions.delete_session(session_id).await?;
+            }
+            let clear = cookie
+                .clear()
+                .to_header_value()
+                .map_err(|_| internal("cookie-rendering"))?;
+            Ok(CommandResult::ok(Value::Map(Map::new())).with_header("set-cookie", clear))
+        })
+    }
 }
 
 /// The [`Command`]s `login-with-password` and `get-profile` need.

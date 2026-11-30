@@ -6,7 +6,8 @@
 //! acceptance (`verify-token`), the M31 registration and email verification
 //! loop, the M32 password recovery flow, the M33 email-change flow, the M34
 //! comment slice, the M35 file opening reads, the M36 storage-backed file
-//! data reader, the M37 conditional file read and the M39 viewer bundle.
+//! data reader, the M37 conditional file read, the M39 viewer bundle and the
+//! M41 main environment and session probes.
 //!
 //! It wires the generic RPC router to PostgreSQL, reads the same token secret
 //! and cookie settings as the Clojure backend, and serves on port 6061 by
@@ -24,14 +25,15 @@ use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgCommentStore, PgDashboardStore,
     PgEmailChangeStore, PgFileStore, PgInvitationStore, PgProfileSettingsStore, PgProfileStore,
-    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionStore,
-    PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker,
+    PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
-use rpc::commands::auth::AuthCommands;
+use rpc::commands::auth::{AuthCommands, LogoutCommands};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
+use rpc::commands::environment::EnvironmentCommands;
 use rpc::commands::files::{FileBlobStore, FileCommands};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
@@ -115,6 +117,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         login_enabled: flags.contains("login") || flags.contains("login-with-password"),
     }
     .register(&mut registry);
+
+    register_environment_commands(&mut registry, &config, &database, cookie.clone());
 
     DashboardCommands {
         store: Arc::new(PgDashboardStore::new(database.clone())),
@@ -455,6 +459,20 @@ fn token_resolver(
 
 fn project_store(database: &Database) -> Arc<dyn rpc::commands::projects::ProjectStore> {
     Arc::new(PgProjectStore::new(database.clone()))
+}
+
+fn register_environment_commands(
+    registry: &mut Registry,
+    config: &Config,
+    database: &Database,
+    cookie: CookiePolicy,
+) {
+    EnvironmentCommands::new(config.is_saas(), config.flags().clone()).register(registry);
+    LogoutCommands {
+        sessions: Arc::new(PgSessionRevoker::new(database.clone())),
+        cookie,
+    }
+    .register(registry);
 }
 
 fn register_team_commands(

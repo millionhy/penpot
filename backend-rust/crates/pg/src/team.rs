@@ -17,7 +17,8 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
-    non_deletable_team, CreatedTeam, TeamInfo, TeamInvitationRow, TeamRole, TeamStore, TeamUserRow,
+    non_deletable_team, CreatedTeam, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStore,
+    TeamUserRow,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -47,6 +48,22 @@ const SQL_TEAM_FOR_FILE: &str = "SELECT t.id \
    JOIN project AS p ON (p.team_id = t.id) \
    JOIN file AS f ON (f.project_id = p.id) \
   WHERE f.id = $1 \
+    AND t.deleted_at IS NULL";
+
+/// `sql:get-teams-with-permissions` narrowed to one team, with `is_default`
+/// computed against the profile's default team.
+const SQL_TEAM_DETAIL: &str = "SELECT t.id, t.name, t.features, t.photo_id, \
+        (t.id = p.default_team_id) AS is_default, \
+        (extract(epoch FROM t.created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM t.modified_at) * 1000)::bigint AS modified_at_ms, \
+        COALESCE(tpr.is_owner, false) AS is_owner, \
+        COALESCE(tpr.is_admin, false) AS is_admin, \
+        COALESCE(tpr.can_edit, false) AS can_edit \
+   FROM team AS t \
+   JOIN profile AS p ON (p.id = $2) \
+   JOIN team_profile_rel AS tpr \
+     ON (tpr.team_id = t.id AND tpr.profile_id = $2) \
+  WHERE t.id = $1 \
     AND t.deleted_at IS NULL";
 
 /// `sql:team-users`: team members, project members and file members.
@@ -166,6 +183,37 @@ impl TeamStore for PgTeamStore {
             id: row.try_get("id").map_err(db::map_sqlx)?,
             is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
             features: features.unwrap_or_default(),
+        }))
+    }
+
+    async fn team_detail(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<TeamDetail>, Cause> {
+        let row = sqlx::query(SQL_TEAM_DETAIL)
+            .bind(team_id)
+            .bind(profile_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        Ok(Some(TeamDetail {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            name: row.try_get("name").map_err(db::map_sqlx)?,
+            is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+            features: features.unwrap_or_default(),
+            photo_id: row.try_get("photo_id").map_err(db::map_sqlx)?,
+            created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+            flags: RoleFlags {
+                is_owner: row.try_get("is_owner").map_err(db::map_sqlx)?,
+                is_admin: row.try_get("is_admin").map_err(db::map_sqlx)?,
+                can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
+            },
         }))
     }
 

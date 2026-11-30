@@ -12,7 +12,7 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::dashboard::ProjectRow;
 use rpc::commands::projects::{
-    non_deletable_project, AllProjectRow, ProjectFileRow, ProjectStore, RoleFlags,
+    non_deletable_project, AllProjectRow, ProjectDetail, ProjectFileRow, ProjectStore, RoleFlags,
 };
 use sqlx::Row;
 use transit::Value;
@@ -68,6 +68,15 @@ const SQL_PROJECT_FILES: &str = "SELECT f.id, f.project_id, \
   WHERE f.project_id = $1 \
     AND f.deleted_at IS NULL \
   ORDER BY f.modified_at DESC";
+
+/// `get-project` through `db/get-by-id`.
+const SQL_PROJECT_DETAIL: &str = "SELECT id, team_id, name, is_default, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms, \
+        (extract(epoch FROM deleted_at) * 1000)::bigint AS deleted_at_ms \
+   FROM project \
+  WHERE id = $1 \
+    AND deleted_at IS NULL";
 
 /// `sql:all-projects`: live projects the profile may edit through either the
 /// team relation or a direct project relation.
@@ -220,6 +229,23 @@ impl ProjectStore for PgProjectStore {
         .map_err(db::map_sqlx)?;
         row.map(|row| row.try_get("team_id").map_err(db::map_sqlx))
             .transpose()
+    }
+
+    async fn project_detail(&self, project_id: Uuid) -> Result<Option<ProjectDetail>, Cause> {
+        let row = sqlx::query(SQL_PROJECT_DETAIL)
+            .bind(project_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(row.map(|row| ProjectDetail {
+            id: row.get("id"),
+            team_id: row.get("team_id"),
+            name: row.get("name"),
+            is_default: row.get("is_default"),
+            created_at_ms: row.get("created_at_ms"),
+            modified_at_ms: row.get("modified_at_ms"),
+            deleted_at_ms: row.get("deleted_at_ms"),
+        }))
     }
 
     async fn project_files(&self, project_id: Uuid) -> Result<Vec<ProjectFileRow>, Cause> {

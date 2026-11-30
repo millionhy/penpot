@@ -8,6 +8,7 @@ pub mod auth;
 pub mod comments;
 pub mod dashboard;
 pub mod email_change;
+pub mod environment;
 pub mod files;
 pub mod invitations;
 pub mod profile;

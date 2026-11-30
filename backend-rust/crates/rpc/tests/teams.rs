@@ -13,7 +13,8 @@ use rpc::commands::auth::{
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
-    CreatedTeam, TeamCommands, TeamInfo, TeamInvitationRow, TeamRole, TeamStore, TeamUserRow,
+    CreatedTeam, TeamCommands, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStore,
+    TeamUserRow,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -183,6 +184,29 @@ impl TeamStore for Store {
 
     async fn team_info(&self, team_id: Uuid) -> Result<Option<TeamInfo>, Cause> {
         Ok((team_id == TEAM).then_some(self.info.clone()).flatten())
+    }
+
+    async fn team_detail(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<TeamDetail>, Cause> {
+        let Some(flags) = self
+            .flags
+            .filter(|_| profile_id == PROFILE && team_id == TEAM)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(TeamDetail {
+            id: TEAM,
+            name: "Acme".to_owned(),
+            is_default: true,
+            features: vec!["variants/v1".to_owned()],
+            photo_id: None,
+            created_at_ms: NOW,
+            modified_at_ms: NOW,
+            flags,
+        }))
     }
 
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
@@ -1167,9 +1191,89 @@ async fn team_writes_require_a_session() {
             &format!("/api/main/methods/get-team-invitations?team-id={TEAM}"),
             None,
         ),
+        get(&format!("/api/main/methods/get-team?id={TEAM}"), None),
     ] {
         let response = send(&router, request).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(code(&body(response).await), Some("authentication-required"));
     }
+}
+
+#[tokio::test]
+async fn get_team_answers_the_row_with_folded_permissions() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let team = body(response).await;
+    assert_eq!(team.get_kw("id").and_then(Value::as_uuid), Some(TEAM));
+    assert_eq!(team.get_kw("name").and_then(Value::as_str), Some("Acme"));
+    assert_eq!(team.get_kw("is-default"), Some(&Value::Bool(true)));
+    assert_eq!(
+        team.get_kw("features")
+            .and_then(Value::items)
+            .map(|items| items.len()),
+        Some(1)
+    );
+    assert!(team.get_kw("is-owner").is_none());
+
+    let permissions = team.get_kw("permissions").expect("permissions");
+    assert_eq!(
+        permissions.get_kw("type").and_then(Value::as_keyword),
+        Some("membership")
+    );
+    assert_eq!(permissions.get_kw("is-owner"), Some(&Value::Bool(true)));
+    assert_eq!(permissions.get_kw("is-admin"), Some(&Value::Bool(true)));
+    assert_eq!(permissions.get_kw("can-edit"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test]
+async fn get_team_resolves_a_file_and_hides_unknown_teams() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("id").and_then(Value::as_uuid),
+        Some(TEAM)
+    );
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(Uuid::from_u128(404)))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(Uuid::from_u128(404)))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }

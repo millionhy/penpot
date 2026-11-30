@@ -16,7 +16,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 `verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环、M33 资料邮箱
 变更闭环、M34 文件评论纵切、M35 文件打开只读纵切、M36 storage 文件
 数据读取、M37 文件 ETag/304、M38 文件 feature 兼容检查完成
-（2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize
+（2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize、M41
+主模块环境与 `logout` 探针
 完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
@@ -376,7 +377,18 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   路由 4 条；fmt/clippy 全绿。已知偏差：Fressian legacy
   `penpot/objects-map/v1` 打包字节不展平，`get-file-fragment` 不
   做 realize。
-- 执行计划：`PLAN.md`（里程碑 M0–M40、已核对的契约事实、风险、红线）
+- M41 完成：主模块环境与会话探针。新增公开 `get-environment-data` 与
+  弃用的 `get-enabled-flags`，只回 `audit-log`、`telemetry` 与当前
+  flags 的交集；`logout` 在 `profile-id` 与当前登录一致时删当前
+  `http_session_v2` 行并写清空 cookie，不一致时原样回 `{}`（匿名无参
+  仍走清 cookie 分支，与 Clojure 相同）；`get-project` 需登录与项目读
+  权限，回完整 project 行；`get-team` 需登录，按 `id` 或 `file-id`
+  取团队，回完整 team 行与折叠后的 `permissions`，`is-default` 按
+  profile 的默认团队计算。rpc 环境/登出 6 条 + 项目 2 条 + 团队 2 条；
+  pg live 扩展项目与团队各 1 条（`#[ignore]`）。fmt/clippy 全绿。
+  已知偏差：SSO logout redirect、`get-penpot-version` 与 management
+  的 profile 探针未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M41、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

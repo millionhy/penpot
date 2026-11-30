@@ -111,6 +111,21 @@ pub struct TeamInfo {
     pub features: Vec<String>,
 }
 
+/// The complete `team` row plus the caller's folded permissions, as
+/// `get-team` returns it. `is_default` follows the profile's default team,
+/// not the row's own flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamDetail {
+    pub id: Uuid,
+    pub name: String,
+    pub is_default: bool,
+    pub features: Vec<String>,
+    pub photo_id: Option<Uuid>,
+    pub created_at_ms: i64,
+    pub modified_at_ms: i64,
+    pub flags: RoleFlags,
+}
+
 /// One row of `sql:team-users`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamUserRow {
@@ -155,6 +170,13 @@ pub trait TeamStore: Send + Sync {
     ) -> Result<Option<RoleFlags>, Cause>;
 
     async fn team_info(&self, team_id: Uuid) -> Result<Option<TeamInfo>, Cause>;
+
+    /// The live team row, but only when the profile is a member.
+    async fn team_detail(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<TeamDetail>, Cause>;
 
     /// The live project's team, or `None` when the project or team is gone.
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause>;
@@ -277,6 +299,16 @@ impl TeamCommands {
                 ParamSpec::optional("team-id", ParamKind::Uuid),
                 ParamSpec::optional("file-id", ParamKind::Uuid),
             ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-team", move |ctx| get_team(Arc::clone(&store), ctx)).params(
+                ParamSchema::new([
+                    ParamSpec::optional("id", ParamKind::Uuid),
+                    ParamSpec::optional("file-id", ParamKind::Uuid),
+                ]),
+            ),
         );
 
         let store = Arc::clone(&self.store);
@@ -439,6 +471,26 @@ fn get_team_users(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFutu
         Ok(CommandResult::ok(Value::vector(
             rows.iter().map(team_user_map),
         )))
+    })
+}
+
+fn get_team(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let team_id = optional_uuid(&ctx, "id");
+        let file_id = optional_uuid(&ctx, "file-id");
+        let team_id = match (team_id, file_id) {
+            (Some(team_id), _) => Some(team_id),
+            (None, Some(file_id)) => store.team_for_file(file_id).await?,
+            (None, None) => return Err(params_validation()),
+        };
+        let Some(team_id) = team_id else {
+            return Ok(CommandResult::empty());
+        };
+        let Some(team) = store.team_detail(profile_id, team_id).await? else {
+            return Ok(CommandResult::empty());
+        };
+        Ok(CommandResult::ok(team_detail_map(&team)))
     })
 }
 
@@ -715,6 +767,47 @@ fn team_info_map(info: &TeamInfo) -> Value {
                     .map(Value::str)
                     .collect::<Set>(),
             ),
+        ),
+    ])
+}
+
+fn team_detail_map(team: &TeamDetail) -> Value {
+    let flags = team.flags;
+    Value::map([
+        (Value::kw("id"), Value::Uuid(team.id)),
+        (Value::kw("name"), Value::str(team.name.clone())),
+        (Value::kw("is-default"), Value::Bool(team.is_default)),
+        (
+            Value::kw("features"),
+            Value::Set(
+                team.features
+                    .iter()
+                    .cloned()
+                    .map(Value::str)
+                    .collect::<Set>(),
+            ),
+        ),
+        (
+            Value::kw("photo-id"),
+            team.photo_id.map_or(Value::Nil, Value::Uuid),
+        ),
+        (Value::kw("created-at"), Value::Instant(team.created_at_ms)),
+        (
+            Value::kw("modified-at"),
+            Value::Instant(team.modified_at_ms),
+        ),
+        (Value::kw("deleted-at"), Value::Nil),
+        (
+            Value::kw("permissions"),
+            Value::map([
+                (Value::kw("type"), Value::kw("membership")),
+                (Value::kw("is-owner"), Value::Bool(flags.is_owner)),
+                (
+                    Value::kw("is-admin"),
+                    Value::Bool(flags.is_owner || flags.is_admin),
+                ),
+                (Value::kw("can-edit"), Value::Bool(flags.edits())),
+            ]),
         ),
     ])
 }

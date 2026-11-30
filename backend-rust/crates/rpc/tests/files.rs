@@ -404,6 +404,13 @@ impl ProjectStore for Projects {
         })
     }
 
+    async fn project_detail(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Option<rpc::commands::projects::ProjectDetail>, Cause> {
+        Ok(None)
+    }
+
     async fn project_files(
         &self,
         _project_id: Uuid,

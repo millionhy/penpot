@@ -4885,7 +4885,41 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   fmt 与 clippy（all targets, `-D warnings`）通过。
 - 已知偏差：Fressian 的 legacy `penpot/objects-map/v1`（打包字节）
   不展平；`get-file-fragment` 不做 realize。
-- 提交：未提交（等用户明确要求）。
+- 提交：`98080fbbd0 :sparkles: Realize old-client file data in backend-rust`。
+
+---
+
+### 7.139 本轮（2026-11-30，第一百三十八批：backend-rust M41 主模块环境与会话探针）
+
+- 目标：补齐主模块剩余的匿名探针与会话/单条读取命令，让前端外壳可以
+  直接问部署形态、读 flags、登出、取单个项目和团队。
+- 新增 `commands/environment.rs`：`get-environment-data` 回
+  `deployment`（`saas`/`selfhost`）与 `flags`；`get-enabled-flags`
+  回同一组旗帜。两者都只暴露 `audit-log`、`telemetry` 与当前配置的
+  交集，并保持匿名可调用。
+- `logout`：`profile-id` 与请求 profile 相等时删除当前
+  `http_session_v2` 行并写清空 cookie；不相等时原样回 `{}` 且不动会话。
+  匿名且不带 `profile-id` 时按 Clojure 的 `nil == nil` 行为仍清 cookie。
+  SSO `logout-uri` 重定向不在本片。
+- `get-project`：登录必需，`project_permissions` 有行才读
+  `project_detail`，回 `id`、`team-id`、`name`、`is-default`、
+  `created-at`、`modified-at`、`deleted-at`。
+- `get-team`：登录必需，`id` 或 `file-id` 至少一个；`file-id` 先经
+  `team_for_file` 解析。`team_detail` 联 `team_profile_rel`，行不存在
+  或非成员时回 204；返回值含完整 team 字段、`is-default`
+  （按 profile 默认团队计算）与折叠后的 `permissions`
+  （owner/admin 蕴含更高位）。
+- PG：`PgProjectStore::project_detail`、`PgTeamStore::team_detail`、
+  `PgSessionRevoker::delete_session` 三条新查询/写入；`server` 注册
+  `EnvironmentCommands` 与 `LogoutCommands`。
+- 测试：rpc 环境/登出 6 条 + 项目读 2 条 + 团队读 2 条；pg live
+  扩展项目与团队断言各 1 条（`#[ignore]`，本机 5433 未监听只编译）；
+  backend-rust workspace 772 passed + 45 ignored；fmt 与 clippy
+  （all targets, `-D warnings`）通过。
+- 已知偏差：SSO logout redirect、`get-penpot-version`、management
+  的 `get-profile-by-id/email`、组织 owner 读取回退与审计/broadcast
+  未接。
+- 提交：本批提交（见 `git log -1`）。
 
 ---
 

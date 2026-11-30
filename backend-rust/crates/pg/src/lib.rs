@@ -77,7 +77,7 @@ pub use email_change::PgEmailChangeStore;
 pub use files::PgFileStore;
 pub use invitation::PgInvitationStore;
 pub use objects_gc::PgObjectsGc;
-pub use profile::{PgProfileSettingsStore, PgProfileStore, PgSessionCreator};
+pub use profile::{PgProfileSettingsStore, PgProfileStore, PgSessionCreator, PgSessionRevoker};
 pub use project::PgProjectStore;
 pub use recovery::PgRecoveryStore;
 pub use registration::PgRegistrationStore;

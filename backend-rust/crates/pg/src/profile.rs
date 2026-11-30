@@ -8,7 +8,9 @@
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
-use rpc::commands::auth::{AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD};
+use rpc::commands::auth::{
+    AuthProfile, CreatedSession, ProfileStore, SessionCreator, SessionRevoker, NO_PASSWORD,
+};
 use rpc::commands::profile::{
     merge_profile_props as merge_props, old_password_not_match, validate_new_password,
     PasswordChange, PasswordChangedMail, ProfileSettingsStore,
@@ -112,6 +114,36 @@ impl SessionCreator for PgSessionCreator {
             created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
             modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
         })
+    }
+}
+
+/// `http_session_v2` deleter used by `logout`.
+#[derive(Debug, Clone)]
+pub struct PgSessionRevoker {
+    database: Database,
+}
+
+impl PgSessionRevoker {
+    #[must_use]
+    pub fn new(database: Database) -> Self {
+        Self { database }
+    }
+
+    #[must_use]
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+}
+
+#[async_trait]
+impl SessionRevoker for PgSessionRevoker {
+    async fn delete_session(&self, session_id: Uuid) -> Result<(), Cause> {
+        sqlx::query("DELETE FROM http_session_v2 WHERE id = $1")
+            .bind(session_id)
+            .execute(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
     }
 }
 
