@@ -32,10 +32,10 @@ use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
-    PgEmailChangeStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgInvitationStore,
-    PgPluginRegistryStore, PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore,
-    PgRegistrationStore, PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository,
-    PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgEmailChangeStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFontStore,
+    PgInvitationStore, PgPluginRegistryStore, PgProfileSettingsStore, PgProfileStore,
+    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker,
+    PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -50,6 +50,7 @@ use rpc::commands::files::{
     FileBlobStore, FileCommands, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
     DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE, DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
 };
+use rpc::commands::fonts::{FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
 use rpc::commands::plugins::PluginCommands;
@@ -718,6 +719,8 @@ fn register_file_commands(
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
         .with_blob_store(blob_store)
         .register(registry);
+    let font_store: Arc<dyn FontStore> = Arc::new(PgFontStore::new(database.clone()));
+    FontCommands::new(font_store, deletion_delay).register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
 }
@@ -892,6 +895,9 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-profile-props");
     println!("  POST /api/main/methods/add-profile-plugin");
     println!("  POST /api/main/methods/remove-profile-plugin");
+    println!("  POST /api/main/methods/update-font");
+    println!("  POST /api/main/methods/delete-font");
+    println!("  POST /api/main/methods/delete-font-variant");
     println!("  POST /api/main/methods/send-user-feedback");
     println!("  POST /api/main/methods/request-email-change");
     println!("  GET  /api/main/methods/get-access-tokens");

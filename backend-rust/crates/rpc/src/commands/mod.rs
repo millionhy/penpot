@@ -13,6 +13,7 @@ pub mod environment;
 pub mod feedback;
 pub mod file_create;
 pub mod files;
+pub mod fonts;
 pub mod invitations;
 pub mod libraries;
 pub mod media_refs;

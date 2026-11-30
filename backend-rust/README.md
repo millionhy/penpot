@@ -232,6 +232,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   M99 在读 `get-profile` 与 PG props 时裁剪历史 registry：只留前
   50 个有 data 的 id，丢弃悬挂项，并按 UTF-16 截断有界字段且不拆
   surrogate pair。
+- M100 已有：字体元数据写。`update-font` 按 `(font-id, team-id)` 改
+  全部 variant 的 `font-family`（含软删行，与 Clojure `db/update!`
+  一致），`delete-font` 锁 live variants 后逻辑删除，
+  `delete-font-variant` 锁单行后逻辑删除；三条命令都要求团队
+  owner/admin/can-edit，非成员或只读回 `object-not-found`，
+  `deleted_at` 为 `now + deletion-delay`。`name` 按
+  `[\p{L}\d _.-]`、非空白、UTF-16 ≤ 250 校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

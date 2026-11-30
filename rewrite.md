@@ -6031,6 +6031,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.198 本轮（2026-12-01，第一百九十七批：backend-rust M100 字体元数据写）
+
+- 目标：补 `update-font`、`delete-font` 与 `delete-font-variant`，让字体
+  家族的改名与逻辑删除可用；`create-font-variant` 依赖分片上传与字体
+  转换，仍留到后续。
+- rpc：新增 `FontCommands`/`FontStore`。三条命令都要求团队编辑权限
+  （owner/admin/can-edit），非成员或只读回
+  `not-found/object-not-found`；参数是 `team-id` + `id`，改名多一个
+  `name`。
+- 校验：`name` 按 `types.font/schema:font-family` 处理：非空白、
+  UTF-16 长度 ≤ 250、字符集为 `[\p{L}\d _.-]`（Rust 用
+  `char::is_alphabetic` + ASCII 数字 + 四个符号）。
+- 语义：`update-font` 按 `(font-id, team-id)` 改全部 variant 的
+  `font-family`，包含软删行（Clojure `db/update!` 不过滤
+  `deleted_at`），无匹配也回 204。`delete-font` 锁 live variants，
+  无行回 `object-not-found`；`delete-font-variant` 锁单行，缺失或已删
+  回 `object-not-found`。两者都把 `deleted_at` 写成
+  `now + deletion-delay`。
+- pg：新增 `PgFontStore`，复用 `PgTeamStore` 的权限查询；删除在单事务
+  里 `FOR UPDATE` 后写时间戳，改名一条 UPDATE。
+- 接线：server 在文件命令注册处装配 `PgFontStore`，启动横幅补三条
+  端点。
+- 测试：rpc 路由 8 条（改名、非法字符、删除写延迟、无 live 行 404、
+  变体删除、变体缺失 404、只读/非成员三命令均 404、未登录）与
+  `font_family` 单元 3 条；workspace 1033 passed + 66 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：未接订阅档位延迟、审计/webhook、`font-variants-per-team`
+  配额与 `get-font-variants`；未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.197 本轮（2026-12-01，第一百九十六批：backend-rust M99 插件注册表读时裁剪）
 
 - 目标：补 Clojure `profile/decode-row` 的

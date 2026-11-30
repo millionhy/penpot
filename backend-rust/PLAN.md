@@ -1479,7 +1479,12 @@ PG 一个事务写文件、主 data、owner、库关系副本与媒体行。
 profile 并检查完整 props 上限。M99 补了读时裁剪：按 ids 保留前
 50 个有 data 的条目、丢弃悬挂 id 与未引用 data、按 UTF-16 截断
 有界字段且不拆 surrogate pair；`get-profile` 与 PG props 解码
-共用。下一步盘管理命令，`clone-template` 仍依赖 binfile。
+共用。M100 补了 `update-font`/`delete-font`/`delete-font-variant`：
+三条命令都要求团队编辑权限，改名按 `(font-id, team-id)` 覆盖全部
+variant（含软删行），两个删除写 `now + deletion-delay` 的逻辑删除
+时间戳；`PgFontStore` 复用团队权限查询并在单事务里 `FOR UPDATE`。
+下一步盘管理命令与字体读取/下载命令，`clone-template` 仍依赖
+binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

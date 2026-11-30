@@ -148,6 +148,8 @@
 
 | 阶段 B（M99） | **M99 ✅（2026-12-01）**：插件注册表读时裁剪。`clamp_profile_plugins` 按 ids 保留前 50 个有 data 的条目，去重、丢弃悬挂 id 与未引用 data，并按 UTF-16 截断五个有界字段且不拆 surrogate pair；`profile_map` 与 PG `decode_props` 同时接入，写命令从裁剪后 props 起步。registry 单元 1 条 + login 路由 1 条 + pg 单测 1 条；workspace 1022 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.197。已知偏差：非 map registry 原样保留，未跑 PG live |
 
+| 阶段 B（M100） | **M100 ✅（2026-12-01）**：`update-font`/`delete-font`/`delete-font-variant`。新增 `FontCommands`/`FontStore`；三条命令都要求团队编辑权限，非成员或只读回 `object-not-found`；`name` 按 `types.font/schema:font-family` 校验（非空白、UTF-16 ≤ 250、`[\p{L}\d _.-]`）。改名按 `(font-id, team-id)` 覆盖全部 variant（含软删行），两个删除写 `now + deletion-delay` 并在单事务里 `FOR UPDATE`；`PgFontStore` 复用团队权限查询。rpc 路由 8 条 + 单元 3 条；workspace 1033 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.198。已知偏差：订阅档位延迟、审计/webhook、配额与 `get-font-variants` 未接，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |
