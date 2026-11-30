@@ -1343,8 +1343,8 @@ cookie 清空、`get-project` 与 `get-team` 的完整行读取，M42 补了
 M47 补了 `get-file-summary`（组件样本与变体、颜色/字体样本、token 计数，
 样本组件从主实例页递归取对象树）。
 M48 补了 `set-file-shared`（共享开关；有消费方时拒走未移植的
-`absorb-library`）。下一步接 `get-team-shared-files`、`update-file` 或
-其余库同步命令等纵切。
+`absorb-library`），M49 补了 `get-team-shared-files`（团队已发布文件 +
+库摘要 + 引用库 id）。下一步接 `update-file`、库同步或缩略图等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

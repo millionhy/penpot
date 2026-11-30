@@ -506,17 +506,24 @@ fn register_file_commands(
     blob_store: Arc<dyn FileBlobStore>,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()));
-    FileCommands::new(store.clone(), projects, config.tenant(), deletion_delay)
+    FileCommands::new(
+        store.clone(),
+        Arc::clone(&projects),
+        config.tenant(),
+        deletion_delay,
+    )
+    .with_blob_store(Arc::clone(&blob_store))
+    .with_enabled_features(config::enabled_features(config.flags()))
+    .register(registry);
+    let viewer_store: Arc<dyn ViewerStore> = store.clone();
+    ViewerCommands::new(viewer_store)
         .with_blob_store(Arc::clone(&blob_store))
         .with_enabled_features(config::enabled_features(config.flags()))
         .register(registry);
-    let viewer_store: Arc<dyn ViewerStore> = store.clone();
-    ViewerCommands::new(viewer_store)
-        .with_blob_store(blob_store)
-        .with_enabled_features(config::enabled_features(config.flags()))
-        .register(registry);
     let library_store: Arc<dyn LibraryStore> = store.clone();
-    LibraryCommands::new(library_store).register(registry);
+    LibraryCommands::new(library_store, projects)
+        .with_blob_store(blob_store)
+        .register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
 }

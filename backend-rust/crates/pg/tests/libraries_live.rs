@@ -79,6 +79,19 @@ async fn library_reads_round_trip() {
         .expect("library itself names no library"));
     assert_eq!(store.library_usage(library).await.expect("usage"), 1);
 
+    let shared = store
+        .team_shared_files(team)
+        .await
+        .expect("team shared files");
+    assert_eq!(shared.len(), 2);
+    let user_row = shared.iter().find(|row| row.id == user).expect("user row");
+    assert_eq!(user_row.library_file_ids, vec![library]);
+    let library_row = shared
+        .iter()
+        .find(|row| row.id == library)
+        .expect("library row");
+    assert!(library_row.library_file_ids.is_empty());
+
     let references = store
         .library_file_references(library)
         .await
@@ -150,7 +163,10 @@ async fn library_reads_round_trip() {
 
 #[tokio::test]
 #[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
-#[allow(clippy::too_many_lines, reason = "one end-to-end shared flag round trip")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one end-to-end shared flag round trip"
+)]
 async fn set_file_shared_round_trip() {
     let database = database();
     let profile = Uuid::new_v4();

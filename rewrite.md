@@ -5102,6 +5102,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.147 本轮（2026-11-30，第一百四十六批：backend-rust M49 团队共享文件）
+
+- 目标：承接 `get-team-shared-files`，让库面板一次拿到团队的已发布文件，
+  每行带库摘要与它引用的库 id。
+- 命令：参数 `team-id`，需登录与团队读关系（任何成员关系即可，非成员回
+  404）。`PgFileStore::team_shared_files` 复用 `sql:team-shared-files`，
+  按 `modified_at` 倒序取 `is_shared = true` 的活文件，并聚合
+  `file_library_rel` 的 `library_file_id` 数组。
+- 行形态对齐 `get-file-with-summary`：文件字段加 `library-summary` 与
+  `library-file-ids`（集合）；`features` 去掉 frontend-only/backend-only
+  项，重复项靠集合收敛。摘要复用 M47 的纯函数，指针走 M46 的
+  `load_realized_file_data`，`storage` 后端同样可用。
+- 偏差：外层集合不保证顺序（Clojure 也是 set）；每个文件一次
+  `file_bundle` 与一次解码（N+1，与 Clojure 相同）；Redis 摘要缓存、
+  缩略图 id、`check-version!` 与审计/webhook 未接。
+- 测试：rpc 2 条（成员看到行与摘要、非成员隐藏）；`libraries_live` 扩展
+  团队共享行断言（`#[ignore]`）；backend-rust workspace 809 passed +
+  48 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

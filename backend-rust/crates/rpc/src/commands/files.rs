@@ -1038,7 +1038,7 @@ fn get_file_summary(
     })
 }
 
-async fn load_realized_file_data(
+pub(crate) async fn load_realized_file_data(
     store: &dyn FileStore,
     blob_store: Option<&dyn FileBlobStore>,
     file_id: Uuid,
@@ -1295,7 +1295,7 @@ fn collect_object_tree(objects: &Map, id: Uuid, kept: &mut Map) {
     kept.push(key, shape.clone());
 }
 
-fn corrupt_file_data() -> Cause {
+pub(crate) fn corrupt_file_data() -> Cause {
     cause(
         "internal",
         "file-data-corrupt",

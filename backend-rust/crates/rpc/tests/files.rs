@@ -17,7 +17,9 @@ use rpc::commands::files::{
     FileFragmentRow, FileInfoRow, FileLibraryCounts, FileProjectRow, FileSharedRow, FileStore,
     LibraryRow, RenamedFile, SetFileSharedOutcome, FILE_NAME_MAX,
 };
-use rpc::commands::libraries::{LibraryCommands, LibraryReferenceRow, LibraryStore};
+use rpc::commands::libraries::{
+    LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
+};
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
 use rpc::errors::Cause;
 use rpc::{
@@ -167,6 +169,7 @@ struct Files {
     file_teams: Vec<(Uuid, Uuid)>,
     shared_state: bool,
     shared_dependents: bool,
+    team_shared_rows: Vec<TeamSharedFileRow>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -225,6 +228,7 @@ impl Files {
             file_teams: Vec::new(),
             shared_state: false,
             shared_dependents: false,
+            team_shared_rows: Vec::new(),
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -501,6 +505,10 @@ impl LibraryStore for Files {
         });
         Ok(())
     }
+
+    async fn team_shared_files(&self, _team_id: Uuid) -> Result<Vec<TeamSharedFileRow>, Cause> {
+        Ok(self.team_shared_rows.clone())
+    }
 }
 
 #[derive(Clone)]
@@ -665,22 +673,25 @@ fn app_with_features(
         login_enabled: true,
     }
     .register(&mut registry);
+    let projects: Arc<dyn ProjectStore> = Arc::new(projects);
     let library_store: Arc<dyn LibraryStore> = Arc::new(files.clone());
     let mut files = FileCommands::new(
         Arc::new(files),
-        Arc::new(projects),
+        Arc::clone(&projects),
         TENANT,
         Duration::from_millis((7 * DAY_MS) as u64),
     )
     .with_enabled_features(enabled_features)
     .with_clock(Arc::new(|| NOW));
-    if let Some(blobs) = blobs {
+    let mut library = LibraryCommands::new(library_store, projects).with_clock(Arc::new(|| NOW));
+    if let Some(blobs) = blobs.clone() {
         files = files.with_blob_store(blobs);
     }
+    if let Some(blobs) = blobs {
+        library = library.with_blob_store(blobs);
+    }
     files.register(&mut registry);
-    LibraryCommands::new(library_store)
-        .with_clock(Arc::new(|| NOW))
-        .register(&mut registry);
+    library.register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -3124,4 +3135,74 @@ async fn set_file_shared_requires_a_boolean() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(code(&body(response).await), Some("params-validation"));
+}
+
+#[tokio::test]
+async fn get_team_shared_files_answers_rows_with_summaries() {
+    let mut files = summary_files();
+    files.team_shared_rows = vec![TeamSharedFileRow {
+        id: FILE_A,
+        library_file_ids: vec![FILE_B],
+    }];
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-shared-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let payload = body(response).await;
+    let rows = payload.items().expect("set of shared files");
+    assert_eq!(rows.len(), 1);
+    let file = rows[0];
+    assert_eq!(file.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(file.get_kw("team-id").and_then(Value::as_uuid), Some(TEAM));
+    assert_eq!(file.get_kw("name").and_then(Value::as_str), Some("Landing"));
+    assert!(matches!(file.get_kw("is-shared"), Some(Value::Bool(true))));
+    assert!(matches!(file.get_kw("deleted-at"), Some(Value::Nil)));
+    let library_ids = file
+        .get_kw("library-file-ids")
+        .and_then(Value::items)
+        .expect("library ids");
+    assert_eq!(library_ids.len(), 1);
+    assert_eq!(library_ids[0].as_uuid(), Some(FILE_B));
+    let summary = file
+        .get_kw("library-summary")
+        .and_then(Value::as_map)
+        .expect("library summary");
+    assert_eq!(
+        summary.get_kw("tokens-count").and_then(Value::as_i64),
+        Some(2)
+    );
+    // The duplicate `components/v2` collapses in the set.
+    let features = file
+        .get_kw("features")
+        .and_then(Value::items)
+        .expect("features");
+    assert_eq!(features.len(), 1);
+}
+
+#[tokio::test]
+async fn get_team_shared_files_hides_a_foreign_team() {
+    let mut projects = Projects::same_team();
+    projects.team_flags = None;
+    let router = app(Files::editor(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-shared-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
 }

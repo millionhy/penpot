@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use errors::Cause;
 use rpc::commands::files::LibraryRow;
-use rpc::commands::libraries::{LibraryReferenceRow, LibraryStore};
+use rpc::commands::libraries::{LibraryReferenceRow, LibraryStore, TeamSharedFileRow};
 use rpc::commands::viewer::ViewerStore;
 use sqlx::Row;
 use uuid::Uuid;
@@ -50,6 +50,26 @@ const SQL_FILE_TEAM: &str = "SELECT p.team_id \
    JOIN project AS p ON (p.id = f.project_id) \
   WHERE f.id = $1 \
     AND f.deleted_at IS NULL";
+
+/// `sql:team-shared-files`, without the thumbnail join `get-team-shared-files`
+/// drops from its answer.
+const SQL_TEAM_SHARED_FILES: &str = "WITH file_library_agg AS ( \
+        SELECT flr.file_id, \
+               coalesce(array_agg(flr.library_file_id) \
+                        FILTER (WHERE flr.library_file_id IS NOT NULL), \
+                        '{}'::uuid[]) AS library_file_ids \
+          FROM file_library_rel AS flr \
+         GROUP BY flr.file_id \
+    ) \
+    SELECT f.id, fla.library_file_ids \
+      FROM file AS f \
+      INNER JOIN project AS p ON (p.id = f.project_id) \
+      LEFT JOIN file_library_agg AS fla ON (fla.file_id = f.id) \
+     WHERE f.is_shared = true \
+       AND f.deleted_at IS NULL \
+       AND p.deleted_at IS NULL \
+       AND p.team_id = $1 \
+     ORDER BY f.modified_at DESC";
 
 const SQL_LINK_FILE_LIBRARY: &str = "INSERT INTO file_library_rel \
         (file_id, library_file_id) \
@@ -174,5 +194,21 @@ impl LibraryStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?;
         Ok(())
+    }
+
+    async fn team_shared_files(&self, team_id: Uuid) -> Result<Vec<TeamSharedFileRow>, Cause> {
+        let rows = sqlx::query(SQL_TEAM_SHARED_FILES)
+            .bind(team_id)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let mut files = Vec::with_capacity(rows.len());
+        for row in rows {
+            files.push(TeamSharedFileRow {
+                id: row.try_get("id").map_err(db::map_sqlx)?,
+                library_file_ids: row.try_get("library_file_ids").map_err(db::map_sqlx)?,
+            });
+        }
+        Ok(files)
     }
 }

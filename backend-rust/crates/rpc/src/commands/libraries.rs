@@ -4,17 +4,23 @@
 //!
 //! Ports the four read commands of `app.rpc.commands.files`. Every command
 //! needs a live file row and a read relation; the rows restate the SQL of
-//! `app.binfile.common` and `app.rpc.commands.files`.
+//! `app.binfile.common` and `app.rpc.commands.files`. M48 added the
+//! `set-file-shared` write path, M49 the `get-team-shared-files` read.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use errors::Cause;
-use transit::Value;
+use transit::{Map, Value};
 use uuid::Uuid;
 
-use super::files::{FileStore, LibraryRow};
+use super::files::{
+    corrupt_file_data, load_realized_file_data, FileBlobStore, FileBundleRow, FileStore, LibraryRow,
+};
+use super::projects::ProjectStore;
+use super::summary;
 use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
 use crate::context::CommandContext;
@@ -27,6 +33,13 @@ use crate::response::CommandResult;
 pub struct LibraryReferenceRow {
     pub id: Uuid,
     pub name: String,
+}
+
+/// One `sql:team-shared-files` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamSharedFileRow {
+    pub id: Uuid,
+    pub library_file_ids: Vec<Uuid>,
 }
 
 /// The library reads of `app.rpc.commands.files`.
@@ -70,19 +83,27 @@ pub trait LibraryStore: FileStore {
         library_id: Uuid,
         synced_at_ms: i64,
     ) -> Result<(), Cause>;
+
+    /// `sql:team-shared-files`: the published files of one team, ordered by
+    /// `modified_at` descending, with the libraries each one links.
+    async fn team_shared_files(&self, team_id: Uuid) -> Result<Vec<TeamSharedFileRow>, Cause>;
 }
 
 /// Registers the M44 library reads.
 pub struct LibraryCommands {
     pub store: Arc<dyn LibraryStore>,
+    permissions: Arc<dyn ProjectStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
     clock: Clock,
 }
 
 impl LibraryCommands {
     #[must_use]
-    pub fn new(store: Arc<dyn LibraryStore>) -> Self {
+    pub fn new(store: Arc<dyn LibraryStore>, permissions: Arc<dyn ProjectStore>) -> Self {
         Self {
             store,
+            permissions,
+            blob_store: None,
             clock: Arc::new(system_now_ms),
         }
     }
@@ -92,6 +113,14 @@ impl LibraryCommands {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Needed by `get-team-shared-files` when a file's blob lives in the
+    /// object store.
+    #[must_use]
+    pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
+        self.blob_store = Some(blob_store);
         self
     }
 
@@ -152,6 +181,24 @@ impl LibraryCommands {
                 update_file_library_sync_status(Arc::clone(&store), Arc::clone(&clock), ctx)
             })
             .params(link_params()),
+        );
+
+        let store = Arc::clone(&self.store);
+        let permissions = Arc::clone(&self.permissions);
+        let blob_store = self.blob_store.clone();
+        registry.register(
+            Command::new("get-team-shared-files", move |ctx| {
+                get_team_shared_files(
+                    Arc::clone(&store),
+                    Arc::clone(&permissions),
+                    blob_store.clone(),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "team-id",
+                ParamKind::Uuid,
+            )])),
         );
     }
 }
@@ -322,6 +369,96 @@ fn update_file_library_sync_status(
             .await?;
         Ok(CommandResult::empty())
     })
+}
+
+fn get_team_shared_files(
+    store: Arc<dyn LibraryStore>,
+    permissions: Arc<dyn ProjectStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let team_id = ctx
+            .param("team-id")
+            .and_then(Value::as_uuid)
+            .ok_or_else(params_validation)?;
+        // `teams/check-read-permissions!`: any live membership grants read.
+        if permissions
+            .team_permissions(profile_id, team_id)
+            .await?
+            .is_none()
+        {
+            return Err(not_found());
+        }
+        let rows = store.team_shared_files(team_id).await?;
+        let mut files = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(bundle) = store.file_bundle(row.id).await? else {
+                continue;
+            };
+            let data =
+                load_realized_file_data(store.as_ref(), blob_store.as_deref(), row.id, &bundle)
+                    .await?;
+            let summary = summary::calc_library_summary(&data).ok_or_else(corrupt_file_data)?;
+            files.push(shared_file_map(&bundle, summary, &row.library_file_ids));
+        }
+        Ok(CommandResult::ok(Value::Set(files.into_iter().collect())))
+    })
+}
+
+/// `get-file-with-summary` row: the file columns without data, plus the
+/// library summary and inbound library ids. `clean-file-features` drops the
+/// frontend-only and backend-only entries.
+fn shared_file_map(row: &FileBundleRow, summary: Map, library_file_ids: &[Uuid]) -> Value {
+    let features: BTreeSet<String> = row
+        .features
+        .iter()
+        .filter(|feature| {
+            !config::FRONTEND_ONLY_FEATURES.contains(&feature.as_str())
+                && !config::BACKEND_ONLY_FEATURES.contains(&feature.as_str())
+        })
+        .cloned()
+        .collect();
+    let entries = vec![
+        (Value::kw("id"), Value::Uuid(row.id)),
+        (Value::kw("project-id"), Value::Uuid(row.project_id)),
+        (Value::kw("team-id"), Value::Uuid(row.team_id)),
+        (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+        (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+        (Value::kw("deleted-at"), Value::Nil),
+        (Value::kw("name"), Value::str(row.name.clone())),
+        (Value::kw("is-shared"), Value::Bool(row.is_shared)),
+        (
+            Value::kw("has-media-trimmed"),
+            Value::Bool(row.has_media_trimmed),
+        ),
+        (Value::kw("revn"), Value::Integer(row.revn)),
+        (Value::kw("vern"), Value::Integer(i64::from(row.vern))),
+        (
+            Value::kw("version"),
+            row.version
+                .map_or(Value::Nil, |version| Value::Integer(i64::from(version))),
+        ),
+        (
+            Value::kw("ignore-sync-until"),
+            row.ignore_sync_until_ms.map_or(Value::Nil, Value::Instant),
+        ),
+        (
+            Value::kw("comment-thread-seqn"),
+            Value::Integer(row.comment_thread_seqn),
+        ),
+        (
+            Value::kw("features"),
+            Value::Set(features.into_iter().map(Value::str).collect()),
+        ),
+        (Value::kw("library-summary"), Value::Map(summary)),
+        (
+            Value::kw("library-file-ids"),
+            Value::Set(library_file_ids.iter().copied().map(Value::Uuid).collect()),
+        ),
+    ];
+    Value::Map(entries.into_iter().collect())
 }
 
 fn link_ids(ctx: &CommandContext) -> Result<(Uuid, Uuid), Cause> {
