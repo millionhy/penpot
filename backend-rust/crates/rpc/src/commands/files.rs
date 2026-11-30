@@ -1378,32 +1378,7 @@ pub(crate) async fn prepare_file_copy(
     now_ms: i64,
 ) -> Result<FileCopy, Cause> {
     let file_id = row.id;
-    let mut data = decode_file_blob(
-        row.backend,
-        row.data.as_deref(),
-        row.storage_ref_id.as_deref(),
-        blob_store,
-    )
-    .await?;
-    if row
-        .features
-        .iter()
-        .any(|feature| feature == "fdata/pointer-map")
-    {
-        let loader = FilePointers {
-            store,
-            blob_store,
-            file_id,
-        };
-        data = realize::realize_pointers(data, &loader).await?;
-    }
-    if row
-        .features
-        .iter()
-        .any(|feature| feature == "fdata/objects-map")
-    {
-        data = realize::realize_objects(data);
-    }
+    let data = decode_realized_file(store, blob_store, &row).await?;
 
     let media_ids: Vec<Uuid> = collect_used_media(&data).into_iter().collect();
     let media_rows = store.file_media_objects(&media_ids).await?;
@@ -1451,6 +1426,42 @@ pub(crate) async fn prepare_file_copy(
         profile_id,
         now_ms,
     })
+}
+
+/// Decode one file bundle and resolve its pointer/object maps, mirroring
+/// `bfc/get-file` with `:realize? true`.
+pub(crate) async fn decode_realized_file(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    row: &FileBundleRow,
+) -> Result<Value, Cause> {
+    let mut data = decode_file_blob(
+        row.backend,
+        row.data.as_deref(),
+        row.storage_ref_id.as_deref(),
+        blob_store,
+    )
+    .await?;
+    if row
+        .features
+        .iter()
+        .any(|feature| feature == "fdata/pointer-map")
+    {
+        let loader = FilePointers {
+            store,
+            blob_store,
+            file_id: row.id,
+        };
+        data = realize::realize_pointers(data, &loader).await?;
+    }
+    if row
+        .features
+        .iter()
+        .any(|feature| feature == "fdata/objects-map")
+    {
+        data = realize::realize_objects(data);
+    }
+    Ok(data)
 }
 
 fn set_file_shared(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext) -> HandlerFuture {

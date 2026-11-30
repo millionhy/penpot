@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use pg::PgFileStore;
-use rpc::commands::snapshots::SnapshotStore;
+use rpc::commands::snapshots::{NewSnapshot, SnapshotCounts, SnapshotStore};
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
@@ -279,5 +279,138 @@ async fn visible_snapshots_filter_and_order() {
     assert_eq!(
         decoded.get_kw("file-id").and_then(Value::as_uuid),
         Some(file)
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end snapshot create")]
+async fn create_snapshot_inserts_change_and_data_rows() {
+    let database = database();
+    let profile = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let snapshot_id = Uuid::new_v4();
+    let now_ms = 1_700_000_000_000_i64;
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Snapshot Writer', '!', true)",
+    )
+    .bind(profile)
+    .bind(format!("rust-snapshot-create-{profile}@example.com"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-snapshot-create')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'Drafts')")
+        .bind(project)
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, features, is_shared) \
+         VALUES ($1, $2, 'Board', ARRAY['components/v2'], false)",
+    )
+    .bind(file)
+    .bind(project)
+    .execute(database.pool())
+    .await
+    .expect("insert file");
+
+    let store = PgFileStore::new(database.clone());
+    store
+        .create_snapshot(NewSnapshot {
+            id: snapshot_id,
+            file_id: file,
+            revn: 9,
+            version: Some(68),
+            label: "first".to_owned(),
+            features: vec!["components/v2".to_owned()],
+            profile_id: Some(profile),
+            created_at_ms: now_ms,
+            data: vec![1, 2, 3],
+        })
+        .await
+        .expect("create snapshot");
+
+    let change = sqlx::query(
+        "SELECT revn, version, label, created_by, features, migrations, \
+                (extract(epoch FROM created_at) * 1000)::bigint AS created_ms, \
+                (extract(epoch FROM updated_at) * 1000)::bigint AS updated_ms, \
+                profile_id \
+           FROM file_change WHERE id = $1",
+    )
+    .bind(snapshot_id)
+    .fetch_one(database.pool())
+    .await
+    .expect("change row");
+    assert_eq!(change.try_get::<i64, _>("revn").unwrap(), 9);
+    assert_eq!(change.try_get::<i32, _>("version").unwrap(), 68);
+    assert_eq!(change.try_get::<String, _>("label").unwrap(), "first");
+    assert_eq!(change.try_get::<String, _>("created_by").unwrap(), "user");
+    assert_eq!(
+        change
+            .try_get::<Vec<String>, _>("features")
+            .unwrap()
+            .as_slice(),
+        ["components/v2"]
+    );
+    assert!(change
+        .try_get::<Option<Vec<String>>, _>("migrations")
+        .unwrap()
+        .is_some_and(|rows| rows.is_empty()));
+    assert_eq!(change.try_get::<i64, _>("created_ms").unwrap(), now_ms);
+    assert_eq!(change.try_get::<i64, _>("updated_ms").unwrap(), now_ms);
+    assert_eq!(
+        change.try_get::<Option<Uuid>, _>("profile_id").unwrap(),
+        Some(profile)
+    );
+
+    let data =
+        sqlx::query("SELECT type, backend, data FROM file_data WHERE file_id = $1 AND id = $2")
+            .bind(file)
+            .bind(snapshot_id)
+            .fetch_one(database.pool())
+            .await
+            .expect("data row");
+    assert_eq!(data.try_get::<String, _>("type").unwrap(), "snapshot");
+    assert_eq!(data.try_get::<String, _>("backend").unwrap(), "db");
+    assert_eq!(data.try_get::<Vec<u8>, _>("data").unwrap(), vec![1, 2, 3]);
+
+    let counts = store.snapshot_counts(file, team).await.expect("counts");
+    assert_eq!(
+        counts,
+        SnapshotCounts {
+            per_file: 1,
+            per_team: 1
+        }
+    );
+
+    sqlx::query(
+        "UPDATE file_change SET deleted_at = \
+            to_timestamp($2::bigint::double precision / 1000.0) WHERE id = $1",
+    )
+    .bind(snapshot_id)
+    .bind(now_ms)
+    .execute(database.pool())
+    .await
+    .expect("soft delete change");
+    let counts = store
+        .snapshot_counts(file, team)
+        .await
+        .expect("counts after delete");
+    assert_eq!(
+        counts,
+        SnapshotCounts {
+            per_file: 0,
+            per_team: 0
+        }
     );
 }

@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.202 本轮（2026-12-01，第二百零一批：backend-rust M104 创建文件快照）
+
+- 目标：补 `create-file-snapshot`，让版本相机不再依赖 Java 后端。
+- rpc：`SnapshotStore` 新增 `snapshot_counts` 与 `create_snapshot`；
+  `SnapshotCommands` 装配 `quotes-snapshots-per-file` 与
+  `quotes-snapshots-per-team`，缺省 `Integer/MAX_VALUE`。
+- 流程：先校验编辑权限（非成员或只读回 not-found），读
+  `file_bundle`，按文件与团队两份 live user 快照计数检查配额；超限回
+  `restriction/max-quote-reached`，带 `target`、`quote`、`count`。
+  随后解码并 realize 文件数据（pointer-map/objects-map），用
+  `fdata::encode` 压缩编码。
+- 写库：单事务写 `file_change`（`created_by = user`、features、
+  migrations 空数组、`created_at = updated_at = now`）与 `file_data`
+  （`type = snapshot`、`backend = db`、同一时间），返回 snapshot map，
+  不含文件数据。
+- label：缺省 `snapshot-<ISO>`，把 `T`、`:`、`.` 折成短横线；精确到
+  毫秒，整秒不带小数部分。
+- server：装配两条快照配额键，默认不设限。
+- 测试：rpc 6 条路由 + 2 条标签单测 + pg 1 条 `#[ignore]` live；
+  workspace 1056 passed + 68 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。live 用例因本机未设
+  `PENPOT_TEST_DATABASE_URL` 未跑。
+- 已知偏差：`usage_quote` 的 profile/team 档位覆盖未接；Rust 侧
+  `file.migrations` 尚无来源，快照写空数组；配额计数同时看
+  `file_change.data` 与 `file_data.data`，Clojure 只数前者（db 后端下
+  恒为 0）；`session_id` 未写。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.201 本轮（2026-12-01，第二百批：backend-rust M103 删除账户）
 
 - 目标：补 `delete-profile`，让设置页的删除账户操作不再依赖 Java

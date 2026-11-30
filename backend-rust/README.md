@@ -251,6 +251,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `validation/owner-teams-with-people` 并在 `context.teams` 列出团队；
   成功时单事务软删 profile、入队 `delete-object` 并清全部 session，
   响应 204 且清 `auth-token` cookie。
+- M104 已有：`create-file-snapshot`。编辑权限通过后读当前文件并
+  realize，按文件与团队两份 live user 快照计数检查
+  `quotes-snapshots-per-file/team`，超限回
+  `restriction/max-quote-reached`；数据用 `fdata::encode` 编码后
+  单事务写 `file_change` 与 `file_data`，返回 snapshot map。label
+  缺省为 `snapshot-<毫秒时间>`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

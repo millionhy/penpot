@@ -7,7 +7,9 @@
 use async_trait::async_trait;
 use errors::Cause;
 use rpc::commands::files::FileDataBackend;
-use rpc::commands::snapshots::{SnapshotBundleRow, SnapshotRef, SnapshotRow, SnapshotStore};
+use rpc::commands::snapshots::{
+    NewSnapshot, SnapshotBundleRow, SnapshotCounts, SnapshotRef, SnapshotRow, SnapshotStore,
+};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -108,6 +110,49 @@ const SQL_DELETE_SNAPSHOT_DATA: &str = "UPDATE file_data \
 const SQL_LOCK_SNAPSHOT: &str = "UPDATE file_change SET locked_by = $2 WHERE id = $1";
 
 const SQL_UNLOCK_SNAPSHOT: &str = "UPDATE file_change SET locked_by = NULL WHERE id = $1";
+
+/// Live user snapshots of one file.
+///
+/// Clojure counts only rows with `file_change.data`, which misses snapshots
+/// written to `file_data` by the current default backend. Count either
+/// column so the quota applies to both layouts.
+const SQL_COUNT_SNAPSHOTS_PER_FILE: &str = "SELECT count(*) AS total \
+        FROM file_change AS fc \
+        LEFT JOIN file_data AS fd ON (fd.file_id = fc.file_id \
+                                      AND fd.id = fc.id \
+                                      AND fd.type = 'snapshot') \
+       WHERE fc.file_id = $1 \
+         AND fc.created_by = 'user' \
+         AND fc.deleted_at IS NULL \
+         AND (fc.data IS NOT NULL OR fd.data IS NOT NULL)";
+
+/// Live user snapshots of every file in one team.
+const SQL_COUNT_SNAPSHOTS_PER_TEAM: &str = "SELECT count(*) AS total \
+        FROM file_change AS fc \
+        JOIN file AS f ON (f.id = fc.file_id) \
+        JOIN project AS p ON (p.id = f.project_id) \
+        LEFT JOIN file_data AS fd ON (fd.file_id = fc.file_id \
+                                      AND fd.id = fc.id \
+                                      AND fd.type = 'snapshot') \
+       WHERE p.team_id = $1 \
+         AND fc.created_by = 'user' \
+         AND fc.deleted_at IS NULL \
+         AND (fc.data IS NOT NULL OR fd.data IS NOT NULL)";
+
+/// `fsnap/create!` first insert.
+const SQL_INSERT_SNAPSHOT_CHANGE: &str = "INSERT INTO file_change \
+        (id, file_id, revn, version, label, created_by, profile_id, \
+         features, migrations, created_at, updated_at) \
+ VALUES ($1, $2, $3, $4, $5, 'user', $6, $7, '{}'::text[], \
+         to_timestamp($8::bigint::double precision / 1000.0), \
+         to_timestamp($8::bigint::double precision / 1000.0))";
+
+/// `fdata/upsert!` for `type = 'snapshot'` on the `db` backend.
+const SQL_INSERT_SNAPSHOT_DATA: &str = "INSERT INTO file_data \
+        (id, file_id, type, backend, data, created_at, modified_at) \
+ VALUES ($1, $2, 'snapshot', 'db', $3, \
+         to_timestamp($4::bigint::double precision / 1000.0), \
+         to_timestamp($4::bigint::double precision / 1000.0))";
 
 #[async_trait]
 impl SnapshotStore for PgFileStore {
@@ -215,6 +260,46 @@ impl SnapshotStore for PgFileStore {
             .rows_affected();
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(changed > 0)
+    }
+
+    async fn snapshot_counts(&self, file_id: Uuid, team_id: Uuid) -> Result<SnapshotCounts, Cause> {
+        let per_file: i64 = sqlx::query_scalar(SQL_COUNT_SNAPSHOTS_PER_FILE)
+            .bind(file_id)
+            .fetch_one(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let per_team: i64 = sqlx::query_scalar(SQL_COUNT_SNAPSHOTS_PER_TEAM)
+            .bind(team_id)
+            .fetch_one(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(SnapshotCounts { per_file, per_team })
+    }
+
+    async fn create_snapshot(&self, snapshot: NewSnapshot) -> Result<(), Cause> {
+        let mut tx = self.database().begin().await?;
+        sqlx::query(SQL_INSERT_SNAPSHOT_CHANGE)
+            .bind(snapshot.id)
+            .bind(snapshot.file_id)
+            .bind(snapshot.revn)
+            .bind(snapshot.version)
+            .bind(&snapshot.label)
+            .bind(snapshot.profile_id)
+            .bind(&snapshot.features)
+            .bind(snapshot.created_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_INSERT_SNAPSHOT_DATA)
+            .bind(snapshot.id)
+            .bind(snapshot.file_id)
+            .bind(&snapshot.data)
+            .bind(snapshot.created_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
     }
 
     async fn delete_snapshot(

@@ -3,8 +3,8 @@
 //! Mirrors `fsnap/get-visible-snapshots`: labelled `file_change` rows split
 //! into unexpired system rows and live user rows, each side capped at 500.
 //! M52 added the label, delete, lock and unlock writes and M53 the read-only
-//! preview. The blob-backed create and restore commands stay out of scope
-//! until the write path lands.
+//! preview. M104 adds the blob-backed create command; restore stays out of
+//! scope until its write path lands.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -15,7 +15,10 @@ use errors::Cause;
 use transit::Value;
 use uuid::Uuid;
 
-use super::files::{decode_file_blob, permission_map, FileBlobStore, FileDataBackend, FileStore};
+use super::files::{
+    decode_file_blob, decode_realized_file, permission_map, FileBlobStore, FileDataBackend,
+    FileStore,
+};
 use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
 use crate::context::CommandContext;
@@ -64,6 +67,29 @@ pub struct SnapshotBundleRow {
     pub storage_ref_id: Option<String>,
 }
 
+/// Live user snapshot counts used by the `snapshots-per-file` and
+/// `snapshots-per-team` quotes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotCounts {
+    pub per_file: i64,
+    pub per_team: i64,
+}
+
+/// One `fsnap/create!` insert, already encoded by the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSnapshot {
+    pub id: Uuid,
+    pub file_id: Uuid,
+    pub revn: i64,
+    pub version: Option<i32>,
+    pub label: String,
+    pub features: Vec<String>,
+    pub profile_id: Option<Uuid>,
+    pub created_at_ms: i64,
+    /// `fdata::encode` payload stored in `file_data.data`.
+    pub data: Vec<u8>,
+}
+
 /// The snapshot reads of `app.features.file-snapshots`.
 #[async_trait]
 pub trait SnapshotStore: FileStore {
@@ -84,6 +110,13 @@ pub trait SnapshotStore: FileStore {
         id: Uuid,
         now_ms: i64,
     ) -> Result<Option<SnapshotBundleRow>, Cause>;
+
+    /// `::quotes/snapshots-per-file` and `::quotes/snapshots-per-team`.
+    async fn snapshot_counts(&self, file_id: Uuid, team_id: Uuid) -> Result<SnapshotCounts, Cause>;
+
+    /// `fsnap/create!`: insert the change row and the snapshot blob in one
+    /// transaction.
+    async fn create_snapshot(&self, snapshot: NewSnapshot) -> Result<(), Cause>;
 
     /// `fsnap/update!`: relabel the row and clear its deleted markers.
     async fn update_snapshot(
@@ -120,6 +153,10 @@ pub struct SnapshotCommands {
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
     clock: Clock,
+    /// `quotes-snapshots-per-file`; `Integer/MAX_VALUE` when unset.
+    pub max_snapshots_per_file: i64,
+    /// `quotes-snapshots-per-team`; `Integer/MAX_VALUE` when unset.
+    pub max_snapshots_per_team: i64,
 }
 
 impl SnapshotCommands {
@@ -131,6 +168,8 @@ impl SnapshotCommands {
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             clock: Arc::new(system_now_ms),
+            max_snapshots_per_file: i64::from(i32::MAX),
+            max_snapshots_per_team: i64::from(i32::MAX),
         }
     }
 
@@ -146,6 +185,14 @@ impl SnapshotCommands {
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
         self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// Override `quotes-snapshots-per-file` and `quotes-snapshots-per-team`.
+    #[must_use]
+    pub fn with_snapshot_quota(mut self, per_file: i64, per_team: i64) -> Self {
+        self.max_snapshots_per_file = per_file;
+        self.max_snapshots_per_team = per_team;
         self
     }
 
@@ -235,6 +282,32 @@ impl SnapshotCommands {
                 "id",
                 ParamKind::Uuid,
             )])),
+        );
+
+        self.register_create(registry);
+    }
+
+    fn register_create(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        let blob_store = self.blob_store.clone();
+        let max_per_file = self.max_snapshots_per_file;
+        let max_per_team = self.max_snapshots_per_team;
+        registry.register(
+            Command::new("create-file-snapshot", move |ctx| {
+                create_file_snapshot(
+                    Arc::clone(&store),
+                    blob_store.clone(),
+                    Arc::clone(&clock),
+                    max_per_file,
+                    max_per_team,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::optional("label", ParamKind::Str),
+            ])),
         );
     }
 }
@@ -494,6 +567,137 @@ fn unlock_file_snapshot(
     })
 }
 
+fn create_file_snapshot(
+    store: Arc<dyn SnapshotStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    clock: Clock,
+    max_per_file: i64,
+    max_per_team: i64,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let label = match ctx.param("label") {
+            None => None,
+            Some(Value::Str(label)) => Some(label.clone()),
+            Some(_) => return Err(params_validation()),
+        };
+        check_edition(store.as_ref(), profile_id, file_id).await?;
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let counts = store.snapshot_counts(file_id, row.team_id).await?;
+        if counts.per_file >= max_per_file {
+            return Err(quota_reached(
+                "snapshots-per-file",
+                max_per_file,
+                counts.per_file,
+            ));
+        }
+        if counts.per_team >= max_per_team {
+            return Err(quota_reached(
+                "snapshots-per-team",
+                max_per_team,
+                counts.per_team,
+            ));
+        }
+        let data = decode_realized_file(store.as_ref(), blob_store.as_deref(), &row).await?;
+        let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
+            cause(
+                "internal",
+                "file-data-encode-failed",
+                Some("the snapshot data could not be encoded"),
+            )
+        })?;
+        let now_ms = clock();
+        let snapshot = NewSnapshot {
+            id: Uuid::new_v4(),
+            file_id,
+            revn: row.revn,
+            version: row.version,
+            label: label.unwrap_or_else(|| snapshot_label(now_ms)),
+            features: row.features.clone(),
+            profile_id: Some(profile_id),
+            created_at_ms: now_ms,
+            data: encoded,
+        };
+        store.create_snapshot(snapshot.clone()).await?;
+        let features: BTreeSet<String> = snapshot.features.iter().cloned().collect();
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(snapshot.id)),
+            (Value::kw("revn"), Value::Integer(snapshot.revn)),
+            (
+                Value::kw("version"),
+                snapshot
+                    .version
+                    .map_or(Value::Nil, |version| Value::Integer(i64::from(version))),
+            ),
+            (Value::kw("file-id"), Value::Uuid(snapshot.file_id)),
+            (
+                Value::kw("features"),
+                Value::Set(features.into_iter().map(Value::str).collect()),
+            ),
+            (Value::kw("migrations"), Value::Set(transit::Set::default())),
+            (Value::kw("label"), Value::str(snapshot.label.clone())),
+            (
+                Value::kw("created-at"),
+                Value::Instant(snapshot.created_at_ms),
+            ),
+            (
+                Value::kw("modified-at"),
+                Value::Instant(snapshot.created_at_ms),
+            ),
+            (Value::kw("created-by"), Value::str("user")),
+        ])))
+    })
+}
+
+fn quota_reached(target: &str, quote: i64, count: i64) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("restriction")),
+        (Value::kw("code"), Value::kw("max-quote-reached")),
+        (Value::kw("target"), Value::str(target)),
+        (Value::kw("quote"), Value::Integer(quote)),
+        (Value::kw("count"), Value::Integer(count)),
+    ]))
+}
+
+/// `fsnap/create!` default label: `snapshot-<ISO instant>` with `T`, `:` and
+/// `.` replaced by `-`. Milliseconds only; a whole second omits the fraction.
+fn snapshot_label(now_ms: i64) -> String {
+    let seconds = now_ms.div_euclid(1000);
+    let millis = now_ms.rem_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let rem = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let mut label = format!(
+        "snapshot-{year:04}-{month:02}-{day:02}-{:02}-{:02}-{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    );
+    if millis != 0 {
+        use std::fmt::Write as _;
+        let _ = write!(label, "-{millis:03}");
+    }
+    label
+}
+
+/// Days since 1970-01-01 to a proleptic Gregorian date.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 async fn check_edition(
     store: &dyn SnapshotStore,
     profile_id: Uuid,
@@ -517,4 +721,26 @@ fn system_now_ms() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snapshot_label;
+
+    #[test]
+    fn snapshot_label_matches_the_clojure_fold() {
+        assert_eq!(snapshot_label(0), "snapshot-1970-01-01-00-00-00");
+        assert_eq!(
+            snapshot_label(1_700_000_000_000),
+            "snapshot-2023-11-14-22-13-20"
+        );
+    }
+
+    #[test]
+    fn snapshot_label_keeps_milliseconds_and_leap_days() {
+        assert_eq!(
+            snapshot_label(1_709_208_000_123),
+            "snapshot-2024-02-29-12-00-00-123"
+        );
+    }
 }

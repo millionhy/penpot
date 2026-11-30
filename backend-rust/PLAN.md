@@ -1493,7 +1493,12 @@ stored ZIP 写入器打包，存 `tempfile` 桶 30 分钟并回
 有其它成员回 `validation/owner-teams-with-people` 并带全部团队 id；
 成功时单事务锁 profile、复查成员数、立即软删、入队 `delete-object`
 并清全部 session，HTTP 回 204 且清 cookie。Nitrate/admin-console
-清理未移植。下一步补快照创建/恢复；`clone-template` 仍依赖 binfile。
+清理未移植。M104 补了 `create-file-snapshot`：先验编辑权限，按
+`quotes-snapshots-per-file/team` 查两份 live user 快照计数，超限回
+`restriction/max-quote-reached`；读取并 realize 当前文件后用
+`fdata::encode` 编码，单事务写 `file_change` 与 `file_data`，
+缺省 label 为 `snapshot-<毫秒时间>`。下一步补快照恢复；
+`clone-template` 仍依赖 binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

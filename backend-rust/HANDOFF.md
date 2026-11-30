@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.201 为 M103 删除账户；§7.200 为 M102 字体家族下载 |
+| 最新记录 | §7.202 为 M104 创建文件快照；§7.201 为 M103 删除账户 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -155,6 +155,8 @@
 | 阶段 B（M102） | **M102 ✅（2026-12-01）**：`download-font-family`。按 font-id 取全部 live variant（跨团队，与 Clojure 一致），用第一条的 team 做读权限检查；每个变体按 TTF/OTF/WOFF2/WOFF 取文件，读字节后用自写的 stored-method ZIP 写入器（local header + central directory + EOCD，CRC-32 自实现，文件名 UTF-8 标志）打包，存 `tempfile` 桶 30 分钟并回 `{id, uri, name}`。rpc 路由 4 条 + zipfile 单元 2 条；workspace 1046 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.200。已知偏差：不支持 ZIP64、条目不写修改时间、组织 owner 读兜底未接，未跑对象存储 live |
 
 | 阶段 B（M103） | **M103 ✅（2026-12-01）**：`delete-profile`。`owned_teams` 按 `sql:owned-teams` 计数；有其它成员回 `validation/owner-teams-with-people`，`context.teams` 带全部 owned team id。成功路径单事务锁 profile、复查成员、立即写 `deleted_at`、同事务入队 `delete-object` 并删除全部 `http_session_v2`；响应 204 并清 cookie。rpc 3 条新测试 + pg 1 条 `#[ignore]` live；workspace 1048 passed + 67 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.201。已知偏差：Nitrate/admin-console 清理未移植；live 用例因未设 `PENPOT_TEST_DATABASE_URL` 未跑 |
+
+| 阶段 B（M104） | **M104 ✅（2026-12-01）**：`create-file-snapshot`。编辑权限 → `file_bundle` → 两份 live user 快照配额（`max-quote-reached` 带 target/quote/count）→ 解码并 realize → `fdata::encode` → 单事务写 `file_change` 与 `file_data`（`type = snapshot`、`backend = db`）。缺省 label 为 `snapshot-<毫秒时间>`；server 装配两条配额键。rpc 6 条路由 + 2 条标签单测 + pg 1 条 `#[ignore]` live；workspace 1056 passed + 68 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.202。已知偏差：`usage_quote` 档位覆盖、`file.migrations` 来源与 `session_id` 未接；配额计数同时看两列，Clojure 只数 `file_change.data`；live 未跑 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

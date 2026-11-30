@@ -723,6 +723,14 @@ fn register_file_commands(
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
         .with_blob_store(blob_store)
+        .with_snapshot_quota(
+            config
+                .i64("quotes-snapshots-per-file")
+                .unwrap_or(i64::from(i32::MAX)),
+            config
+                .i64("quotes-snapshots-per-team")
+                .unwrap_or(i64::from(i32::MAX)),
+        )
         .register(registry);
     let font_store: Arc<dyn FontStore> = Arc::new(PgFontStore::new(database.clone()));
     FontCommands::new(font_store, deletion_delay)
