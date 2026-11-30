@@ -39,6 +39,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `[:width 100]` of `thumbnail-options`.
 const THUMBNAIL_SIZE: u32 = 100;
+/// `:profile-thumbnail` width and height.
+const PROFILE_PHOTO_SIZE: u32 = 256;
 /// `[:quality 85]` of `thumbnail-options`.
 const THUMBNAIL_QUALITY: u8 = 85;
 /// `ImageMagick`'s `MAGICK_AREA_LIMIT` default (`128MP`). The decoder
@@ -397,6 +399,54 @@ fn jpeg_thumbnail(image: &image::DynamicImage) -> Result<Vec<u8>, Cause> {
     Ok(bytes)
 }
 
+/// Render the 256x256 profile avatar like `:profile-thumbnail`:
+/// `-thumbnail 256x256^` scales to cover, then `-extent` crops the center.
+///
+/// # Errors
+///
+/// Fails when `bytes` is not a decodable image of `mtype`.
+pub fn profile_thumbnail(bytes: &[u8], mtype: &str) -> Result<Vec<u8>, Cause> {
+    let Some(format) = expected_format(mtype) else {
+        return Err(invalid_image());
+    };
+    let decoded =
+        image::load_from_memory_with_format(bytes, format).map_err(|_| invalid_image())?;
+    let width = decoded.width().max(1);
+    let height = decoded.height().max(1);
+    let shortest = width.min(height);
+    let scale = f64::from(PROFILE_PHOTO_SIZE) / f64::from(shortest);
+    let target_width = profile_side(width, scale);
+    let target_height = profile_side(height, scale);
+    let rgb = decoded.to_rgb8();
+    let resized = image::imageops::resize(
+        &rgb,
+        target_width,
+        target_height,
+        image::imageops::FilterType::Triangle,
+    );
+    let left = (target_width - PROFILE_PHOTO_SIZE) / 2;
+    let top = (target_height - PROFILE_PHOTO_SIZE) / 2;
+    let cropped =
+        image::imageops::crop_imm(&resized, left, top, PROFILE_PHOTO_SIZE, PROFILE_PHOTO_SIZE)
+            .to_image();
+    let mut out = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, THUMBNAIL_QUALITY);
+    encoder
+        .encode_image(&cropped)
+        .map_err(|_| invalid_image())?;
+    Ok(out)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the shortest side scales to 256, so the value stays in 256.."
+)]
+fn profile_side(side: u32, scale: f64) -> u32 {
+    ((f64::from(side) * scale).round() as u32).max(PROFILE_PHOTO_SIZE)
+}
+
 fn invalid_image() -> Cause {
     cause(
         "validation",
@@ -667,6 +717,32 @@ mod tests {
         let decoded = image::load_from_memory_with_format(&thumbnail, ImageFormat::Jpeg)
             .expect("jpeg thumbnail");
         assert_eq!((decoded.width(), decoded.height()), (100, 50));
+    }
+
+    #[test]
+    fn profile_photo_is_cropped_to_a_256_square_jpeg() {
+        for (width, height) in [(400, 300), (120, 480), (256, 256)] {
+            let thumbnail = profile_thumbnail(&png(width, height), "image/png").expect("avatar");
+            let decoded = image::load_from_memory_with_format(&thumbnail, ImageFormat::Jpeg)
+                .expect("jpeg avatar");
+            assert_eq!(
+                (decoded.width(), decoded.height()),
+                (256, 256),
+                "{width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_photo_rejects_unknown_and_undecodable_input() {
+        let error = profile_thumbnail(b"<svg/>", "image/svg+xml").expect_err("svg");
+        let data = error.data().expect("error data");
+        assert_eq!(
+            data.get_kw("code")
+                .and_then(crate::transit::Value::as_keyword),
+            Some("invalid-image")
+        );
+        assert!(profile_thumbnail(b"not an image", "image/png").is_err());
     }
 
     #[test]

@@ -49,7 +49,7 @@ use rpc::commands::files::{
 };
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
-use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
+use rpc::commands::profile::{ProfileCommands, ProfileMediaStore, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::{ProjectCommands, ProjectStore};
 use rpc::commands::recovery::{RecoveryCommands, RecoveryOptions};
 use rpc::commands::registration::{RegistrationCommands, RegistrationOptions};
@@ -101,6 +101,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     db::sqlx::query("SELECT 1").execute(database.pool()).await?;
     let storage_blobs = file_blob_store(&config, &database).await?;
     let blob_store: Arc<dyn FileBlobStore> = storage_blobs.clone();
+    let profile_media: Arc<dyn ProfileMediaStore> = storage_blobs.clone();
     let media_store: Arc<dyn FileMediaStore> = storage_blobs;
 
     let token = Token::new(secret)?;
@@ -191,7 +192,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     register_templates(&mut registry)?;
 
-    register_profile_commands(&mut registry, &database, &config);
+    register_profile_commands(&mut registry, &database, &config, profile_media);
     register_email_change_commands(&mut registry, &database, &config, token.clone());
     register_access_token_commands(&mut registry, &database, token.clone());
     register_comment_commands(&mut registry, &database);
@@ -459,7 +460,12 @@ fn read_domain_file(path: Option<&str>) -> BTreeSet<String> {
     }
 }
 
-fn register_profile_commands(registry: &mut Registry, database: &Database, config: &Config) {
+fn register_profile_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    media: Arc<dyn ProfileMediaStore>,
+) {
     let max_size = config
         .i64("profile-props-max-size")
         .and_then(|value| usize::try_from(value).ok())
@@ -470,6 +476,7 @@ fn register_profile_commands(registry: &mut Registry, database: &Database, confi
         config.public_uri(),
         config.tenant(),
     )
+    .with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE)
     .register(registry);
 }
 
@@ -724,6 +731,25 @@ impl FileBlobStore for StorageFileBlobs {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("storage object {id} is not readable"))
+    }
+}
+
+#[async_trait::async_trait]
+impl ProfileMediaStore for StorageFileBlobs {
+    async fn put_profile_photo(&self, content: Vec<u8>) -> Result<Uuid, String> {
+        let content = Content::bytes(content);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::Profile, "image/jpeg").with_hash(hash);
+        let params = PutParams::new(content, metadata)
+            .touch(true)
+            .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
     }
 }
 

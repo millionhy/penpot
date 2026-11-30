@@ -1913,10 +1913,10 @@ fn get_file_object_thumbnails(store: Arc<dyn FileStore>, ctx: CommandContext) ->
 }
 
 /// One parsed `media.v/schema:upload` value.
-struct ThumbnailUpload {
-    size: i64,
-    mtype: String,
-    bytes: Vec<u8>,
+pub(crate) struct ThumbnailUpload {
+    pub(crate) size: i64,
+    pub(crate) mtype: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// `::create-file-thumbnail`: store the grid image and upsert its row.
@@ -2637,7 +2637,7 @@ fn media_object_response(row: FileMediaObjectRow) -> Value {
 
 /// Read the `filename`, `size`, `mtype` and `path` of one multipart media
 /// part. `path` carries the file bytes from the router's form-data parser.
-fn parse_thumbnail_upload(value: Option<&Value>) -> Result<ThumbnailUpload, Cause> {
+pub(crate) fn parse_thumbnail_upload(value: Option<&Value>) -> Result<ThumbnailUpload, Cause> {
     let Some(upload) = value.and_then(Value::as_map) else {
         return Err(params_validation());
     };
@@ -2690,7 +2690,10 @@ fn validate_media_type(upload: &ThumbnailUpload) -> Result<(), Cause> {
 }
 
 /// `media.v/validate-media-size!`.
-fn validate_media_size(upload: &ThumbnailUpload, media_max_file_size: usize) -> Result<(), Cause> {
+pub(crate) fn validate_media_size(
+    upload: &ThumbnailUpload,
+    media_max_file_size: usize,
+) -> Result<(), Cause> {
     let max_size = i64::try_from(media_max_file_size).unwrap_or(i64::MAX);
     if upload.size > max_size {
         return Err(cause(

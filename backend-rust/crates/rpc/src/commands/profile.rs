@@ -8,6 +8,10 @@
 //!
 //! `update-profile-password` also queues the `password-changed` notice inside
 //! the same store transaction as the hash update.
+//!
+//! M89 adds `update-profile-photo` and `delete-profile-photo`. The upload is
+//! decoded, cropped to the 256x256 avatar and stored in the `profile` bucket;
+//! only the resulting object id reaches PostgreSQL.
 
 use std::sync::Arc;
 
@@ -23,7 +27,8 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
-use super::{authentication_required, params_validation, password_changed_mail};
+use super::files::{parse_thumbnail_upload, validate_media_size, DEFAULT_MEDIA_MAX_FILE_SIZE};
+use super::{authentication_required, cause, params_validation, password_changed_mail};
 
 /// `default-props-max-size`: 2 MiB.
 pub const DEFAULT_PROPS_MAX_SIZE: usize = 2 * 1024 * 1024;
@@ -36,6 +41,9 @@ pub const THEME_MAX: usize = 250;
 /// `schema:update-profile-password` bounds.
 pub const PASSWORD_MAX: usize = 500;
 
+/// `media.v/validate-media-type!` set of `update-profile-photo`.
+pub const PROFILE_PHOTO_TYPES: &[&str] = &["image/jpeg", "image/png", "image/webp"];
+
 /// The profile identity needed after a successful password change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasswordChange {
@@ -46,6 +54,13 @@ pub struct PasswordChange {
 /// Renders the `password-changed` mail from the identity the store reads
 /// while it holds the profile row lock.
 pub type PasswordChangedMail<'a> = &'a (dyn Fn(&str, &str) -> Value + Send + Sync);
+
+/// Stores the rendered profile avatar in the `profile` bucket.
+#[async_trait]
+pub trait ProfileMediaStore: Send + Sync {
+    /// Store one JPEG avatar and return its storage object id.
+    async fn put_profile_photo(&self, content: Vec<u8>) -> Result<Uuid, String>;
+}
 
 /// Profile writes. Each method owns the transaction it needs.
 #[async_trait]
@@ -82,15 +97,25 @@ pub trait ProfileSettingsStore: Send + Sync {
         queue: &str,
         now_ms: i64,
     ) -> Result<PasswordChange, Cause>;
+
+    /// Lock the profile, touch the previous photo object and store the new
+    /// `photo_id`; `None` clears it.
+    async fn set_profile_photo(
+        &self,
+        profile_id: Uuid,
+        photo_id: Option<Uuid>,
+    ) -> Result<(), Cause>;
 }
 
-/// Registers the four settings profile writes.
+/// Registers the profile settings and photo writes.
 pub struct ProfileCommands {
     pub store: Arc<dyn ProfileSettingsStore>,
     pub props_max_size: usize,
     public_uri: String,
     queue: String,
     clock: Clock,
+    media: Option<Arc<dyn ProfileMediaStore>>,
+    media_max_file_size: usize,
 }
 
 impl ProfileCommands {
@@ -107,12 +132,26 @@ impl ProfileCommands {
             public_uri: public_uri.trim_end_matches('/').to_owned(),
             queue: format!("{tenant}:default"),
             clock: Arc::new(system_now_ms),
+            media: None,
+            media_max_file_size: DEFAULT_MEDIA_MAX_FILE_SIZE,
         }
     }
 
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Attach the avatar bucket writer and the `media-max-file-size` cap.
+    #[must_use]
+    pub fn with_media(
+        mut self,
+        media: Arc<dyn ProfileMediaStore>,
+        media_max_file_size: usize,
+    ) -> Self {
+        self.media = Some(media);
+        self.media_max_file_size = media_max_file_size;
         self
     }
 
@@ -173,6 +212,27 @@ impl ProfileCommands {
                 ParamKind::Any,
             )])),
         );
+
+        let store = Arc::clone(&self.store);
+        let media = self.media.clone();
+        let media_max_file_size = self.media_max_file_size;
+        registry.register(
+            Command::new("update-profile-photo", move |ctx| {
+                update_profile_photo(Arc::clone(&store), media.clone(), media_max_file_size, ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "file",
+                ParamKind::Any,
+            )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("delete-profile-photo", move |ctx| {
+                delete_profile_photo(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
     }
 }
 
@@ -214,6 +274,54 @@ fn update_profile_password(
                 now_ms,
             )
             .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+fn update_profile_photo(
+    store: Arc<dyn ProfileSettingsStore>,
+    media: Option<Arc<dyn ProfileMediaStore>>,
+    media_max_file_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let upload = parse_thumbnail_upload(ctx.param("file"))?;
+        if !PROFILE_PHOTO_TYPES.contains(&upload.mtype.as_str()) {
+            return Err(cause(
+                "validation",
+                "media-type-not-allowed",
+                Some("the uploaded media type is not allowed"),
+            ));
+        }
+        validate_media_size(&upload, media_max_file_size)?;
+        let Some(media) = media else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("profile photo storage is not configured"),
+            ));
+        };
+        let thumbnail = crate::media::profile_thumbnail(&upload.bytes, &upload.mtype)?;
+        let photo_id = media.put_profile_photo(thumbnail).await.map_err(|_| {
+            cause(
+                "internal",
+                "media-storage-write-failed",
+                Some("the profile photo could not be stored"),
+            )
+        })?;
+        store.set_profile_photo(profile_id, Some(photo_id)).await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+fn delete_profile_photo(
+    store: Arc<dyn ProfileSettingsStore>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        store.set_profile_photo(profile_id, None).await?;
         Ok(CommandResult::empty())
     })
 }

@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.187 本轮（2026-12-01，第一百八十六批：backend-rust M89 头像上传与删除）
+
+- 目标：补齐 `update-profile-photo` 与 `delete-profile-photo` 两个
+  RPC，让设置页可以改头像。
+- rpc：新增 `ProfileMediaStore`（写入头像桶并返回对象 id）与
+  `ProfileSettingsStore::set_profile_photo`（锁 profile、touch 旧
+  `photo_id`、写新 id 或置空）。上传只接受 JPEG、PNG、WebP，先做
+  `validate-media-type!` 与 `validate-media-size!`；没有装配媒体存储时
+  回 `restriction/media-storage-unsupported`。
+- 图像：`media::profile_thumbnail` 解码原图，按短边缩放到 256，再从中
+  心裁成 256x256，JPEG 质量 85；等价于 Clojure 的
+  `:profile-thumbnail` 选项。
+- 复用：`ThumbnailUpload`、`parse_thumbnail_upload` 与
+  `validate_media_size` 从 `files` 命令改为 crate 内可见，避免两套
+  上传解析。
+- PG：`PgProfileSettingsStore::set_profile_photo` 在一个事务里
+  `FOR UPDATE` 读 profile，touch 旧对象后写回新值；删除时把
+  `photo_id` 置空。
+- server：`StorageFileBlobs` 同时实现 `ProfileMediaStore`，写
+  `Bucket::Profile`，内容为 `image/jpeg`，带 hash、touch 与去重。
+- 测试：rpc 新增 4 条路由测试（上传后 256x256 JPEG 并链接、拒 GIF 与
+  超限、无媒体存储、删除置空），media 新增 2 条（三种长宽比裁剪、非法
+  输入）；profile 测试 13 passed；workspace 977 passed + 66 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：没有移植 EXIF 方向与 ICC 元数据；重编码会丢掉原图元数据；
+  头像对象与图片压缩细节未和 ImageMagick 做逐字节对比。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.185 本轮（2026-12-01，第一百八十四批：backend-rust M87 file-gc 读存储后端）
 
 - 目标：让 `file-gc` 处理 `offload-file-data` 搬进对象存储的

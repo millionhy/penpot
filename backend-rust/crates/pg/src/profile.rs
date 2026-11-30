@@ -210,6 +210,42 @@ impl PgProfileSettingsStore {
 
 #[async_trait]
 impl ProfileSettingsStore for PgProfileSettingsStore {
+    async fn set_profile_photo(
+        &self,
+        profile_id: Uuid,
+        photo_id: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT photo_id FROM profile \
+              WHERE id = $1 AND deleted_at IS NULL \
+              FOR UPDATE",
+        )
+        .bind(profile_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(profile_not_found());
+        };
+        let previous: Option<Uuid> = row.try_get("photo_id").map_err(db::map_sqlx)?;
+        if let Some(previous) = previous {
+            sqlx::query("UPDATE storage_object SET touched_at = now() WHERE id = $1")
+                .bind(previous)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        sqlx::query("UPDATE profile SET photo_id = $2 WHERE id = $1")
+            .bind(profile_id)
+            .bind(photo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
     async fn update_profile(
         &self,
         profile_id: Uuid,

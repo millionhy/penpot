@@ -11,7 +11,7 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD,
 };
 use rpc::commands::profile::{
-    merge_profile_props, validate_new_password, PasswordChange, ProfileCommands,
+    merge_profile_props, validate_new_password, PasswordChange, ProfileCommands, ProfileMediaStore,
     ProfileSettingsStore,
 };
 use rpc::errors::Cause;
@@ -32,6 +32,8 @@ const TEAM: Uuid = Uuid::from_u128(3);
 const PROJECT: Uuid = Uuid::from_u128(4);
 
 const PROPS_LIMIT: usize = 4096;
+const MEDIA_LIMIT: usize = rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE;
+const PHOTO: Uuid = Uuid::from_u128(9);
 
 fn profile() -> AuthProfile {
     AuthProfile {
@@ -113,6 +115,9 @@ enum Call {
         old_password: Option<String>,
         new_password: String,
         current_auth_session: Option<Uuid>,
+    },
+    SetPhoto {
+        photo_id: Option<Uuid>,
     },
 }
 
@@ -224,9 +229,44 @@ impl ProfileSettingsStore for Settings {
             fullname: state.profile.fullname.clone(),
         })
     }
+
+    async fn set_profile_photo(
+        &self,
+        profile_id: Uuid,
+        photo_id: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        let mut state = self.state.lock().expect("state");
+        assert_eq!(profile_id, PROFILE);
+        state.calls.push(Call::SetPhoto { photo_id });
+        state.profile.photo_id = photo_id;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Photos {
+    contents: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Photos {
+    fn contents(&self) -> Vec<Vec<u8>> {
+        self.contents.lock().expect("photos").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl ProfileMediaStore for Photos {
+    async fn put_profile_photo(&self, content: Vec<u8>) -> Result<Uuid, String> {
+        self.contents.lock().expect("photos").push(content);
+        Ok(PHOTO)
+    }
 }
 
 fn app() -> (Router, Arc<Settings>) {
+    app_with(None)
+}
+
+fn app_with(media: Option<Arc<dyn ProfileMediaStore>>) -> (Router, Arc<Settings>) {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -240,14 +280,17 @@ fn app() -> (Router, Arc<Settings>) {
     }
     .register(&mut registry);
     let settings = Arc::new(Settings::new());
-    ProfileCommands::new(
+    let mut commands = ProfileCommands::new(
         settings.clone(),
         PROPS_LIMIT,
         "https://penpot.example",
         "acme",
     )
-    .with_clock(Arc::new(|| NOW))
-    .register(&mut registry);
+    .with_clock(Arc::new(|| NOW));
+    if let Some(media) = media {
+        commands = commands.with_media(media, MEDIA_LIMIT);
+    }
+    commands.register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -657,6 +700,8 @@ async fn unauthenticated_profile_writes_need_a_session() {
                 Value::map([(Value::kw("renderer"), Value::kw("svg"))]),
             )]),
         ),
+        ("/api/main/methods/update-profile-photo", Value::map([])),
+        ("/api/main/methods/delete-profile-photo", Value::map([])),
     ] {
         let response = send(&router, post(uri, None, params)).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
@@ -667,4 +712,146 @@ async fn unauthenticated_profile_writes_need_a_session() {
         );
     }
     assert!(settings.calls().is_empty());
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([
+            u8::try_from(x % 256).expect("modulo 256 fits a byte"),
+            u8::try_from(y % 256).expect("modulo 256 fits a byte"),
+            96,
+        ])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    bytes
+}
+
+fn photo_upload(mtype: &str, size: i64, bytes: Vec<u8>) -> Value {
+    Value::map([
+        (Value::kw("filename"), Value::str("avatar.png")),
+        (Value::kw("size"), Value::Integer(size)),
+        (Value::kw("mtype"), Value::str(mtype)),
+        (Value::kw("path"), Value::Binary(bytes)),
+    ])
+}
+
+#[tokio::test]
+async fn update_profile_photo_stores_a_256_square_jpeg_and_links_it() {
+    let photos = Arc::new(Photos::default());
+    let (router, settings) = app_with(Some(photos.clone()));
+    let cookie = login_cookie(&router).await;
+    let bytes = png(400, 300);
+    let size = i64::try_from(bytes.len()).expect("size");
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-photo",
+            Some(&cookie),
+            Value::map([(Value::kw("file"), photo_upload("image/png", size, bytes))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        settings.calls(),
+        vec![Call::SetPhoto {
+            photo_id: Some(PHOTO)
+        }]
+    );
+    let contents = photos.contents();
+    assert_eq!(contents.len(), 1);
+    let decoded = image::load_from_memory_with_format(&contents[0], image::ImageFormat::Jpeg)
+        .expect("jpeg avatar");
+    assert_eq!((decoded.width(), decoded.height()), (256, 256));
+}
+
+#[tokio::test]
+async fn update_profile_photo_rejects_unsupported_types_and_oversized_files() {
+    let photos = Arc::new(Photos::default());
+    let (router, settings) = app_with(Some(photos.clone()));
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-photo",
+            Some(&cookie),
+            Value::map([(
+                Value::kw("file"),
+                photo_upload("image/gif", 4, b"GIF;".to_vec()),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("media-type-not-allowed"));
+
+    let over = i64::try_from(MEDIA_LIMIT + 1).expect("limit");
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-photo",
+            Some(&cookie),
+            Value::map([(
+                Value::kw("file"),
+                photo_upload("image/png", over, png(8, 8)),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("media-max-file-size-reached")
+    );
+
+    assert!(settings.calls().is_empty());
+    assert!(photos.contents().is_empty());
+}
+
+#[tokio::test]
+async fn profile_photo_upload_needs_a_configured_media_store() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    let bytes = png(16, 16);
+    let size = i64::try_from(bytes.len()).expect("size");
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile-photo",
+            Some(&cookie),
+            Value::map([(Value::kw("file"), photo_upload("image/png", size, bytes))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("media-storage-unsupported")
+    );
+    assert!(settings.calls().is_empty());
+}
+
+#[tokio::test]
+async fn delete_profile_photo_clears_the_link() {
+    let (router, settings) = app();
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-profile-photo",
+            Some(&cookie),
+            Value::map([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(settings.calls(), vec![Call::SetPhoto { photo_id: None }]);
 }

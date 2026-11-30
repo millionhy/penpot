@@ -126,6 +126,8 @@
 
 | 阶段 B（M88） | **M88 ✅（2026-12-01）**：fdata 写入器。`fressian::encode` 覆盖 map/set/vector/keyword/symbol/uuid/instant/char/uri/binary 与 pointer-map、objects-map，不写可选缓存；list 类统一写 `clj/vector` 以免向量变 list。`fdata::encode` 用 zstd 级别 3 压成 v4 blob，超限拒绝。fdata 23 passed；fmt/clippy 全绿；记录见 `rewrite.md` §7.186。已知偏差：未做 JVM 字节级互读；decimal/cmap/quoted/with-meta/path-data 不编码 |
 
+| 阶段 B（M89） | **M89 ✅（2026-12-01）**：头像上传与删除。新增 `ProfileMediaStore` 与 `ProfileSettingsStore::set_profile_photo`；`update-profile-photo` 只收 JPEG/PNG/WebP，按短边缩放后中心裁成 256x256 JPEG（质量 85）写 `profile` 桶，`delete-profile-photo` 置空 `photo_id`。PG 事务先锁 profile，touch 旧对象再写新 id。rpc 4 条 + media 2 条新测试；profile 13 passed；workspace 977 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.187。已知偏差：未移植 EXIF 方向/ICC，重编码会丢元数据，未与 ImageMagick 逐字节对比 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

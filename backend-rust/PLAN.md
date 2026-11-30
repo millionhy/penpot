@@ -1440,6 +1440,11 @@ binfile 清理与已删组件（两者都要重写 blob，待编码器）。
 M88 补了编码器：`fressian::encode` 覆盖文件数据用到的类型，
 `fdata::encode` 产出 v4（zstd）blob。下一步接 `create-file`
 与数据写回。
+M89 补了头像：`update-profile-photo` 校验 JPEG/PNG/WebP 与大小，
+按短边缩放后中心裁成 256x256 JPEG 写进 `profile` 桶；
+`delete-profile-photo` 清空 `profile.photo_id`。PG 侧先锁 profile，
+touch 旧对象再写新值，交给 storage GC 回收。下一步补
+`create-file`（编码器已就绪）与 `move-project`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
