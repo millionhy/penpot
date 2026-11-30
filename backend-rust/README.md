@@ -552,7 +552,7 @@ backend-rust/
     ├── ws/               ✅ msgbus、消息多态、axum WebSocket、Redis 适配器
     ├── rpc/              ✅ axum 服务：路由 + 中间件管道 + Registry；鉴权接 session（存储走 trait）
     ├── password/         ✅ buddy argon2id 六段编码校验与派生（测试/夹具用）
-    ├── server/           ✅ 可运行服务：registry + PG + TokenResolver；M69 起带 worker 运行时
+    ├── server/           ✅ 可运行服务：registry + PG + TokenResolver；M69 起带 worker 运行时，M71 起挂 /ws/notifications
     ├── httpclient/       ✅ SSRF 校验（地址固定）与 4s POST 传输，可替换 Transport
     ├── mailer/           ✅ SMTP/MIME、TLS/STARTTLS、AUTH PLAIN/LOGIN，可替换 Transport
     ├── fdata/            ✅ 只读 blob 解码：v1/v3/v4/v5 + Fressian 子集 + pointer/objects map

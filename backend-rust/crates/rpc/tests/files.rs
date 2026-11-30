@@ -27,6 +27,7 @@ use rpc::commands::snapshots::{
     SnapshotBundleRow, SnapshotCommands, SnapshotRef, SnapshotRow, SnapshotStore,
 };
 use rpc::errors::Cause;
+use rpc::notify::{NoopNotifier, Notifier};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
@@ -1367,6 +1368,43 @@ fn profile() -> AuthProfile {
     }
 }
 
+/// Captures the notifications a command publishes.
+#[derive(Default)]
+struct Published {
+    messages: Mutex<Vec<(Uuid, Map)>>,
+}
+
+impl Published {
+    fn messages(&self) -> Vec<(Uuid, Map)> {
+        self.messages.lock().expect("messages").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Notifier for Published {
+    async fn publish(&self, topic: Uuid, message: Map) {
+        self.messages
+            .lock()
+            .expect("messages")
+            .push((topic, message));
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "router test fixture")]
+fn app_with_notifier(files: Files, projects: Projects, notifier: Arc<dyn Notifier>) -> Router {
+    app_full(
+        files,
+        projects,
+        None,
+        None,
+        None,
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+        notifier,
+    )
+}
+
 fn app(files: Files, projects: Projects) -> Router {
     app_with_blobs(files, projects, None)
 }
@@ -1429,6 +1467,31 @@ fn app_with_media_and_fetch(
     public_uri: &str,
     media_max_file_size: usize,
 ) -> Router {
+    app_full(
+        files,
+        projects,
+        blobs,
+        media,
+        fetch,
+        enabled_features,
+        public_uri,
+        media_max_file_size,
+        Arc::new(NoopNotifier),
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "router test fixture")]
+fn app_full(
+    files: Files,
+    projects: Projects,
+    blobs: Option<Arc<dyn FileBlobStore>>,
+    media: Option<Arc<dyn FileMediaStore>>,
+    fetch: Option<Arc<dyn BinaryTransport>>,
+    enabled_features: BTreeSet<String>,
+    public_uri: &str,
+    media_max_file_size: usize,
+    notifier: Arc<dyn Notifier>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -1452,6 +1515,7 @@ fn app_with_media_and_fetch(
     .with_enabled_features(enabled_features)
     .with_public_uri(public_uri)
     .with_media_max_file_size(media_max_file_size)
+    .with_notifier(notifier)
     .with_clock(Arc::new(|| NOW));
     let mut library = LibraryCommands::new(library_store, projects).with_clock(Arc::new(|| NOW));
     if let Some(blobs) = blobs.clone() {
@@ -1725,6 +1789,34 @@ async fn delete_file_schedules_the_object_task_and_answers_empty() {
             queue: format!("{TENANT}:default"),
         }]
     );
+}
+
+#[tokio::test]
+async fn delete_file_publishes_file_deleted() {
+    let notifier = Arc::new(Published::default());
+    let router = app_with_notifier(Files::editor(), Projects::same_team(), notifier.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let messages = notifier.messages();
+    assert_eq!(messages.len(), 1);
+    let (topic, message) = &messages[0];
+    assert_eq!(*topic, FILE_A);
+    assert_eq!(
+        message.get_kw("type").and_then(Value::as_keyword),
+        Some("file-deleted")
+    );
+    assert_eq!(message.get_kw("file-id"), Some(&Value::Uuid(FILE_A)));
+    assert_eq!(message.get_kw("profile-id"), Some(&Value::Uuid(PROFILE)));
 }
 
 #[tokio::test]

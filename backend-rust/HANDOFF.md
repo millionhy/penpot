@@ -92,6 +92,8 @@
 
 | 阶段 B（M71） | **M71 ✅（2026-11-30）**：WebSocket 通知纵切。`ws::WebSocketAuth::profile` 改 async；`server` 新增 `ws_runtime`，`SocketAuth` 复用 RPC 的 `TokenResolver`（cookie/Bearer/session 行检查一致，`session-id` 只当标签页连接 id），`SocketAccess` 用 `TeamStore::team_permissions` 与 `FileStore::file_permissions` 判读权限。`build_notifications_router` 连 Redis 建 `RedisBusClient`，连不上打印警告并退回 `InMemoryBus`，再与 RPC 路由 merge。server 2 条路由单测（400/401，不触库）；workspace 902 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.169。已知偏差：`file_permissions` 不排除软删文件、组织 id 恒 nil、审计与连接指标未接 |
 
+| 阶段 B（M72） | **M72 ✅（2026-12-01）**：实时通知发布端。`rpc::notify` 新增 `Notifier`/`NoopNotifier`/`message`；`TeamCommands`、`FileCommands` 提供 `with_notifier`，默认丢弃。团队写命令发布 `:team-role-change`（角色变更与 owner 转让）和 `:team-membership-change :change :removed`（先读团队名），文件删除发布 `:file-deleted`。发布放在写成功之后，回滚不广播。`server::ws_runtime` 新增 `BusNotifier`；`notifications_bus` 先建一条 bus，WebSocket router 与 RPC 命令共用，`build_notifications_router` 改同步并接收 bus。rpc teams 4 条 + files 1 条 + server 1 条；workspace 908 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.170。已知偏差：组织 owner 移除降级 viewer 的 Nitrate 分支、审计与前端 F8 客户端未接 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

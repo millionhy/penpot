@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::auth::Clock;
 use crate::commands::projects::RoleFlags;
 use crate::context::CommandContext;
+use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
@@ -295,6 +296,7 @@ pub struct TeamCommands {
     queue: String,
     deletion_delay_ms: i64,
     clock: Clock,
+    notifier: Arc<dyn Notifier>,
 }
 
 impl TeamCommands {
@@ -305,12 +307,20 @@ impl TeamCommands {
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             clock: Arc::new(system_now_ms),
+            notifier: Arc::new(NoopNotifier),
         }
     }
 
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Publish member and role changes to the msgbus.
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = notifier;
         self
     }
 
@@ -446,9 +456,10 @@ impl TeamCommands {
         );
 
         let store = Arc::clone(&self.store);
+        let notifier = Arc::clone(&self.notifier);
         registry.register(
             Command::new("update-team-member-role", move |ctx| {
-                update_team_member_role(Arc::clone(&store), ctx)
+                update_team_member_role(Arc::clone(&store), Arc::clone(&notifier), ctx)
             })
             .params(ParamSchema::new([
                 ParamSpec::required("team-id", ParamKind::Uuid),
@@ -458,9 +469,10 @@ impl TeamCommands {
         );
 
         let store = Arc::clone(&self.store);
+        let notifier = Arc::clone(&self.notifier);
         registry.register(
             Command::new("delete-team-member", move |ctx| {
-                delete_team_member(Arc::clone(&store), ctx)
+                delete_team_member(Arc::clone(&store), Arc::clone(&notifier), ctx)
             })
             .params(ParamSchema::new([
                 ParamSpec::required("team-id", ParamKind::Uuid),
@@ -469,13 +481,15 @@ impl TeamCommands {
         );
 
         let store = Arc::clone(&self.store);
+        let notifier = Arc::clone(&self.notifier);
         registry.register(
-            Command::new("leave-team", move |ctx| leave_team(Arc::clone(&store), ctx)).params(
-                ParamSchema::new([
-                    ParamSpec::required("id", ParamKind::Uuid),
-                    ParamSpec::optional("reassign-to", ParamKind::Uuid),
-                ]),
-            ),
+            Command::new("leave-team", move |ctx| {
+                leave_team(Arc::clone(&store), Arc::clone(&notifier), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::optional("reassign-to", ParamKind::Uuid),
+            ])),
         );
 
         let store = Arc::clone(&self.store);
@@ -705,7 +719,11 @@ fn delete_team(
     })
 }
 
-fn update_team_member_role(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+fn update_team_member_role(
+    store: Arc<dyn TeamStore>,
+    notifier: Arc<dyn Notifier>,
+    ctx: CommandContext,
+) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let team_id = required_uuid(&ctx, "team-id")?;
@@ -732,11 +750,28 @@ fn update_team_member_role(store: Arc<dyn TeamStore>, ctx: CommandContext) -> Ha
         store
             .set_team_member_role(team_id, member_id, role, clear_owner_for)
             .await?;
+        // Clojure publishes inside the transaction; publishing after the
+        // write commits avoids announcing a role change that rolled back.
+        notifier
+            .publish(
+                member_id,
+                notify::message([
+                    (Value::kw("type"), Value::kw("team-role-change")),
+                    (Value::kw("topic"), Value::str(member_id.to_string())),
+                    (Value::kw("team-id"), Value::Uuid(team_id)),
+                    (Value::kw("role"), Value::kw(role.name())),
+                ]),
+            )
+            .await;
         Ok(CommandResult::empty())
     })
 }
 
-fn delete_team_member(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+fn delete_team_member(
+    store: Arc<dyn TeamStore>,
+    notifier: Arc<dyn Notifier>,
+    ctx: CommandContext,
+) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let team_id = required_uuid(&ctx, "team-id")?;
@@ -756,12 +791,32 @@ fn delete_team_member(store: Arc<dyn TeamStore>, ctx: CommandContext) -> Handler
         if member.is_owner && !flags.is_owner {
             return Err(validation("cant-remove-owner"));
         }
+        let team_name = store
+            .team_detail(profile_id, team_id)
+            .await?
+            .map(|team| team.name)
+            .unwrap_or_default();
         store.remove_team_member(team_id, member_id).await?;
+        notifier
+            .publish(
+                member_id,
+                notify::message([
+                    (Value::kw("type"), Value::kw("team-membership-change")),
+                    (Value::kw("change"), Value::kw("removed")),
+                    (Value::kw("team-id"), Value::Uuid(team_id)),
+                    (Value::kw("team-name"), Value::str(team_name)),
+                ]),
+            )
+            .await;
         Ok(CommandResult::empty())
     })
 }
 
-fn leave_team(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+fn leave_team(
+    store: Arc<dyn TeamStore>,
+    notifier: Arc<dyn Notifier>,
+    ctx: CommandContext,
+) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let team_id = required_uuid(&ctx, "id")?;
@@ -789,6 +844,19 @@ fn leave_team(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
         }
 
         store.leave_team(team_id, profile_id, transfer).await?;
+        if let Some(target) = transfer {
+            notifier
+                .publish(
+                    target,
+                    notify::message([
+                        (Value::kw("type"), Value::kw("team-role-change")),
+                        (Value::kw("topic"), Value::str(target.to_string())),
+                        (Value::kw("team-id"), Value::Uuid(team_id)),
+                        (Value::kw("role"), Value::kw("owner")),
+                    ]),
+                )
+                .await;
+        }
         Ok(CommandResult::empty())
     })
 }

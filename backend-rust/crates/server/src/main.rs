@@ -149,9 +149,16 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let projects = project_store(&database);
     let deletion_delay = deletion_delay(&config);
+    let bus = ws_runtime::notifications_bus(&config).await;
     ProjectCommands::new(Arc::clone(&projects), config.tenant(), deletion_delay)
         .register(&mut registry);
-    register_team_commands(&mut registry, &database, &config, deletion_delay);
+    register_team_commands(
+        &mut registry,
+        &database,
+        &config,
+        deletion_delay,
+        Arc::clone(&bus),
+    );
     register_invitation_commands(&mut registry, &database, &config, token.clone());
     register_registration_commands(
         &mut registry,
@@ -170,6 +177,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         deletion_delay,
         blob_store,
         media_store,
+        Arc::clone(&bus),
     );
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
 
@@ -180,8 +188,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_access_token_commands(&mut registry, &database, token.clone());
     register_comment_commands(&mut registry, &database);
 
-    let ws_router =
-        ws_runtime::build_notifications_router(&config, &database, token.clone(), &cookie).await;
+    let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
     let options = Options {
         client_header_check: flags.contains("client-header-check-middleware"),
@@ -552,12 +559,14 @@ fn register_team_commands(
     database: &Database,
     config: &Config,
     deletion_delay: std::time::Duration,
+    bus: Arc<dyn ws::RedisBus>,
 ) {
     TeamCommands::new(
         Arc::new(PgTeamStore::new(database.clone())),
         config.tenant(),
         deletion_delay,
     )
+    .with_notifier(Arc::new(ws_runtime::BusNotifier::new(bus)))
     .register(registry);
 }
 
@@ -575,6 +584,7 @@ fn register_file_commands(
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
     media_store: Arc<dyn FileMediaStore>,
+    bus: Arc<dyn ws::RedisBus>,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()));
     FileCommands::new(
@@ -600,6 +610,7 @@ fn register_file_commands(
     )
     .with_public_uri(config.public_uri())
     .with_enabled_features(config::enabled_features(config.flags()))
+    .with_notifier(Arc::new(ws_runtime::BusNotifier::new(bus)))
     .register(registry);
     let viewer_store: Arc<dyn ViewerStore> = store.clone();
     ViewerCommands::new(viewer_store)

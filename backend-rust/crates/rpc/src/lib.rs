@@ -49,6 +49,7 @@ pub mod auth;
 pub mod commands;
 mod context;
 pub mod media;
+pub mod notify;
 pub mod params;
 mod registry;
 pub mod response;
@@ -58,6 +59,7 @@ pub use auth::{
     AccessTokenRecord, AccessTokenStore, AuthOptions, SessionRecord, SessionStore, TokenResolver,
 };
 pub use context::{AuthType, CommandContext, Identity, Module};
+pub use notify::{NoopNotifier, Notifier};
 pub use params::{ParamKind, ParamSchema, ParamSpec, ValidationError};
 pub use registry::{AuthPolicy, Command, Handler, HandlerFuture, Registry};
 pub use response::{CommandBody, CommandResult, SseEvent};

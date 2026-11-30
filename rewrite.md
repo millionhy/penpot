@@ -5737,6 +5737,34 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.170 本轮（2026-12-01，第一百六十九批：backend-rust M72 实时通知发布端）
+
+- 目标：团队与文件写命令在成功后向 msgbus 发布事件，让 M71 的
+  `/ws/notifications` 有真实消息可推。
+- 抽象：`rpc::notify` 新增 `Notifier` trait、`NoopNotifier` 与
+  `message` 辅助函数；`TeamCommands`、`FileCommands` 都加
+  `with_notifier`，默认丢弃，现有测试构造不变。
+- 团队：`update-team-member-role` 向成员 topic 发
+  `:team-role-change`；`delete-team-member` 先读团队名再发
+  `:team-membership-change :change :removed`；`leave-team` 转让
+  owner 时向新 owner 发 `:team-role-change :role :owner`。Clojure
+  在事务内发布，Rust 改在写成功之后发布，避免回滚也广播。
+- 文件：`delete-file` 成功软删后向文件 topic 发 `:file-deleted`
+  （带 `file-id` 与 `profile-id`）。
+- 装配：`server::ws_runtime` 新增 `BusNotifier`；`notifications_bus`
+  先建一条 `RedisBus`，同时交给 WebSocket router 与 RPC 命令，所以
+  单节点与多节点都走同一组主题。`build_notifications_router` 改成
+  同步函数并接收这条 bus。
+- 测试：rpc teams 4 条（角色变更、成员移除、owner 转让、校验失败
+  不发布），files 1 条（`file-deleted`），server 1 条（`BusNotifier`
+  经 `InMemoryBus` 送达）。workspace 908 passed + 61 ignored；fmt 与
+  clippy（all targets, `-D warnings`）通过。
+- 已知偏差：组织 owner 被移除时降级为 viewer 的 Nitrate 分支未接；
+  审计与前端 F8 客户端仍未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

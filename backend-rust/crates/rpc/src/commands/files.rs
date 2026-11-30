@@ -64,6 +64,7 @@ use uuid::Uuid;
 use crate::auth::Clock;
 use crate::context::CommandContext;
 use crate::media;
+use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::{CommandResult, SseEvent};
@@ -626,6 +627,7 @@ pub struct FileCommands {
     upload_max_chunk_size: usize,
     enabled_features: BTreeSet<String>,
     clock: Clock,
+    notifier: Arc<dyn Notifier>,
 }
 
 impl FileCommands {
@@ -650,6 +652,7 @@ impl FileCommands {
             upload_max_chunk_size: DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
             enabled_features: config::enabled_features(&config::FlagSet::default()),
             clock: Arc::new(system_now_ms),
+            notifier: Arc::new(NoopNotifier),
         }
     }
 
@@ -697,6 +700,13 @@ impl FileCommands {
         self
     }
 
+    /// Publish `file-deleted` to the file topic.
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
     /// Globally enabled file features, used by `get-file` compatibility checks.
     #[must_use]
     pub fn with_enabled_features(mut self, features: BTreeSet<String>) -> Self {
@@ -733,11 +743,13 @@ impl FileCommands {
         let clock = Arc::clone(&self.clock);
         let queue = self.queue.clone();
         let deletion_delay_ms = self.deletion_delay_ms;
+        let notifier = Arc::clone(&self.notifier);
         registry.register(
             Command::new("delete-file", move |ctx| {
                 delete_file(
                     Arc::clone(&store),
                     Arc::clone(&clock),
+                    Arc::clone(&notifier),
                     queue.clone(),
                     deletion_delay_ms,
                     ctx,
@@ -1181,6 +1193,7 @@ fn rename_file(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext) -> 
 fn delete_file(
     store: Arc<dyn FileStore>,
     clock: Clock,
+    notifier: Arc<dyn Notifier>,
     queue: String,
     deletion_delay_ms: i64,
     ctx: CommandContext,
@@ -1200,6 +1213,16 @@ fn delete_file(
         {
             return Err(not_found());
         }
+        notifier
+            .publish(
+                file_id,
+                notify::message([
+                    (Value::kw("type"), Value::kw("file-deleted")),
+                    (Value::kw("file-id"), Value::Uuid(file_id)),
+                    (Value::kw("profile-id"), Value::Uuid(profile_id)),
+                ]),
+            )
+            .await;
         Ok(CommandResult::empty())
     })
 }

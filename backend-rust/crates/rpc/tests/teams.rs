@@ -17,11 +17,12 @@ use rpc::commands::teams::{
     TeamRole, TeamStats, TeamStore, TeamUserRow,
 };
 use rpc::errors::Cause;
+use rpc::notify::{NoopNotifier, Notifier};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
 use tower::ServiceExt;
-use transit::Value;
+use transit::{Map, Value};
 use uuid::Uuid;
 
 const NOW: i64 = 1_700_000_000_000;
@@ -423,7 +424,33 @@ fn profile() -> AuthProfile {
     }
 }
 
+/// Captures the notifications a command publishes.
+#[derive(Default)]
+struct Published {
+    messages: Mutex<Vec<(Uuid, Map)>>,
+}
+
+impl Published {
+    fn messages(&self) -> Vec<(Uuid, Map)> {
+        self.messages.lock().expect("messages").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Notifier for Published {
+    async fn publish(&self, topic: Uuid, message: Map) {
+        self.messages
+            .lock()
+            .expect("messages")
+            .push((topic, message));
+    }
+}
+
 fn app(store: Store) -> Router {
+    app_with_notifier(store, Arc::new(NoopNotifier))
+}
+
+fn app_with_notifier(store: Store, notifier: Arc<dyn Notifier>) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -438,6 +465,7 @@ fn app(store: Store) -> Router {
     let store: Arc<dyn TeamStore> = Arc::new(store);
     TeamCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
         .with_clock(Arc::new(|| NOW))
+        .with_notifier(notifier)
         .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -1039,6 +1067,110 @@ async fn delete_team_member_guards_self_and_owner() {
 }
 
 #[tokio::test]
+async fn update_team_member_role_publishes_the_role_change() {
+    let notifier = Arc::new(Published::default());
+    let router = app_with_notifier(Store::owner(), notifier.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-team-member-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+                (Value::kw("role"), Value::kw("viewer")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let messages = notifier.messages();
+    assert_eq!(messages.len(), 1);
+    let (topic, message) = &messages[0];
+    assert_eq!(*topic, MEMBER);
+    assert_eq!(
+        message.get_kw("type").and_then(Value::as_keyword),
+        Some("team-role-change")
+    );
+    assert_eq!(
+        message.get_kw("team-id"),
+        Some(&Value::Uuid(TEAM)),
+        "team id"
+    );
+    assert_eq!(
+        message.get_kw("role").and_then(Value::as_keyword),
+        Some("viewer")
+    );
+}
+
+#[tokio::test]
+async fn delete_team_member_publishes_the_membership_change() {
+    let notifier = Arc::new(Published::default());
+    let router = app_with_notifier(Store::owner(), notifier.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team-member",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let messages = notifier.messages();
+    assert_eq!(messages.len(), 1);
+    let (topic, message) = &messages[0];
+    assert_eq!(*topic, MEMBER);
+    assert_eq!(
+        message.get_kw("type").and_then(Value::as_keyword),
+        Some("team-membership-change")
+    );
+    assert_eq!(
+        message.get_kw("change").and_then(Value::as_keyword),
+        Some("removed")
+    );
+    assert_eq!(
+        message.get_kw("team-name").and_then(Value::as_str),
+        Some("Acme")
+    );
+}
+
+#[tokio::test]
+async fn rejected_member_writes_publish_nothing() {
+    let notifier = Arc::new(Published::default());
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: false,
+        can_edit: true,
+    });
+    let router = app_with_notifier(store, notifier.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-team-member-role",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("member-id"), Value::Uuid(MEMBER)),
+                (Value::kw("role"), Value::kw("viewer")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(notifier.messages().is_empty());
+}
+
+#[tokio::test]
 async fn leave_team_handles_the_last_member_and_owner_transfer() {
     let mut store = Store::owner();
     store.member_count = 1;
@@ -1093,6 +1225,39 @@ async fn leave_team_handles_the_last_member_and_owner_transfer() {
             profile_id: PROFILE,
             reassign_to: Some(MEMBER),
         }]
+    );
+}
+
+#[tokio::test]
+async fn leave_team_publishes_the_new_owner_role() {
+    let notifier = Arc::new(Published::default());
+    let router = app_with_notifier(Store::owner(), notifier.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/leave-team",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(TEAM)),
+                (Value::kw("reassign-to"), Value::Uuid(MEMBER)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let messages = notifier.messages();
+    assert_eq!(messages.len(), 1);
+    let (topic, message) = &messages[0];
+    assert_eq!(*topic, MEMBER);
+    assert_eq!(
+        message.get_kw("type").and_then(Value::as_keyword),
+        Some("team-role-change")
+    );
+    assert_eq!(
+        message.get_kw("role").and_then(Value::as_keyword),
+        Some("owner")
     );
 }
 

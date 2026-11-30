@@ -1386,7 +1386,9 @@ flag 下实际执行。M69 补了 `server` 内的 worker 运行时：`backend-wo
 `/ws/notifications` 挂进 `server`：`ws::WebSocketAuth` 改 async，
 `SocketAuth` 复用 RPC 的 `TokenResolver`，`SocketAccess` 用
 `TeamStore`/`FileStore` 判读权限；Redis 不可达时退回 `InMemoryBus`。
-下一步补实时通知的发布端（写入命令的 broadcast）与前端 F8 客户端。
+M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
+`server::ws_runtime::BusNotifier` 实现，团队角色/成员变更与文件删除
+在写成功后发到同一条 msgbus。下一步是前端 F8 客户端。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

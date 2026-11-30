@@ -16,8 +16,30 @@ use rpc::commands::files::FileStore;
 use rpc::commands::teams::TeamStore;
 use rpc::{AuthOptions, SessionResolver, TokenResolver};
 use session::{CookiePolicy, Token};
+use transit::Map;
 use uuid::Uuid;
 use ws::{AccessControl, InMemoryBus, RedisBus, RedisBusClient, WebSocketAuth, WsError, WsState};
+
+/// Publishes command notifications through the same bus the socket serves.
+pub struct BusNotifier {
+    bus: Arc<dyn RedisBus>,
+}
+
+impl BusNotifier {
+    #[must_use]
+    pub fn new(bus: Arc<dyn RedisBus>) -> Self {
+        Self { bus }
+    }
+}
+
+#[async_trait::async_trait]
+impl rpc::Notifier for BusNotifier {
+    async fn publish(&self, topic: Uuid, message: Map) {
+        if let Err(error) = self.bus.publish(&topic.to_string(), message).await {
+            eprintln!("backend-rust: notification publish failed for {topic}: {error}");
+        }
+    }
+}
 
 /// Session-cookie identity for one upgrade request.
 pub struct SocketAuth {
@@ -65,25 +87,28 @@ impl AccessControl for SocketAccess {
     }
 }
 
-/// Build the notification router.
+/// Connect the msgbus used by both the socket router and RPC notifications.
 ///
-/// Redis carries the msgbus topics in a multi-node deployment. When it is
+/// Redis carries the topics in a multi-node deployment. When it is
 /// unreachable the server keeps the endpoint usable on a single node with the
 /// in-memory bus and prints a warning.
-pub async fn build_notifications_router(
-    config: &Config,
+pub async fn notifications_bus(config: &Config) -> Arc<dyn RedisBus> {
+    match RedisBusClient::connect(config.redis_uri(), config.tenant()).await {
+        Ok(client) => Arc::new(client),
+        Err(error) => {
+            eprintln!("backend-rust: /ws/notifications uses the in-memory bus: {error}");
+            Arc::new(InMemoryBus::new(config.tenant()))
+        }
+    }
+}
+
+/// Build the notification router over an existing bus.
+pub fn build_notifications_router(
+    bus: Arc<dyn RedisBus>,
     database: &Database,
     token: Token,
     cookie: &CookiePolicy,
 ) -> Router {
-    let bus: Arc<dyn RedisBus> =
-        match RedisBusClient::connect(config.redis_uri(), config.tenant()).await {
-            Ok(client) => Arc::new(client),
-            Err(error) => {
-                eprintln!("backend-rust: /ws/notifications uses the in-memory bus: {error}");
-                Arc::new(InMemoryBus::new(config.tenant()))
-            }
-        };
     let resolver = TokenResolver::new(token, Arc::new(PgSessionStore::new(database.clone())))
         .with_options(AuthOptions {
             cookie_name: cookie.name.clone(),
@@ -107,7 +132,9 @@ pub async fn build_notifications_router(
 mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use rpc::Notifier as _;
     use tower::ServiceExt as _;
+    use transit::Value;
 
     use super::*;
 
@@ -125,7 +152,37 @@ mod tests {
             Config::from_env([("PENPOT_REDIS_URI", "redis://127.0.0.1:9/0")]).expect("config");
         let database = database();
         let token = Token::new("test-secret").expect("token");
-        build_notifications_router(&config, &database, token, &CookiePolicy::default()).await
+        let bus = notifications_bus(&config).await;
+        build_notifications_router(bus, &database, token, &CookiePolicy::default())
+    }
+
+    #[tokio::test]
+    async fn bus_notifier_publishes_to_the_logical_topic() {
+        let bus = Arc::new(InMemoryBus::new("acme"));
+        let topic = Uuid::from_u128(7);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        bus.subscribe(&[topic.to_string()], 4, sender)
+            .await
+            .expect("subscribe");
+
+        let Value::Map(message) = Value::map([
+            (Value::kw("type"), Value::kw("file-deleted")),
+            (Value::kw("file-id"), Value::Uuid(topic)),
+        ]) else {
+            panic!("map");
+        };
+        BusNotifier::new(bus).publish(topic, message).await;
+
+        let delivered = receiver.recv().await.expect("message");
+        assert_eq!(
+            delivered.get_kw("type").and_then(Value::as_keyword),
+            Some("file-deleted")
+        );
+        let topic_text = topic.to_string();
+        assert_eq!(
+            delivered.get_kw("topic").and_then(Value::as_str),
+            Some(topic_text.as_str())
+        );
     }
 
     #[tokio::test]
