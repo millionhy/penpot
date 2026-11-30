@@ -1430,6 +1430,9 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `storage-ref-id`、`data` 置空；写存储失败时回滚整个事务，已写 blob
 留给存储 GC。`tiered-file-data-storage` 开启时，`file-gc` 清理成功后
 在同一事务入队。下一步补 `file_data` 分片清理与文件清理的剩余步骤。
+M86 补了分片清理：`file-gc` 事务内按指针集合标删 `type='fragment'`
+的 `file_data` 行，指针集合口径与 Clojure `get-used-pointer-ids`
+一致。下一步补存储后端文件的读取路径与列清理。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

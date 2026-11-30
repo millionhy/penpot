@@ -120,6 +120,8 @@
 
 | 阶段 B（M85） | **M85 ✅（2026-12-01）**：`offload-file-data`。新增 `OffloadFileDataTasks`/`FileDataBlobStore` 与处理器；`PgFileDataOffload` 取 `backend='db'` 的 `file_data` 行，写 `file-data` 桶后把行改成 `storage` + `storage-ref-id` + 空数据。server 新增 `StorageFileDataWriter` 并装配；`tiered-file-data-storage` 开启时 `file-gc` 在同一事务入队该任务（优先级 10、延迟 1 秒、3 次重试）。worker 3 条新测试；workspace 959 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.183。已知偏差：未跑真实 PG + 对象存储 live，pending blob 对账依赖既有 storage GC |
 
+| 阶段 B（M86） | **M86 ✅（2026-12-01）**：`file-gc` 分片清理。`PgFileGc` 在清理事务里追加 `sql:mark-deleted-data-fragments`：`type='fragment'` 且 id 不在指针集合内的行写 `deleted_at`。指针集合只看顶层 data map 与 `pages-index` 的值，取 `penpot/pointer-map/v1` 指针的 UUID，与 Clojure `get-used-pointer-ids` 一致；快照不参与。pg 2 条纯函数测试；记录见 `rewrite.md` §7.184。已知偏差：行清除仍由 `objects-gc` 负责，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

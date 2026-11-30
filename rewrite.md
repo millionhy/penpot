@@ -6005,6 +6005,25 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.184 本轮（2026-12-01，第一百八十三批：backend-rust M86 file-gc 分片清理）
+
+- 目标：补 `app/tasks/file_gc.clj` 的 `clean-fragments!`，标删不再被
+  指针引用的 `file_data` 分片。
+- PG：`PgFileGc` 在原有清理事务里追加
+  `sql:mark-deleted-data-fragments`：按 `file_id` 取 `type = 'fragment'`
+  且未删的行，`id` 不在指针集合内就写 `deleted_at`。
+- 指针集合按 Clojure `feat.fdata/get-used-pointer-ids` 的口径：只看
+  顶层 data map 的每个值与 `pages-index` 的每个值，是
+  `penpot/pointer-map/v1` 指针就取其 UUID。与 Clojure 一致，快照数据
+  不参与这一步；快照自己的分片由其 `file_change` 行和删除流程处理。
+- 测试：pg 新增 2 条纯函数测试（已知位置的指针被收集、无指针文件
+  回空集）；`cargo test -p pg --lib` 39 passed。
+- 已知偏差：已删分片的实际行清除仍由 `objects-gc` 负责；未跑真实 PG
+  live 用例。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.183 本轮（2026-12-01，第一百八十二批：backend-rust M85 offload-file-data）
 
 - 目标：补 `app/tasks/offload_file_data.clj`，把库内编码块搬到对象存储。

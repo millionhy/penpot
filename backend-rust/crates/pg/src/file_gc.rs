@@ -98,6 +98,15 @@ const SQL_MARK_OBJECT_THUMBNAILS_DELETED: &str = "UPDATE file_tagged_object_thum
         AND object_id != ALL($3::text[]) \
    RETURNING object_id";
 
+/// `sql:mark-deleted-data-fragments`.
+const SQL_MARK_FRAGMENTS_DELETED: &str = "UPDATE file_data \
+        SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
+      WHERE file_id = $1 \
+        AND id != ALL($3::uuid[]) \
+        AND type = 'fragment' \
+        AND deleted_at IS NULL \
+   RETURNING id";
+
 /// `bfc/update-file!` only toggles the trimmed flag in this slice.
 const SQL_MARK_FILE_TRIMMED: &str = "UPDATE file \
         SET has_media_trimmed = true, \
@@ -231,6 +240,13 @@ impl FileGcTasks for PgFileGc {
             .execute(&mut *tx)
             .await
             .map_err(|error| ServiceError::new(error.to_string()))?;
+        sqlx::query(SQL_MARK_FRAGMENTS_DELETED)
+            .bind(file_id)
+            .bind(now_ms)
+            .bind(collect_used_pointer_ids(&data))
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| ServiceError::new(error.to_string()))?;
         sqlx::query(SQL_MARK_FILE_TRIMMED)
             .bind(file_id)
             .bind(now_ms)
@@ -315,6 +331,33 @@ pub fn collect_used_media(data: &Value) -> BTreeSet<Uuid> {
         }
     }
     used
+}
+
+/// Pointer ids held by the top-level data map and its `pages-index` values,
+/// like `feat.fdata/get-used-pointer-ids`.
+#[must_use]
+pub fn collect_used_pointer_ids(data: &Value) -> Vec<Uuid> {
+    let mut used = BTreeSet::new();
+    let Value::Map(data) = data else {
+        return Vec::new();
+    };
+    for value in data.values() {
+        collect_pointer_id(value, &mut used);
+    }
+    if let Some(pages) = data.get_kw("pages-index").and_then(Value::as_map) {
+        for value in pages.values() {
+            collect_pointer_id(value, &mut used);
+        }
+    }
+    used.into_iter().collect()
+}
+
+fn collect_pointer_id(value: &Value, used: &mut BTreeSet<Uuid>) {
+    if let Value::Pointer { id, .. } = value {
+        if let Some(id) = id.as_uuid() {
+            used.insert(id);
+        }
+    }
 }
 
 fn collect_shape_media(shape: &Value, used: &mut BTreeSet<Uuid>) {
@@ -496,5 +539,37 @@ mod tests {
     fn an_unexpected_shape_still_returns_an_empty_set() {
         assert!(collect_used_media(&Value::map([])).is_empty());
         assert!(collect_frame_object_ids(&Value::Integer(1), Uuid::nil()).is_empty());
+    }
+
+    #[test]
+    fn pointers_at_known_positions_are_collected() {
+        let data = Value::map([
+            (Value::kw("components"), pointer(10)),
+            (Value::kw("media"), Value::map([])),
+            (
+                Value::kw("pages-index"),
+                Value::map([
+                    (Value::Uuid(Uuid::from_u128(1)), pointer(11)),
+                    (Value::Uuid(Uuid::from_u128(2)), Value::map([])),
+                ]),
+            ),
+        ]);
+        assert_eq!(
+            collect_used_pointer_ids(&data),
+            vec![Uuid::from_u128(10), Uuid::from_u128(11)]
+        );
+    }
+
+    #[test]
+    fn a_file_without_pointers_holds_no_fragments() {
+        assert!(collect_used_pointer_ids(&file_data()).is_empty());
+        assert!(collect_used_pointer_ids(&Value::Integer(1)).is_empty());
+    }
+
+    fn pointer(id: u128) -> Value {
+        Value::Pointer {
+            id: Box::new(Value::Uuid(Uuid::from_u128(id))),
+            meta: None,
+        }
     }
 }
