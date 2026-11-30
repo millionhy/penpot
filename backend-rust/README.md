@@ -503,7 +503,7 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `{filename,size,mtype,path}`（`path` 为原始字节）；缺 boundary、段未
   闭合、段头缺冒号、文本非 UTF-8 回 `params-validation`。router 2 条。
   fmt/clippy 全绿。已知偏差：一次性解析、16 MiB 上限、无分块上传。
-- M60–M67 完成：文件网格缩略图写入、对象缩略图写入、媒体行克隆、
+- M60–M68 完成：文件网格缩略图写入、对象缩略图写入、媒体行克隆、
   团队概览查询、媒体上传、URL 导入与分块上传前半段。
   `upload-file-media-object` 用
   `image` 解码取宽高并生成 100×100 JPEG 缩略图，用 `quick-xml` 净化
@@ -514,8 +514,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   截掉尾随字节，再走同一条落库路径。`create-upload-session` 与
   `upload-chunk` 建会话、按 `FOR UPDATE` 预留槽位、把分片写进
   `upload-session` 桶并绑定，写入失败会删掉占位。实现细节与已知偏差见
-  `rewrite.md` §7.158–§7.165。
-- 执行计划：`PLAN.md`（里程碑 M0–M67、已核对的契约事实、风险、红线）
+  `rewrite.md` §7.158–§7.165。M68 补了 `delete-object` 任务：
+  profile/team/project/file/snapshot 五类软删级联与
+  `objects-gc` 的衔接，记录见 §7.166。
+- 执行计划：`PLAN.md`（里程碑 M0–M68、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

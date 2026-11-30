@@ -1370,7 +1370,11 @@ EOF 截断，之后复用同一条落库路径），M66 补了 `create-upload-se
 与 `upload-chunk`（会话行、`FOR UPDATE` 锁下的槽位预留、`upload-session`
 桶写入与绑定、写入失败删占位），M67 补了 `assemble-file-media-object`
 （分片归属与 valid 过滤、按序拼接、图片处理、会话消费与媒体行/文件
-元数据同事务）。下一步进对象 GC 与分块上传的端到端收口。
+元数据同事务），M68 补了 `delete-object` 任务服务
+（profile/team/project/file/snapshot 五类软删级联），让删除请求排队的
+任务真正落到对象 GC 的输入。下一步接 worker 运行时，让
+`delete-object`、`objects-gc` 与存储回收定时任务在 `backend-worker`
+flag 下实际执行。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

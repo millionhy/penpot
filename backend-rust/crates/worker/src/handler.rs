@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use transit::{Map, Value};
 
 use crate::{
-    HandlerFailure, HandlerResult, ServiceError, Task, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK,
-    TASK_SENDMAIL, TASK_SESSION_GC, TASK_TASKS_GC,
+    HandlerFailure, HandlerResult, ServiceError, Task, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
+    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_TASKS_GC,
 };
 
 /// One executable task handler.
@@ -77,6 +77,13 @@ pub trait Mailer: Send + Sync {
     async fn send(&self, email: &Map) -> std::result::Result<(), ServiceError>;
 }
 
+/// Domain object soft-deletion cascade boundary.
+#[async_trait]
+pub trait DeleteObject: Send + Sync {
+    /// Apply one `delete-object` task.
+    async fn run(&self, props: &Map) -> std::result::Result<u64, ServiceError>;
+}
+
 /// Object and soft-deletion maintenance boundary.
 #[async_trait]
 pub trait ObjectsGc: Send + Sync {
@@ -117,6 +124,8 @@ pub trait WebhookRunner: Send + Sync {
 pub struct PenpotTaskServices {
     /// `sendmail` handler.
     pub sendmail: Arc<dyn Mailer>,
+    /// `delete-object` handler.
+    pub delete_object: Arc<dyn DeleteObject>,
     /// `objects-gc` handler.
     pub objects_gc: Arc<dyn ObjectsGc>,
     /// `tasks-gc` handler.
@@ -135,6 +144,12 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         TASK_SENDMAIL,
         SendmailHandler {
             service: services.sendmail,
+        },
+    );
+    registry.register(
+        TASK_DELETE_OBJECT,
+        DeleteObjectHandler {
+            service: services.delete_object,
         },
     );
     registry.register(
@@ -175,6 +190,21 @@ impl TaskHandler for SendmailHandler {
             .send(&task.props)
             .await
             .map(|()| HandlerResult::Completed)
+            .map_err(service_failure)
+    }
+}
+
+struct DeleteObjectHandler {
+    service: Arc<dyn DeleteObject>,
+}
+
+#[async_trait]
+impl TaskHandler for DeleteObjectHandler {
+    async fn handle(&self, task: &Task) -> std::result::Result<HandlerResult, HandlerFailure> {
+        self.service
+            .run(&task.props)
+            .await
+            .map(|_| HandlerResult::Completed)
             .map_err(service_failure)
     }
 }

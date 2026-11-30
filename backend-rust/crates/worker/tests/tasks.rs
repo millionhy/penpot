@@ -8,9 +8,9 @@ use chrono::{TimeZone, Utc};
 use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{
-    penpot_registry, HandlerResult, Mailer, ObjectsGc, PenpotTaskServices, ServiceError, SessionGc,
-    SubmitOptions, Task, TasksGc, WebhookRunner, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL,
-    TASK_SESSION_GC, TASK_TASKS_GC,
+    penpot_registry, DeleteObject, HandlerResult, Mailer, ObjectsGc, PenpotTaskServices,
+    ServiceError, SessionGc, SubmitOptions, Task, TasksGc, WebhookRunner, TASK_DELETE_OBJECT,
+    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_TASKS_GC,
 };
 
 #[derive(Default)]
@@ -26,6 +26,22 @@ impl Mailer for FakeMailer {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(email.clone());
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeDeleteObject {
+    calls: Mutex<Vec<Map>>,
+}
+
+#[async_trait]
+impl DeleteObject for FakeDeleteObject {
+    async fn run(&self, props: &Map) -> std::result::Result<u64, ServiceError> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(props.clone());
+        Ok(2)
     }
 }
 
@@ -103,6 +119,7 @@ impl WebhookRunner for FakeWebhookRunner {
 
 struct Services {
     mailer: Arc<FakeMailer>,
+    delete_object: Arc<FakeDeleteObject>,
     objects_gc: Arc<FakeObjectsGc>,
     tasks_gc: Arc<FakeTasksGc>,
     session_gc: Arc<FakeSessionGc>,
@@ -113,6 +130,7 @@ impl Services {
     fn new() -> Self {
         Self {
             mailer: Arc::new(FakeMailer::default()),
+            delete_object: Arc::new(FakeDeleteObject::default()),
             objects_gc: Arc::new(FakeObjectsGc::default()),
             tasks_gc: Arc::new(FakeTasksGc::default()),
             session_gc: Arc::new(FakeSessionGc::default()),
@@ -123,6 +141,7 @@ impl Services {
     fn bundle(&self) -> PenpotTaskServices {
         PenpotTaskServices {
             sendmail: self.mailer.clone(),
+            delete_object: self.delete_object.clone(),
             objects_gc: self.objects_gc.clone(),
             tasks_gc: self.tasks_gc.clone(),
             session_gc: self.session_gc.clone(),
@@ -166,13 +185,14 @@ async fn invoke(
 }
 
 #[test]
-fn penpot_registry_contains_exactly_the_five_offline_tasks() {
+fn penpot_registry_contains_exactly_the_offline_tasks() {
     let services = Services::new();
     let registry = penpot_registry(services.bundle());
 
     assert_eq!(
         registry.names(),
         [
+            TASK_DELETE_OBJECT,
             TASK_OBJECTS_GC,
             TASK_RUN_WEBHOOK,
             TASK_SENDMAIL,
@@ -180,6 +200,24 @@ fn penpot_registry_contains_exactly_the_five_offline_tasks() {
             TASK_TASKS_GC
         ]
     );
+}
+
+#[tokio::test]
+async fn delete_object_passes_the_cascade_props() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+    let props = map([
+        ("object", Value::kw("project")),
+        ("id", Value::Uuid(Uuid::new_v4())),
+        ("deleted-at", Value::Instant(1_800_000_000_000)),
+    ]);
+    let task = task(TASK_DELETE_OBJECT, props.clone());
+
+    invoke(&registry, TASK_DELETE_OBJECT, &task)
+        .await
+        .expect("handler");
+
+    assert_eq!(services.delete_object.calls.lock().expect("lock")[0], props);
 }
 
 #[tokio::test]
@@ -313,6 +351,7 @@ async fn service_error_becomes_a_retryable_handler_failure() {
 
     let services = PenpotTaskServices {
         sendmail: Arc::new(FakeMailer::default()),
+        delete_object: Arc::new(FakeDeleteObject::default()),
         objects_gc: Arc::new(FakeObjectsGc::default()),
         tasks_gc: Arc::new(FakeTasksGc::default()),
         session_gc: Arc::new(FailingSessionGc),

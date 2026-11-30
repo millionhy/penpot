@@ -1,7 +1,9 @@
-//! Task names and SQL contracts owned by the five offline handlers.
+//! Task names and SQL contracts owned by the offline handlers.
 
 /// Email delivery task.
 pub const TASK_SENDMAIL: &str = "sendmail";
+/// Domain object soft-deletion cascade.
+pub const TASK_DELETE_OBJECT: &str = "delete-object";
 /// Object and soft-deletion maintenance task.
 pub const TASK_OBJECTS_GC: &str = "objects-gc";
 /// Completed task-row cleanup.
@@ -11,9 +13,10 @@ pub const TASK_SESSION_GC: &str = "session-gc";
 /// Outbound webhook delivery.
 pub const TASK_RUN_WEBHOOK: &str = "run-webhook";
 
-/// Five handlers that do not require the Fressian file-data layer.
-pub const PENPOT_TASK_NAMES: [&str; 5] = [
+/// Handlers that do not require the Fressian file-data layer.
+pub const PENPOT_TASK_NAMES: [&str; 6] = [
     TASK_SENDMAIL,
+    TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
     TASK_TASKS_GC,
     TASK_SESSION_GC,

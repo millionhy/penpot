@@ -31,8 +31,8 @@ pub use dispatcher::{
 };
 pub use error::{Result, ServiceError, WorkerError};
 pub use handler::{
-    penpot_registry, Mailer, ObjectsGc, PenpotTaskServices, SessionGc, TaskHandler, TaskRegistry,
-    TasksGc, WebhookRunner,
+    penpot_registry, DeleteObject, Mailer, ObjectsGc, PenpotTaskServices, SessionGc, TaskHandler,
+    TaskRegistry, TasksGc, WebhookRunner,
 };
 pub use queue::RedisTaskQueue;
 pub use repository::{DispatchBatch, TaskQueue, TaskRepository};
@@ -45,5 +45,6 @@ pub use task::{
 pub use tasks::{
     PENPOT_TASK_NAMES, SQL_OBJECTS_GC_DELETE_CHUNKS, SQL_OBJECTS_GC_UPLOAD_SESSIONS,
     SQL_SESSION_GC, SQL_TASKS_GC, SQL_WEBHOOK_DELIVERY, SQL_WEBHOOK_ERROR, SQL_WEBHOOK_SUCCESS,
-    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_TASKS_GC,
+    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
+    TASK_TASKS_GC,
 };

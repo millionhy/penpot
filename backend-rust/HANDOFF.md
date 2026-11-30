@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.163 为 M65 URL 导入，§7.164 为 M66 分块会话，§7.165 为 M67 分块组装 |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M67 已提交 |
+| 最新记录 | §7.164 为 M66 分块会话，§7.165 为 M67 分块组装，§7.166 为 M68 删除对象任务 |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -83,6 +83,8 @@
 | 阶段 B（M66） | **M66 ✅（2026-11-30）**：分块上传前半段。`create-upload-session` 收 `total-chunks`（≥1，超过 `quotes-upload-chunks-per-session` 回 `max-quote-reached`）并插入 `upload_session`；`upload-chunk` 收 `session-id`/`index`/multipart `content`，`reserve_upload_chunk` 单事务 `FOR UPDATE` 锁会话后判归属、消费状态、索引范围、`upload-max-chunk-size` 与槽位占用，插入 `object_id = NULL` 占位行；随后 `put_upload_chunk` 写 `upload-session` 桶（不去重、`touched_at` +1h），`link_upload_chunk` 绑定对象，写入失败或绑定抛错删占位，绑定 0 行回 `object-not-found`。`FileCommands::with_upload_limits` 注入 20 / 30 MiB 缺省值；无新迁移。rpc 5 条 + pg live 1 条 `#[ignore]`；workspace 881 passed + 57 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.164。已知偏差：`upload-sessions-per-profile` 配额、climit/审计/webhook 未接，`assemble-file-media-object` 待下一批 |
 
 | 阶段 B（M67） | **M67 ✅（2026-11-30）**：分块媒体组装。`assemble-file-media-object` 先验目标文件编辑权限，再按归属读取 `upload_session_chunks` 与 valid/未删的存储对象，按 `chunk_index` 拼接；数量不符回 `missing-chunks`，未知/已消费回 404。拼接字节复用 M64 的图片类型/大小校验、宽高与缩略图、SVG 净化，主图与缩略图共用 `store_processed_image`。`insert_file_media_object_from_session` 单事务确认活文件、条件消费会话、插媒体行并刷新文件元数据；并发只有一次成功，处理失败不会提前烧掉会话。rpc 3 条 + pg live 2 条 `#[ignore]`；workspace 884 passed + 59 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.165。已知偏差：拼接整块进内存、会话配额/climit/审计/webhook 未接 |
+
+| 阶段 B（M68） | **M68 ✅（2026-11-30）**：删除对象任务。新增 `worker::DeleteObject` 与 `PgDeleteObject`，按 Clojure `app.tasks.delete-object` 单事务处理 profile/team/project/file/snapshot 五类软删级联；profile 只下钻 owned teams，team 标记字体并下钻项目/文件，file 标记六张关联表，snapshot 同时标记 `file_change` 与 `file_data`。未知对象与 no-op 一致，共享文件跳过尚未移植的 library absorb 后继续删除。任务注册扩到 6 条；pg 3 条单测 + 1 条 live `#[ignore]`（项目/文件软删后由 `objects-gc` 清除）；workspace 888 passed + 60 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.166。已知偏差：worker 运行时尚未接到 `server`，软删任务仍需由外部 worker 消费 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

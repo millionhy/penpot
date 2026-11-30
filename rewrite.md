@@ -5628,6 +5628,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.166 本轮（2026-11-30，第一百六十五批：backend-rust M68 删除对象任务）
+
+- 目标：把项目、文件、快照、团队与账号删除时排队的
+  `delete-object` 接到真实 PG 级联，让 `objects-gc` 的输入不再悬空。
+- 服务：新增 `worker::DeleteObject` 与 `PgDeleteObject`。单个任务在
+  一个事务内按对象类型软删；snapshot 同时标记 `file_change` 与
+  `file_data`，file 标记主行与五张子表，project 下钻其活动文件，
+  team 标记字体并下钻活动项目，profile 只下钻 owned teams。
+- 参数：`object`、`id` 与 `deleted-at` 必填；snapshot 另要
+  `file-id`。未知对象记录 warning 后完成，和 Clojure 的 default
+  method 一致。共享文件删除前会 warning 说明 library absorb 尚未
+  移植，随后仍按参考实现继续删除，避免把清理链卡死。
+- 注册：`penpot_registry` 从 5 条扩到 6 条，新增
+  `TASK_DELETE_OBJECT`，并补 worker 分发测试。
+- 测试：pg 3 条单测（props 解码、非法值、snapshot 缺 file-id）；
+  `pg/tests/delete_object_live.rs` 新增 1 条 `#[ignore]`，验证项目
+  删除会软删文件，随后 `objects-gc` 把两行真正清除。workspace
+  888 passed + 60 ignored；fmt 与 clippy（all targets, `-D warnings`）
+  通过。
+- 已知偏差：`server` 仍未启动 worker 运行时，任务需要独立 worker
+  消费；library absorb、审计与 broadcast 未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |
