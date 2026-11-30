@@ -14,6 +14,7 @@
 //! default.
 
 mod audit_archive;
+mod login_lockout;
 mod telemetry;
 mod transit_json;
 mod worker_runtime;
@@ -37,7 +38,7 @@ use pg::{
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
-use rpc::commands::auth::{AuthCommands, LogoutCommands};
+use rpc::commands::auth::{AuthCommands, LoginLockout, LogoutCommands};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
@@ -72,6 +73,7 @@ use tokio::sync::watch;
 use transit::Value;
 use uuid::Uuid;
 
+use crate::login_lockout::RedisLoginLockout;
 use crate::worker_runtime::WorkerRuntime;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6061";
@@ -132,6 +134,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     );
 
     let profiles = Arc::new(PgProfileStore::new(database.clone()));
+    let account_lockout = login_lockout(&config, flags).await?;
     AuthCommands {
         profiles: profiles.clone(),
         sessions: Arc::new(PgSessionCreator::new(database.clone())),
@@ -139,6 +142,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         cookie: cookie.clone(),
         admins,
         login_enabled: flags.contains("login") || flags.contains("login-with-password"),
+        lockout: account_lockout,
     }
     .register(&mut registry);
 
@@ -589,6 +593,35 @@ fn deletion_delay(config: &Config) -> std::time::Duration {
     config
         .duration("deletion-delay")
         .unwrap_or_else(|| std::time::Duration::from_hours(24 * 7))
+}
+
+async fn login_lockout(
+    config: &Config,
+    flags: &config::FlagSet,
+) -> Result<Option<Arc<dyn LoginLockout>>, Box<dyn Error>> {
+    if !flags.contains("account-lockout") {
+        return Ok(None);
+    }
+    let threshold = config.i64("login-lockout-max-attempts").unwrap_or(5);
+    let window = config
+        .duration("login-lockout-window")
+        .unwrap_or_else(|| std::time::Duration::from_mins(15));
+    if threshold < 1 {
+        return Err(IoError::new(
+            ErrorKind::InvalidInput,
+            "login-lockout-max-attempts must be >= 1",
+        )
+        .into());
+    }
+    if window < std::time::Duration::from_secs(60) {
+        return Err(IoError::new(
+            ErrorKind::InvalidInput,
+            "login-lockout-window must be >= 60s",
+        )
+        .into());
+    }
+    let lockout = RedisLoginLockout::connect(config.redis_uri(), threshold, window).await?;
+    Ok(Some(Arc::new(lockout)))
 }
 
 fn register_file_commands(

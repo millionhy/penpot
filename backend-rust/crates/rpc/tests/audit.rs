@@ -126,6 +126,7 @@ fn app(store: Arc<Rows>, audit_log: bool, telemetry: bool) -> Router {
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     AuditCommands::new(store, audit_log, telemetry)

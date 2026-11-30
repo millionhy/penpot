@@ -228,6 +228,7 @@ fn app(changes: Arc<Changes>, options: EmailChangeOptions) -> Router {
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     EmailChangeCommands::new(

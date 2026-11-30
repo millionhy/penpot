@@ -359,6 +359,7 @@ fn app(store: Store, options: RegistrationOptions) -> Router {
         cookie: cookie.clone(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
 

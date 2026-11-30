@@ -236,6 +236,7 @@ fn app() -> (Router, Arc<Settings>) {
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     let settings = Arc::new(Settings::new());
@@ -514,6 +515,7 @@ async fn update_profile_props_reports_the_configured_size_limit() {
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     ProfileCommands::new(

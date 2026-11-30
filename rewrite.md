@@ -6005,6 +6005,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.180 本轮（2026-12-01，第一百七十九批：backend-rust M82 登录失败锁定）
+
+- 目标：补 `backend/src/app/auth/login_lockout.clj` 的登录锁定链路。
+- RPC：`AuthCommands` 新增 `lockout: Option<Arc<dyn LoginLockout>>`。
+  `login-with-password` 在 `is-blocked` 之后、密码校验之前读计数；
+  命中阈值回 `rate-limit/account-locked`，带 hint 与剩余秒 `ttl`。
+  密码失败时自增；达到阈值同样回 429。创建会话成功后清除计数。
+- Redis：`server::RedisLoginLockout` 用
+  `penpot.login-lockout.<profile-id>` 作键，值与 Clojure 一样是
+  `count:window_start`；自增走同一条 Lua 脚本，原子写回并设
+  `EX`。`locked()` 只读状态并按窗口判断是否过期。
+- 失败策略：Redis 连接或命令出错时 `locked()` 回未锁定、
+  `record_failure()` 回 `None`、`clear()` 只记日志，全部 fail-open，
+  与 Clojure 一致。
+- 配置：`login-lockout-max-attempts`（默认 5）与
+  `login-lockout-window`（默认 15m）从待接入表提升为已知键。
+  server 在 `account-lockout` flag 下校验阈值 >= 1、窗口 >= 60 秒，
+  再连接 Redis 装配。
+- 测试：rpc 新增锁定前拦截、连续失败达到阈值、成功登录清除计数
+  3 条；server 新增窗口状态解析 2 条。workspace 947 passed +
+  66 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：LDAP 登录未接锁定；未加真实 Redis 的 `#[ignore]` live
+  用例。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

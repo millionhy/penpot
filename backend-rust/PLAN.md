@@ -1415,8 +1415,11 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `file-gc-scheduler` 的清理链，之后补 `offload-file-data`。M81 补了
 上传会话配额：`create-upload-session` 先统计未删会话，超过
 `quotes-upload-sessions-per-profile` 就拒绝；分块大小与会话上限三项
-配置从待接入表提升为已知键。下一步补登录锁定（Redis 计数）与
-`file-gc` 清理链。
+配置从待接入表提升为已知键。M82 补了登录锁定：`login-with-password`
+在查密码前读 Redis 计数，锁定即回 429 `account-locked` 并带
+`retry-after`；密码失败时用与 Clojure 相同的 Lua 脚本自增，成功后
+清除计数；Redis 出错一律放行。下一步补 `file-gc` 清理链，再接
+`offload-file-data`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

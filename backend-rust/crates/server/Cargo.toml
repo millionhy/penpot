@@ -18,6 +18,7 @@ httpclient = { path = "../httpclient" }
 mailer = { path = "../mailer" }
 pg = { path = "../pg" }
 rpc = { path = "../rpc" }
+redis = { workspace = true, features = ["script"] }
 serde_json.workspace = true
 session = { path = "../session" }
 storage = { path = "../storage" }

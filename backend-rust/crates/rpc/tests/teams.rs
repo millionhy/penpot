@@ -460,6 +460,7 @@ fn app_with_notifier(store: Store, notifier: Arc<dyn Notifier>) -> Router {
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     let store: Arc<dyn TeamStore> = Arc::new(store);

@@ -112,6 +112,8 @@
 
 | 阶段 B（M81） | **M81 ✅（2026-12-01）**：上传会话配额。`create-upload-session` 插入前统计 `upload_session` 中未删会话，达到 `quotes-upload-sessions-per-profile`（默认 5）就回 `max-quote-reached`，带 target/quote/count；`FileCommands` 新增 `with_upload_session_quota`。`quotes-upload-sessions-per-profile`、`quotes-upload-chunks-per-session`、`upload-max-chunk-size` 提升为已知配置键，默认 5/20/30 MiB；server 按配置装配。rpc 1 条新测试；workspace 942 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.179。已知偏差：检查与插入非原子，与 Clojure 一致 |
 
+| 阶段 B（M82） | **M82 ✅（2026-12-01）**：登录失败锁定。`AuthCommands` 新增 `login-lockout` trait 注入口：`login-with-password` 在验证密码前读取 `penpot.login-lockout.<profile-id>`，命中阈值回 `rate-limit/account-locked`（HTTP 429，`retry-after` 取剩余秒）。密码失败时执行与 Clojure 相同的 Lua 脚本自增并写 `EX`；登录成功后 `DEL` 清除。`server::RedisLoginLockout` 复用连接，Redis 出错一律 fail-open 并记警告。`login-lockout-max-attempts`（默认 5）与 `login-lockout-window`（默认 15m，最低 60s）提为已知键，server 仅在 `account-lockout` flag 下装配。rpc 3 条新测试 + server 2 条状态解析测试；workspace 947 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.180。已知偏差：LDAP 登录未接锁定、真实 Redis 未跑 live 用例 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

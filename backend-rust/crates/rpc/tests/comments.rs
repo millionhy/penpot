@@ -471,6 +471,7 @@ fn app(store: Arc<Store>) -> Router {
         cookie: session::CookiePolicy::default(),
         admins: std::collections::BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     CommentCommands::new(store)

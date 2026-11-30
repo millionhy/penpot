@@ -283,6 +283,7 @@ fn app(store: Store) -> Router {
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
 

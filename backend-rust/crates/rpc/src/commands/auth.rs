@@ -4,8 +4,8 @@
 //! read half of `backend/src/app/rpc/commands/profile.clj`, plus the write
 //! side of `app.http.session` (session row, token claims, cookie).
 //!
-//! Not ported here: login lockout (`app.login-lockout`), Nitrate licensing,
-//! and the admin flag's real source (`admins` config is used, the
+//! Not ported here: Nitrate licensing and the admin flag's real source
+//! (`admins` config is used, the
 //! admin-console service is not).
 //!
 //! An `invitation-token` whose `member-id` is this profile is returned as
@@ -69,6 +69,32 @@ pub struct CreatedSession {
     pub id: Uuid,
     pub created_at_ms: i64,
     pub modified_at_ms: i64,
+}
+
+/// Failed-login counter state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LockoutState {
+    /// Whether the account has reached the configured threshold.
+    pub locked: bool,
+    /// Seconds until the window expires, when locked.
+    pub ttl: Option<i64>,
+}
+
+/// Redis-backed failed-login counter.
+///
+/// Implementations fail open: Redis errors return the unlocked state and
+/// leave the login path running.
+#[async_trait::async_trait]
+pub trait LoginLockout: Send + Sync {
+    /// Read the current counter without incrementing it.
+    async fn locked(&self, profile_id: Uuid) -> LockoutState;
+
+    /// Increment the counter and report the new state. `None` means the
+    /// counter could not be updated.
+    async fn record_failure(&self, profile_id: Uuid) -> Option<LockoutState>;
+
+    /// Drop the counter after a successful login.
+    async fn clear(&self, profile_id: Uuid);
 }
 
 /// Reads `profile` rows for auth.
@@ -167,6 +193,8 @@ pub struct AuthCommands {
     pub admins: BTreeSet<String>,
     /// `(or login-flag login-with-password-flag)` in `login-with-password`.
     pub login_enabled: bool,
+    /// `account-lockout` implementation, when the flag is active.
+    pub lockout: Option<Arc<dyn LoginLockout>>,
 }
 
 impl AuthCommands {
@@ -194,6 +222,7 @@ impl AuthCommands {
         let cookie = self.cookie.clone();
         let admins = self.admins.clone();
         let login_enabled = self.login_enabled;
+        let lockout = self.lockout.clone();
 
         Box::pin(async move {
             if !login_enabled {
@@ -222,6 +251,8 @@ impl AuthCommands {
                 ));
             }
 
+            lockout_gate(lockout.as_ref(), profile.id).await?;
+
             if profile.password_hash == NO_PASSWORD {
                 return Err(cause(
                     "validation",
@@ -242,6 +273,7 @@ impl AuthCommands {
                 }
             };
             if !valid {
+                lockout_failure(lockout.as_ref(), profile.id).await?;
                 return Err(wrong_credentials());
             }
 
@@ -252,6 +284,9 @@ impl AuthCommands {
                 .get(axum::http::header::USER_AGENT)
                 .and_then(|value| value.to_str().ok());
             let created = sessions.create_session(profile.id, user_agent).await?;
+            if let Some(lockout) = &lockout {
+                lockout.clear(profile.id).await;
+            }
 
             let identity = SessionIdentity {
                 id: created.id,
@@ -428,6 +463,48 @@ pub(crate) fn filter_props(props: &Value) -> Value {
 
 fn wrong_credentials() -> Cause {
     cause("validation", "wrong-credentials", None)
+}
+
+fn account_locked(ttl: Option<i64>) -> Cause {
+    let mut entries = vec![
+        (Value::kw("type"), Value::kw("rate-limit")),
+        (Value::kw("code"), Value::kw("account-locked")),
+        (
+            Value::kw("hint"),
+            Value::str("account locked due to too many failed login attempts"),
+        ),
+    ];
+    if let Some(ttl) = ttl {
+        entries.push((Value::kw("ttl"), Value::Integer(ttl)));
+    }
+    Cause::error(Value::map(entries))
+}
+
+async fn lockout_gate(
+    lockout: Option<&Arc<dyn LoginLockout>>,
+    profile_id: Uuid,
+) -> Result<(), Cause> {
+    if let Some(lockout) = lockout {
+        let state = lockout.locked(profile_id).await;
+        if state.locked {
+            return Err(account_locked(state.ttl));
+        }
+    }
+    Ok(())
+}
+
+async fn lockout_failure(
+    lockout: Option<&Arc<dyn LoginLockout>>,
+    profile_id: Uuid,
+) -> Result<(), Cause> {
+    if let Some(lockout) = lockout {
+        if let Some(state) = lockout.record_failure(profile_id).await {
+            if state.locked {
+                return Err(account_locked(state.ttl));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn cause(kind: &str, code: &str, hint: Option<&str>) -> Cause {

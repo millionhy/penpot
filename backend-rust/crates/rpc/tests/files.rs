@@ -1511,6 +1511,7 @@ fn app_full(
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(projects);
@@ -3501,6 +3502,7 @@ fn chunk_router(
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled: true,
+        lockout: None,
     }
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(Projects::same_team());

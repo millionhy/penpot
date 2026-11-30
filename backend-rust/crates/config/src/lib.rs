@@ -357,6 +357,18 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "login-lockout-max-attempts",
+        kind: ValueKind::Int,
+        default: Some("5"),
+        required: false,
+    },
+    KeySpec {
+        name: "login-lockout-window",
+        kind: ValueKind::Duration,
+        default: Some("15m"),
+        required: false,
+    },
+    KeySpec {
         name: "smtp-default-from",
         kind: ValueKind::Str,
         default: Some("Penpot <no-reply@example.com>"),

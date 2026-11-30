@@ -69,8 +69,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "ldap-ssl",
     "ldap-starttls",
     "ldap-user-query",
-    "login-lockout-max-attempts",
-    "login-lockout-window",
     "management-api-key",
     "media-directory",
     "media-max-file-size",

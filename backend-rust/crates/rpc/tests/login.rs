@@ -8,7 +8,8 @@ use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use rpc::commands::auth::{
-    AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
+    AuthCommands, AuthProfile, CreatedSession, LockoutState, LoginLockout, ProfileStore,
+    SessionCreator,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -68,6 +69,75 @@ impl SessionStore for SessionRows {
     }
 }
 
+#[derive(Default)]
+struct FakeLockoutState {
+    locked: bool,
+    ttl: Option<i64>,
+    threshold: usize,
+    failures: usize,
+    clears: usize,
+}
+
+#[derive(Default)]
+struct FakeLockout(std::sync::Mutex<FakeLockoutState>);
+
+impl FakeLockout {
+    fn new(threshold: usize) -> Self {
+        Self(std::sync::Mutex::new(FakeLockoutState {
+            threshold,
+            ..FakeLockoutState::default()
+        }))
+    }
+
+    fn locked(ttl: i64) -> Self {
+        Self(std::sync::Mutex::new(FakeLockoutState {
+            locked: true,
+            ttl: Some(ttl),
+            ..FakeLockoutState::default()
+        }))
+    }
+
+    fn state(&self) -> LockoutState {
+        let state = self.0.lock().expect("lockout state");
+        LockoutState {
+            locked: state.locked,
+            ttl: state.ttl,
+        }
+    }
+
+    fn clears(&self) -> usize {
+        self.0.lock().expect("lockout state").clears
+    }
+}
+
+#[async_trait::async_trait]
+impl LoginLockout for FakeLockout {
+    async fn locked(&self, _profile_id: Uuid) -> LockoutState {
+        self.state()
+    }
+
+    async fn record_failure(&self, _profile_id: Uuid) -> Option<LockoutState> {
+        let mut state = self.0.lock().expect("lockout state");
+        state.failures += 1;
+        if state.failures >= state.threshold.max(1) {
+            state.locked = true;
+            state.ttl = Some(900);
+        }
+        Some(LockoutState {
+            locked: state.locked,
+            ttl: state.ttl,
+        })
+    }
+
+    async fn clear(&self, _profile_id: Uuid) {
+        let mut state = self.0.lock().expect("lockout state");
+        state.failures = 0;
+        state.locked = false;
+        state.ttl = None;
+        state.clears += 1;
+    }
+}
+
 fn profile() -> AuthProfile {
     AuthProfile {
         id: PROFILE,
@@ -94,6 +164,14 @@ fn profile() -> AuthProfile {
 }
 
 fn app(profile: AuthProfile, login_enabled: bool) -> Router {
+    app_with_lockout(profile, login_enabled, None)
+}
+
+fn app_with_lockout(
+    profile: AuthProfile,
+    login_enabled: bool,
+    lockout: Option<Arc<dyn LoginLockout>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -103,6 +181,7 @@ fn app(profile: AuthProfile, login_enabled: bool) -> Router {
         cookie: session::CookiePolicy::default(),
         admins: BTreeSet::new(),
         login_enabled,
+        lockout,
     }
     .register(&mut registry);
 
@@ -279,4 +358,53 @@ async fn an_invalid_email_is_rejected_before_lookup() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(code(&body(response).await), Some("params-validation"));
+}
+
+#[tokio::test]
+async fn a_locked_account_is_rejected_before_the_password_check() {
+    let lockout = Arc::new(FakeLockout::locked(900));
+    let router = app_with_lockout(profile(), true, Some(lockout));
+
+    let response = send(&router, login_request(EMAIL, PASSWORD)).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers().get(header::RETRY_AFTER).unwrap(), "900");
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("account-locked"));
+    assert_eq!(
+        body.get_kw("type").and_then(Value::as_keyword),
+        Some("rate-limit")
+    );
+    assert_eq!(body.get_kw("ttl").and_then(Value::as_i64), Some(900));
+}
+
+#[tokio::test]
+async fn repeated_failures_lock_the_account() {
+    let lockout = Arc::new(FakeLockout::new(2));
+    let router = app_with_lockout(profile(), true, Some(lockout));
+
+    let response = send(&router, login_request(EMAIL, "wrong")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("wrong-credentials"));
+
+    let response = send(&router, login_request(EMAIL, "wrong")).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let response_body = body(response).await;
+    assert_eq!(code(&response_body), Some("account-locked"));
+    assert_eq!(
+        response_body.get_kw("ttl").and_then(Value::as_i64),
+        Some(900)
+    );
+}
+
+#[tokio::test]
+async fn a_successful_login_clears_the_failure_counter() {
+    let lockout = Arc::new(FakeLockout::new(2));
+    let router = app_with_lockout(profile(), true, Some(lockout.clone()));
+
+    let response = send(&router, login_request(EMAIL, "wrong")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = send(&router, login_request(EMAIL, PASSWORD)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(lockout.clears(), 1);
 }
