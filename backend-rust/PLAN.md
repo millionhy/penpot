@@ -1454,6 +1454,10 @@ M91 补了 `move-project`：校验源/目标团队编辑权限，按
 `cfeat/check-teams-compatibility!` 比较两侧 features，逐文件检查
 目标团队启用集，PG 事务改 `team_id` 并清理跨团队库引用。下一步补
 `move-files` 的跨团队分支，再盘工作区剩余命令缺口。
+M92 补了 `move-files` 的跨团队分支：目标与源项目编辑权限通过后，
+取首个源项目团队比较两侧 features，再按目标团队启用集逐文件校验
+features；任一不兼容直接拒绝，去掉原
+`cross-team-move-unsupported`。下一步盘工作区剩余命令缺口。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

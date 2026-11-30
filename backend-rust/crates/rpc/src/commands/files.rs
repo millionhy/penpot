@@ -383,6 +383,9 @@ pub trait FileStore: Send + Sync {
     /// The live rows for the requested ids. Missing ids are absent.
     async fn file_projects(&self, ids: &[Uuid]) -> Result<Vec<FileProjectRow>, Cause>;
 
+    /// `sql:get-files` feature sets for the requested ids.
+    async fn file_features(&self, ids: &[Uuid]) -> Result<Vec<Vec<String>>, Cause>;
+
     /// Rename one live row, returning the fields `rename-file` projects.
     async fn rename_file(
         &self,
@@ -779,11 +782,13 @@ impl FileCommands {
         let store = Arc::clone(&self.store);
         let projects = Arc::clone(&self.projects);
         let clock = Arc::clone(&self.clock);
+        let enabled_features = self.enabled_features.clone();
         registry.register(
             Command::new("move-files", move |ctx| {
                 move_files(
                     Arc::clone(&store),
                     Arc::clone(&projects),
+                    enabled_features.clone(),
                     Arc::clone(&clock),
                     ctx,
                 )
@@ -1273,6 +1278,7 @@ fn set_file_shared(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext)
 fn move_files(
     store: Arc<dyn FileStore>,
     projects: Arc<dyn ProjectStore>,
+    enabled_features: BTreeSet<String>,
     clock: Clock,
     ctx: CommandContext,
 ) -> HandlerFuture {
@@ -1306,13 +1312,24 @@ fn move_files(
                 Some(flags) if flags.edits() => {}
                 Some(_) | None => return Err(not_found()),
             }
-            let source_team = projects
-                .project_team(*source_project)
-                .await?
-                .ok_or_else(not_found)?;
-            if source_team != destination_team {
-                return Err(cross_team_move_unsupported());
-            }
+        }
+
+        // Clojure takes the team of the first source project for the
+        // compatibility check.
+        let Some(first_source) = source_projects.iter().next().copied() else {
+            return Err(not_found());
+        };
+        let source_team = projects
+            .project_team(first_source)
+            .await?
+            .ok_or_else(not_found)?;
+        let source_features = projects.team_features(source_team).await?;
+        let destination_features = projects.team_features(destination_team).await?;
+        super::projects::check_teams_compatibility(&source_features, &destination_features)?;
+
+        let enabled = config::team_enabled_from(&enabled_features, &destination_features);
+        for features in store.file_features(&file_ids).await? {
+            check_file_features(&enabled, &features)?;
         }
 
         store
@@ -3427,18 +3444,6 @@ pub fn cant_move_to_same_project() -> Cause {
         "validation",
         "cant-move-to-same-project",
         Some("Unable to move a file to the same project"),
-    )
-}
-
-/// Temporary limit until the team/file feature compatibility tables are
-/// ported. Rejecting is safer than moving a file into a team that cannot
-/// open it.
-#[must_use]
-pub fn cross_team_move_unsupported() -> Cause {
-    cause(
-        "restriction",
-        "cross-team-move-unsupported",
-        Some("cross-team file moves need feature compatibility checks"),
     )
 }
 

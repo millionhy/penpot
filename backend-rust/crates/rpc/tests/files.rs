@@ -283,6 +283,7 @@ struct Files {
     has_libraries: bool,
     dependencies: Vec<Uuid>,
     file_teams: Vec<(Uuid, Uuid)>,
+    empty_file_features: bool,
     shared_state: bool,
     shared_dependents: bool,
     team_shared_rows: Vec<TeamSharedFileRow>,
@@ -521,6 +522,7 @@ impl Files {
             has_libraries: false,
             dependencies: Vec::new(),
             file_teams: Vec::new(),
+            empty_file_features: false,
             shared_state: false,
             shared_dependents: false,
             team_shared_rows: Vec::new(),
@@ -581,6 +583,15 @@ impl FileStore for Files {
             .filter(|row| ids.contains(&row.id))
             .cloned()
             .collect())
+    }
+
+    async fn file_features(&self, ids: &[Uuid]) -> Result<Vec<Vec<String>>, Cause> {
+        let features = if self.empty_file_features {
+            Vec::new()
+        } else {
+            vec!["components/v2".to_owned()]
+        };
+        Ok(ids.iter().map(|_| features.clone()).collect())
     }
 
     async fn rename_file(
@@ -1280,6 +1291,8 @@ struct Projects {
     team_flags: Option<RoleFlags>,
     source_team: Uuid,
     dest_team: Uuid,
+    source_features: Vec<String>,
+    dest_features: Vec<String>,
 }
 
 impl Projects {
@@ -1290,6 +1303,8 @@ impl Projects {
             team_flags: Some(editor()),
             source_team: TEAM,
             dest_team: TEAM,
+            source_features: vec!["components/v2".to_owned()],
+            dest_features: vec!["components/v2".to_owned()],
         }
     }
 }
@@ -1383,16 +1398,20 @@ impl ProjectStore for Projects {
         unimplemented!("not used by the file tests")
     }
 
-    async fn team_features(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
-        Ok(Vec::new())
+    async fn move_project(&self, _project_id: Uuid, _team_id: Uuid) -> Result<(), Cause> {
+        unimplemented!("not used by the file tests")
+    }
+
+    async fn team_features(&self, team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(if team_id == self.source_team {
+            self.source_features.clone()
+        } else {
+            self.dest_features.clone()
+        })
     }
 
     async fn project_file_features(&self, _project_id: Uuid) -> Result<Vec<Vec<String>>, Cause> {
         Ok(Vec::new())
-    }
-
-    async fn move_project(&self, _project_id: Uuid, _team_id: Uuid) -> Result<(), Cause> {
-        unimplemented!("not used by the file tests")
     }
 }
 
@@ -1919,10 +1938,43 @@ async fn move_files_rejects_the_current_project() {
 }
 
 #[tokio::test]
-async fn move_files_rejects_a_cross_team_destination() {
+async fn move_files_moves_a_compatible_cross_team_file() {
     let mut projects = Projects::same_team();
     projects.source_team = OTHER_TEAM;
-    let router = app(Files::editor(), projects);
+    let files = Files::editor();
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("ids"), id_set(&[FILE_A])),
+                (Value::kw("project-id"), Value::Uuid(DEST_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.calls(),
+        vec![Call::Move {
+            file_ids: vec![FILE_A],
+            project_id: DEST_PROJECT,
+            source_projects: vec![SOURCE_PROJECT],
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn move_files_rejects_incompatible_cross_team_features() {
+    let mut projects = Projects::same_team();
+    projects.source_team = OTHER_TEAM;
+    projects.source_features = vec!["components/v2".to_owned(), "custom/feature".to_owned()];
+    let files = Files::editor();
+    let router = app(files.clone(), projects);
     let cookie = login_cookie(&router).await;
     let response = send(
         &router,
@@ -1937,10 +1989,39 @@ async fn move_files_rejects_a_cross_team_destination() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        code(&body(response).await),
-        Some("cross-team-move-unsupported")
-    );
+    assert_eq!(code(&body(response).await), Some("team-feature-mismatch"));
+    assert!(!files
+        .calls()
+        .iter()
+        .any(|call| matches!(call, Call::Move { .. })));
+}
+
+#[tokio::test]
+async fn move_files_rejects_files_missing_destination_features() {
+    let mut projects = Projects::same_team();
+    projects.source_team = OTHER_TEAM;
+    let mut files = Files::editor();
+    files.empty_file_features = true;
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-files",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("ids"), id_set(&[FILE_A])),
+                (Value::kw("project-id"), Value::Uuid(DEST_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("file-feature-mismatch"));
+    assert!(!files
+        .calls()
+        .iter()
+        .any(|call| matches!(call, Call::Move { .. })));
 }
 
 #[tokio::test]

@@ -189,7 +189,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `file.project_id`、清失效库关系并刷新项目时间；`get-file-info` 公开
   且不暴露已删文件；`get-all-projects` 给文件菜单提供移动目标。权限按
   file/team/project 三表并集。跨团队移动暂回
-  `restriction/cross-team-move-unsupported`。rpc 14 条测试 + pg 1 条
+  `restriction/cross-team-move-unsupported`；M92 已移除该限制，按
+  源/目标团队 features 与文件 features 逐项兼容检查后放行。rpc 14 条测试 + pg 1 条
   live；workspace 515 passed + 31 ignored；浏览器已验重命名、移动与删除。
 - M23 已有：团队回收站。`get-team-deleted-files` 要团队读权限，按
   `sql:team-deleted-files` 回项目或文件软删行、缩略图与项目分区行号；

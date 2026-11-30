@@ -442,7 +442,10 @@ fn move_project(
 
 /// `cfeat/check-teams-compatibility!`: both directions must agree on every
 /// feature outside `no-migration-features` and `default-features`.
-fn check_teams_compatibility(source: &[String], destination: &[String]) -> Result<(), Cause> {
+pub(crate) fn check_teams_compatibility(
+    source: &[String],
+    destination: &[String],
+) -> Result<(), Cause> {
     let source: BTreeSet<&str> = source.iter().map(String::as_str).collect();
     let destination: BTreeSet<&str> = destination.iter().map(String::as_str).collect();
     if source.contains("ephimeral/migration") {

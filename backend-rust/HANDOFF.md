@@ -132,6 +132,8 @@
 
 | 阶段 B（M91） | **M91 ✅（2026-12-01）**：`move-project`。`ProjectCommands` 新增 `with_enabled_features` 与 `move-project`；校验源/目标团队编辑权限，同团队回 `cant-move-to-same-team`，按 `check-teams-compatibility!` 双向比较 features（migration 标记回 `migration-in-progress`），再逐文件 `check_file_features`。PG 事务锁项目、取源团队全部项目 id、改 `team_id` 并清跨团队库引用。rpc 4 条新测试；workspace 983 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.189。已知偏差：审计/webhook 未接，未跑 PG live |
 
+| 阶段 B（M92） | **M92 ✅（2026-12-01）**：`move-files` 跨团队。目标与所有源项目编辑权限通过后，取首个源项目团队比较两侧 features（复用 `check_teams_compatibility`），再按目标团队启用集逐文件 `check_file_features`；去掉 `cross-team-move-unsupported`。`FileStore` 新增 `file_features`，按 `sql:get-files` 口径读 `file.features`。rpc 新增 2 条、改写 1 条测试；move_files 7 条通过；workspace 985 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.190。已知偏差：审计/webhook 未接，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

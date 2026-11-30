@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.190 本轮（2026-12-01，第一百八十九批：backend-rust M92 move-files 跨团队）
+
+- 目标：移除 `move-files` 的跨团队临时限制，补齐团队与文件特性
+  兼容检查。
+- rpc：`ProjectCommands` 的 `check_teams_compatibility` 改为
+  `pub(crate)`，供文件命令复用。`move-files` 在目标与所有源项目
+  编辑权限通过后，取首个源项目所在团队，按
+  `cfeat/check-teams-compatibility!` 比较源/目标团队 features；
+  再以目标团队启用集逐一调用 `check_file_features`，逐个校验
+  待移动文件的 features。任一检查失败回
+  `team-feature-mismatch` 或 `file-feature-mismatch`，且不落库。
+- PG：`FileStore` 新增 `file_features`，按
+  `sql:get-files` 口径读 `file.features`。
+- 测试：原「跨团队必拒绝」用例改为「兼容团队可移动」，另加团队
+  features 不兼容、文件缺少目标 features 两条拒绝用例；
+  `cargo test -p rpc --test files move_files` 7 条通过；workspace
+  985 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：审计事件与 webhook 未接；未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.189 本轮（2026-12-01，第一百八十八批：backend-rust M91 move-project）
 
 - 目标：补 `move-project`，把项目从一个团队搬到另一个团队。

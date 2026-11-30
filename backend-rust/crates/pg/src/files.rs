@@ -479,6 +479,21 @@ impl FileStore for PgFileStore {
             .collect())
     }
 
+    async fn file_features(&self, ids: &[Uuid]) -> Result<Vec<Vec<String>>, Cause> {
+        let rows = sqlx::query("SELECT features FROM file WHERE id = ANY($1)")
+            .bind(ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.iter()
+            .map(|row| {
+                let features: Option<Vec<String>> =
+                    row.try_get("features").map_err(db::map_sqlx)?;
+                Ok(features.unwrap_or_default())
+            })
+            .collect()
+    }
+
     async fn rename_file(
         &self,
         file_id: Uuid,
