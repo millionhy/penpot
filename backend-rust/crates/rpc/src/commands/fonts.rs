@@ -1,4 +1,4 @@
-//! Team font metadata writes (M100).
+//! Team font metadata writes and the single-variant download (M100, M101).
 //!
 //! Ports `update-font`, `delete-font` and `delete-font-variant` from
 //! `app.rpc.commands.fonts`. Every command requires team edition rights and
@@ -15,8 +15,12 @@
 //! configured delay is the fallback branch of
 //! `app.features.logical-deletion/get-deletion-delay`.
 //!
+//! `download-font` picks the best stored format of one live variant (TTF,
+//! OTF, WOFF2, then WOFF), reads its content type and answers the
+//! `{id, uri, name}` map the fonts page downloads from.
+//!
 //! Out of scope: `create-font-variant` (chunked upload plus media
-//! processing), the download/export commands (storage redirects) and the
+//! processing), `download-font-family` (a zip of every variant) and the
 //! audit/webhook events.
 
 use std::sync::Arc;
@@ -33,8 +37,9 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
+use super::dashboard::FontVariantRow;
 use super::projects::RoleFlags;
-use super::{authentication_required, not_found, params_validation};
+use super::{authentication_required, cause, not_found, params_validation};
 
 /// `types.font/schema:font-family`: `::sm/text {:max 250}` plus the
 /// `[\p{L}\d _.-]+` full match.
@@ -78,11 +83,24 @@ pub trait FontStore: Send + Sync {
         variant_id: Uuid,
         deleted_at_ms: i64,
     ) -> Result<bool, Cause>;
+
+    /// `db/get :team-font-variant {:id id}`: one live variant, `None` when
+    /// the row is missing or soft deleted.
+    async fn font_variant(&self, id: Uuid) -> Result<Option<FontVariantRow>, Cause>;
 }
 
-/// Registers the M100 font metadata writes.
+/// Content-type lookups for stored font files. The server implements this
+/// over the storage service; errors stay strings like the other media ports.
+#[async_trait]
+pub trait FontAssetStore: Send + Sync {
+    async fn font_content_type(&self, id: Uuid) -> Result<Option<String>, String>;
+}
+
+/// Registers the M100 writes and the M101 download.
 pub struct FontCommands {
     store: Arc<dyn FontStore>,
+    assets: Option<Arc<dyn FontAssetStore>>,
+    public_uri: String,
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
     clock: Clock,
@@ -93,9 +111,27 @@ impl FontCommands {
     pub fn new(store: Arc<dyn FontStore>, deletion_delay: Duration) -> Self {
         Self {
             store,
+            assets: None,
+            public_uri: String::new(),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Wire the storage reader `download-font` needs.
+    #[must_use]
+    pub fn with_assets(mut self, assets: Arc<dyn FontAssetStore>) -> Self {
+        self.assets = Some(assets);
+        self
+    }
+
+    /// Base URL used to build `{public-uri}/assets/by-id/{id}`.
+    #[must_use]
+    pub fn with_public_uri(mut self, public_uri: &str) -> Self {
+        public_uri
+            .trim_end_matches('/')
+            .clone_into(&mut self.public_uri);
+        self
     }
 
     /// Freeze the handler clock. Tests use it; production keeps the wall
@@ -153,6 +189,19 @@ impl FontCommands {
                 ParamSpec::required("team-id", ParamKind::Uuid),
                 ParamSpec::required("id", ParamKind::Uuid),
             ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let assets = self.assets.clone();
+        let public_uri = self.public_uri.clone();
+        registry.register(
+            Command::new("download-font", move |ctx| {
+                download_font(Arc::clone(&store), assets.clone(), public_uri.clone(), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "id",
+                ParamKind::Uuid,
+            )])),
         );
     }
 }
@@ -228,6 +277,109 @@ fn delete_font_variant(
     })
 }
 
+fn download_font(
+    store: Arc<dyn FontStore>,
+    assets: Option<Arc<dyn FontAssetStore>>,
+    public_uri: String,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let id = required_uuid(&ctx, "id")?;
+        let Some(variant) = store.font_variant(id).await? else {
+            return Err(not_found());
+        };
+        if store
+            .team_permissions(profile_id, variant.team_id)
+            .await?
+            .is_none()
+        {
+            return Err(not_found());
+        }
+        let Some(media_id) = variant
+            .ttf_file_id
+            .or(variant.otf_file_id)
+            .or(variant.woff2_file_id)
+            .or(variant.woff1_file_id)
+        else {
+            return Err(not_found());
+        };
+        let Some(assets) = assets else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("font storage is not configured"),
+            ));
+        };
+        let Some(content_type) = assets.font_content_type(media_id).await.map_err(|error| {
+            cause(
+                "internal",
+                "media-storage-read-failed",
+                Some(&format!("unable to read the stored font: {error}")),
+            )
+        })?
+        else {
+            return Err(not_found());
+        };
+        let name = variant_filename(&variant, &content_type);
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(media_id)),
+            (
+                Value::kw("uri"),
+                Value::str(format!("{public_uri}/assets/by-id/{media_id}")),
+            ),
+            (Value::kw("name"), Value::str(name)),
+        ])))
+    })
+}
+
+/// `make-variant-filename`: family, weight, an optional style suffix and the
+/// extension of the stored media type.
+#[must_use]
+pub fn variant_filename(variant: &FontVariantRow, content_type: &str) -> String {
+    let style = if variant.font_style == "normal" {
+        ""
+    } else {
+        variant.font_style.as_str()
+    };
+    format!(
+        "{}-{}{}{}",
+        variant.font_family,
+        variant.font_weight,
+        if style.is_empty() {
+            String::new()
+        } else {
+            format!("-{style}")
+        },
+        extension_for_mtype(content_type)
+    )
+}
+
+/// `cm/mtype->extension`; unknown media types add nothing, like the `nil`
+/// branch of the Clojure `case`.
+#[must_use]
+pub fn extension_for_mtype(mtype: &str) -> &'static str {
+    match mtype {
+        "image/apng" => ".apng",
+        "image/avif" => ".avif",
+        "image/gif" => ".gif",
+        "image/jpeg" => ".jpg",
+        "image/png" => ".png",
+        "image/svg+xml" => ".svg",
+        "image/webp" => ".webp",
+        "application/zip" => ".zip",
+        "application/penpot" => ".penpot",
+        "application/pdf" => ".pdf",
+        "text/plain" => ".txt",
+        "font/woff" => ".woff",
+        "font/woff2" => ".woff2",
+        "font/ttf" => ".ttf",
+        "font/otf" => ".otf",
+        "application/octet-stream" => ".bin",
+        _ => "",
+    }
+}
+
 async fn check_edition(
     store: &dyn FontStore,
     profile_id: Uuid,
@@ -281,5 +433,16 @@ mod tests {
         let astral: String = "\u{10400}".repeat(125);
         assert!(valid_font_family(&astral));
         assert!(!valid_font_family(&"\u{10400}".repeat(126)));
+    }
+
+    #[test]
+    fn font_extensions_follow_the_shared_media_table() {
+        assert_eq!(super::extension_for_mtype("font/ttf"), ".ttf");
+        assert_eq!(super::extension_for_mtype("font/woff2"), ".woff2");
+        assert_eq!(
+            super::extension_for_mtype("application/octet-stream"),
+            ".bin"
+        );
+        assert_eq!(super::extension_for_mtype("font/unknown"), "");
     }
 }

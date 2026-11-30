@@ -1483,8 +1483,11 @@ profile 并检查完整 props 上限。M99 补了读时裁剪：按 ids 保留�
 三条命令都要求团队编辑权限，改名按 `(font-id, team-id)` 覆盖全部
 variant（含软删行），两个删除写 `now + deletion-delay` 的逻辑删除
 时间戳；`PgFontStore` 复用团队权限查询并在单事务里 `FOR UPDATE`。
-下一步盘管理命令与字体读取/下载命令，`clone-template` 仍依赖
-binfile。
+M101 补了 `download-font`：按 TTF/OTF/WOFF2/WOFF 取第一个已存文件，
+用存储对象的 content-type 生成文件名，回
+`{id, uri, name}`，uri 指向 nginx 的
+`/assets/by-id/<id>`。下一步补 `download-font-family` 的 ZIP 打包，
+再盘快照创建/恢复；`clone-template` 仍依赖 binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

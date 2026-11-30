@@ -150,6 +150,8 @@
 
 | 阶段 B（M100） | **M100 ✅（2026-12-01）**：`update-font`/`delete-font`/`delete-font-variant`。新增 `FontCommands`/`FontStore`；三条命令都要求团队编辑权限，非成员或只读回 `object-not-found`；`name` 按 `types.font/schema:font-family` 校验（非空白、UTF-16 ≤ 250、`[\p{L}\d _.-]`）。改名按 `(font-id, team-id)` 覆盖全部 variant（含软删行），两个删除写 `now + deletion-delay` 并在单事务里 `FOR UPDATE`；`PgFontStore` 复用团队权限查询。rpc 路由 8 条 + 单元 3 条；workspace 1033 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.198。已知偏差：订阅档位延迟、审计/webhook、配额与 `get-font-variants` 未接，未跑 PG live |
 
+| 阶段 B（M101） | **M101 ✅（2026-12-01）**：`download-font`。按 id 取 live variant，要求团队读权限；按 TTF/OTF/WOFF2/WOFF 取第一个已存文件，用 `FontAssetStore` 读存储对象的 content-type（`StorageFileBlobs` 实现），生成 `{id, uri, name}`，uri 为 `{public-uri}/assets/by-id/{id}`，文件名含家族、字重、可选斜体与 `mtype->extension` 后缀。缺失对象或文件回 404，未装配存储回 `media-storage-unsupported`。rpc 路由 6 条 + 单元 1 条；workspace 1040 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.199。已知偏差：`download-font-family` ZIP 打包与组织 owner 读兜底未接，未跑对象存储 live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

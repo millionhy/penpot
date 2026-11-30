@@ -239,6 +239,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   owner/admin/can-edit，非成员或只读回 `object-not-found`，
   `deleted_at` 为 `now + deletion-delay`。`name` 按
   `[\p{L}\d _.-]`、非空白、UTF-16 ≤ 250 校验。
+- M101 已有：`download-font`。按 id 取 live variant 并校验团队读权限，
+  按 TTF/OTF/WOFF2/WOFF 取第一个已存文件，读存储对象的 content-type
+  生成 `{id, uri, name}`；`uri` 指向 `{public-uri}/assets/by-id/{id}`，
+  文件名由家族、字重、可选斜体与扩展名拼成。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

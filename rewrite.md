@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.199 本轮（2026-12-01，第一百九十八批：backend-rust M101 单字体下载）
+
+- 目标：补 `download-font`，让字体页可以下载单个变体。
+- rpc：`FontCommands` 增加 `download-font`。按 id 取 live variant，
+  缺失或已软删回 `object-not-found`；要求团队读权限（任意成员），
+  非成员同样回 not-found。按 TTF、OTF、WOFF2、WOFF 的顺序挑第一个
+  非空文件，全空回 not-found。
+- 资产：新增 `FontAssetStore`，只暴露存储对象的 content-type；server
+  用 `StorageFileBlobs` 实现，读 `storage_object` 元数据。对象缺失回
+  not-found，未装配回 `restriction/media-storage-unsupported`。
+- 应答：`{id :uri :name}`。`uri` 为 `{public-uri}/assets/by-id/{id}`，
+  `name` 为 `家族-字重[-斜体]扩展名`，扩展名表对齐
+  `cm/mtype->extension`，未知类型不加后缀。
+- 测试：rpc 路由 6 条（TTF 优先与命名、OTF 回退与斜体后缀、缺失或
+  非成员 404、无已存文件 404、对象缺失 404、未装配 400）与扩展名
+  单元 1 条；workspace 1040 passed + 66 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：`download-font-family`（ZIP 打包）未接；组织 owner 读
+  兜底未接；未跑真实对象存储 live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.198 本轮（2026-12-01，第一百九十七批：backend-rust M100 字体元数据写）
 
 - 目标：补 `update-font`、`delete-font` 与 `delete-font-variant`，让字体

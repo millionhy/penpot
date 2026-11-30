@@ -50,7 +50,7 @@ use rpc::commands::files::{
     FileBlobStore, FileCommands, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
     DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE, DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
 };
-use rpc::commands::fonts::{FontCommands, FontStore};
+use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
 use rpc::commands::plugins::PluginCommands;
@@ -107,6 +107,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let storage_blobs = file_blob_store(&config, &database).await?;
     let blob_store: Arc<dyn FileBlobStore> = storage_blobs.clone();
     let profile_media: Arc<dyn ProfileMediaStore> = storage_blobs.clone();
+    let font_assets: Arc<dyn FontAssetStore> = storage_blobs.clone();
     let media_store: Arc<dyn FileMediaStore> = storage_blobs;
 
     let token = Token::new(secret)?;
@@ -212,6 +213,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         deletion_delay,
         blob_store,
         media_store,
+        font_assets,
         Arc::clone(&bus),
     );
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
@@ -672,6 +674,7 @@ fn register_file_commands(
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
     media_store: Arc<dyn FileMediaStore>,
+    font_assets: Arc<dyn FontAssetStore>,
     bus: Arc<dyn ws::RedisBus>,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()));
@@ -720,7 +723,10 @@ fn register_file_commands(
         .with_blob_store(blob_store)
         .register(registry);
     let font_store: Arc<dyn FontStore> = Arc::new(PgFontStore::new(database.clone()));
-    FontCommands::new(font_store, deletion_delay).register(registry);
+    FontCommands::new(font_store, deletion_delay)
+        .with_assets(font_assets)
+        .with_public_uri(config.public_uri())
+        .register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
 }
@@ -766,6 +772,18 @@ impl FileBlobStore for StorageFileBlobs {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("storage object {id} is not readable"))
+    }
+}
+
+#[async_trait::async_trait]
+impl FontAssetStore for StorageFileBlobs {
+    async fn font_content_type(&self, id: Uuid) -> Result<Option<String>, String> {
+        let object = self
+            .storage
+            .get_object(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(object.map(|object| object.metadata.content_type))
     }
 }
 
@@ -898,6 +916,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-font");
     println!("  POST /api/main/methods/delete-font");
     println!("  POST /api/main/methods/delete-font-variant");
+    println!("  POST /api/main/methods/download-font");
     println!("  POST /api/main/methods/send-user-feedback");
     println!("  POST /api/main/methods/request-email-change");
     println!("  GET  /api/main/methods/get-access-tokens");

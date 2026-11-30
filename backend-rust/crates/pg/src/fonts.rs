@@ -12,8 +12,21 @@ use rpc::commands::fonts::FontStore;
 use rpc::commands::projects::RoleFlags;
 use uuid::Uuid;
 
+use rpc::commands::dashboard::FontVariantRow;
+use sqlx::Row;
+
 use crate::team::PgTeamStore;
 use rpc::commands::teams::TeamStore;
+
+/// `db/get :team-font-variant`, widened to the dashboard font projection.
+const SQL_FONT_VARIANT: &str = "SELECT id, team_id, profile_id, font_id, font_family, \
+        font_weight, font_style, variant_name, \
+        otf_file_id, ttf_file_id, woff1_file_id, woff2_file_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms \
+   FROM team_font_variant \
+  WHERE id = $1 \
+    AND deleted_at IS NULL";
 
 /// Team permission reads plus the font metadata writes.
 #[derive(Debug, Clone)]
@@ -137,4 +150,32 @@ impl FontStore for PgFontStore {
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(true)
     }
+
+    async fn font_variant(&self, id: Uuid) -> Result<Option<FontVariantRow>, Cause> {
+        let row = sqlx::query(SQL_FONT_VARIANT)
+            .bind(id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.as_ref().map(font_variant_row).transpose()
+    }
+}
+
+fn font_variant_row(row: &sqlx::postgres::PgRow) -> Result<FontVariantRow, Cause> {
+    Ok(FontVariantRow {
+        id: row.try_get("id").map_err(db::map_sqlx)?,
+        team_id: row.try_get("team_id").map_err(db::map_sqlx)?,
+        profile_id: row.try_get("profile_id").map_err(db::map_sqlx)?,
+        font_id: row.try_get("font_id").map_err(db::map_sqlx)?,
+        font_family: row.try_get("font_family").map_err(db::map_sqlx)?,
+        font_weight: row.try_get("font_weight").map_err(db::map_sqlx)?,
+        font_style: row.try_get("font_style").map_err(db::map_sqlx)?,
+        variant_name: row.try_get("variant_name").map_err(db::map_sqlx)?,
+        otf_file_id: row.try_get("otf_file_id").map_err(db::map_sqlx)?,
+        ttf_file_id: row.try_get("ttf_file_id").map_err(db::map_sqlx)?,
+        woff1_file_id: row.try_get("woff1_file_id").map_err(db::map_sqlx)?,
+        woff2_file_id: row.try_get("woff2_file_id").map_err(db::map_sqlx)?,
+        created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+        modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+    })
 }

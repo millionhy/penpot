@@ -10,7 +10,8 @@ use http_body_util::BodyExt;
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD,
 };
-use rpc::commands::fonts::{FontCommands, FontStore};
+use rpc::commands::dashboard::FontVariantRow;
+use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::projects::RoleFlags;
 use rpc::errors::Cause;
 use rpc::{
@@ -29,6 +30,8 @@ const SESSION: Uuid = Uuid::from_u128(2);
 const TEAM: Uuid = Uuid::from_u128(3);
 const FONT: Uuid = Uuid::from_u128(4);
 const VARIANT: Uuid = Uuid::from_u128(5);
+const TTF: Uuid = Uuid::from_u128(6);
+const OTF: Uuid = Uuid::from_u128(7);
 
 const EDITOR: RoleFlags = RoleFlags {
     is_owner: false,
@@ -117,6 +120,7 @@ struct Fonts {
     flags: Option<RoleFlags>,
     live_font: bool,
     live_variant: bool,
+    variant: Option<FontVariantRow>,
     calls: Mutex<Calls>,
 }
 
@@ -126,12 +130,60 @@ impl Fonts {
             flags: Some(EDITOR),
             live_font: true,
             live_variant: true,
+            variant: Some(font_variant()),
             calls: Mutex::new(Calls::default()),
         }
     }
 
     fn calls(&self) -> std::sync::MutexGuard<'_, Calls> {
         self.calls.lock().expect("calls")
+    }
+}
+
+fn font_variant() -> FontVariantRow {
+    FontVariantRow {
+        id: VARIANT,
+        team_id: TEAM,
+        profile_id: None,
+        font_id: FONT,
+        font_family: "Source Sans 3".to_owned(),
+        font_weight: 400,
+        font_style: "normal".to_owned(),
+        variant_name: None,
+        otf_file_id: Some(OTF),
+        ttf_file_id: Some(TTF),
+        woff1_file_id: None,
+        woff2_file_id: None,
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+    }
+}
+
+struct Assets {
+    types: Mutex<Vec<(Uuid, String)>>,
+}
+
+impl Assets {
+    fn new() -> Self {
+        Self {
+            types: Mutex::new(vec![
+                (TTF, "font/ttf".to_owned()),
+                (OTF, "font/otf".to_owned()),
+            ]),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl FontAssetStore for Assets {
+    async fn font_content_type(&self, id: Uuid) -> Result<Option<String>, String> {
+        Ok(self
+            .types
+            .lock()
+            .expect("types")
+            .iter()
+            .find(|(candidate, _)| *candidate == id)
+            .map(|(_, content_type)| content_type.clone()))
     }
 }
 
@@ -186,9 +238,17 @@ impl FontStore for Fonts {
         ));
         Ok(self.live_variant)
     }
+
+    async fn font_variant(&self, id: Uuid) -> Result<Option<FontVariantRow>, Cause> {
+        Ok(self.variant.clone().filter(|variant| variant.id == id))
+    }
 }
 
 fn app(fonts: Fonts) -> (Router, Arc<Fonts>) {
+    app_with_assets(fonts, None)
+}
+
+fn app_with_assets(fonts: Fonts, assets: Option<Arc<Assets>>) -> (Router, Arc<Fonts>) {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -202,12 +262,16 @@ fn app(fonts: Fonts) -> (Router, Arc<Fonts>) {
     }
     .register(&mut registry);
     let fonts = Arc::new(fonts);
-    FontCommands::new(
+    let mut commands = FontCommands::new(
         fonts.clone(),
         std::time::Duration::from_millis(DELAY as u64),
     )
     .with_clock(Arc::new(|| NOW))
-    .register(&mut registry);
+    .with_public_uri("http://localhost:3449/");
+    if let Some(assets) = assets {
+        commands = commands.with_assets(assets);
+    }
+    commands.register(&mut registry);
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
@@ -469,4 +533,144 @@ async fn unauthenticated_font_writes_need_a_session() {
         );
     }
     assert!(fonts.calls().renames.is_empty());
+}
+
+#[tokio::test]
+async fn download_font_prefers_ttf_and_builds_the_name() {
+    let (router, _) = app_with_assets(Fonts::editor(), Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font",
+            Some(&cookie()),
+            Value::map([(Value::kw("id"), Value::Uuid(VARIANT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(body.get_kw("id"), Some(&Value::Uuid(TTF)));
+    let expected_uri = format!("http://localhost:3449/assets/by-id/{TTF}");
+    assert_eq!(
+        body.get_kw("uri").and_then(Value::as_str),
+        Some(expected_uri.as_str())
+    );
+    assert_eq!(
+        body.get_kw("name").and_then(Value::as_str),
+        Some("Source Sans 3-400.ttf")
+    );
+}
+
+#[tokio::test]
+async fn download_font_falls_back_to_otf_and_adds_the_style_suffix() {
+    let mut fonts = Fonts::editor();
+    let mut variant = font_variant();
+    variant.ttf_file_id = None;
+    variant.font_style = "italic".to_owned();
+    fonts.variant = Some(variant);
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font",
+            Some(&cookie()),
+            Value::map([(Value::kw("id"), Value::Uuid(VARIANT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(body.get_kw("id"), Some(&Value::Uuid(OTF)));
+    assert_eq!(
+        body.get_kw("name").and_then(Value::as_str),
+        Some("Source Sans 3-400-italic.otf")
+    );
+}
+
+#[tokio::test]
+async fn download_font_is_not_found_for_a_missing_or_foreign_variant() {
+    let mut fonts = Fonts::editor();
+    fonts.variant = None;
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font",
+            Some(&cookie()),
+            Value::map([(Value::kw("id"), Value::Uuid(VARIANT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let mut fonts = Fonts::editor();
+    fonts.flags = None;
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font",
+            Some(&cookie()),
+            Value::map([(Value::kw("id"), Value::Uuid(VARIANT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn download_font_is_not_found_without_a_stored_file() {
+    let mut fonts = Fonts::editor();
+    let mut variant = font_variant();
+    variant.ttf_file_id = None;
+    variant.otf_file_id = None;
+    fonts.variant = Some(variant);
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font",
+            Some(&cookie()),
+            Value::map([(Value::kw("id"), Value::Uuid(VARIANT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn download_font_is_not_found_when_the_object_is_gone() {
+    let assets = Assets {
+        types: Mutex::new(Vec::new()),
+    };
+    let (router, _) = app_with_assets(Fonts::editor(), Some(Arc::new(assets)));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font",
+            Some(&cookie()),
+            Value::map([(Value::kw("id"), Value::Uuid(VARIANT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn download_font_reports_missing_storage_wiring() {
+    let (router, _) = app(Fonts::editor());
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/download-font",
+            Some(&cookie()),
+            Value::map([(Value::kw("id"), Value::Uuid(VARIANT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("media-storage-unsupported")
+    );
 }
