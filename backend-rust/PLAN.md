@@ -1368,7 +1368,9 @@ M65 补了 `create-file-media-object-from-url`（SSRF 校验的二进制 GET、
 最多 3 跳重定向逐跳复检、`content-length`/`content-type` 校验与图片
 EOF 截断，之后复用同一条落库路径），M66 补了 `create-upload-session`
 与 `upload-chunk`（会话行、`FOR UPDATE` 锁下的槽位预留、`upload-session`
-桶写入与绑定、写入失败删占位）。下一步进 `assemble-file-media-object`。
+桶写入与绑定、写入失败删占位），M67 补了 `assemble-file-media-object`
+（分片归属与 valid 过滤、按序拼接、图片处理、会话消费与媒体行/文件
+元数据同事务）。下一步进对象 GC 与分块上传的端到端收口。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

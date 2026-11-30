@@ -25,7 +25,7 @@ use errors::Cause;
 use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow,
     FileInfoRow, FileLibraryCounts, FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore,
-    ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome,
+    ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, UploadSessionChunks,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::shares::ShareStore;
@@ -281,6 +281,27 @@ const SQL_LINK_UPLOAD_CHUNK: &str = "UPDATE upload_session_chunk \
 /// Drop one reservation after a failed chunk write.
 const SQL_DELETE_UPLOAD_CHUNK: &str =
     "DELETE FROM upload_session_chunk WHERE session_id = $1 AND chunk_index = $2";
+
+/// Session ownership and state for `assemble-file-media-object`.
+const SQL_UPLOAD_SESSION_STATE: &str = "SELECT total_chunks, \
+            (deleted_at IS NOT NULL) AS consumed \
+       FROM upload_session \
+      WHERE id = $1 AND profile_id = $2";
+
+/// Stored, valid chunk objects in assembly order.
+const SQL_UPLOAD_SESSION_CHUNKS: &str = "SELECT so.id, so.size \
+   FROM upload_session_chunk AS usc \
+   JOIN storage_object AS so ON (so.id = usc.object_id) \
+  WHERE usc.session_id = $1 \
+    AND so.deleted_at IS NULL \
+    AND so.status = 'valid' \
+  ORDER BY usc.chunk_index ASC";
+
+/// Consume one live session owned by the caller.
+const SQL_CONSUME_UPLOAD_SESSION: &str = "UPDATE upload_session \
+       SET deleted_at = now() \
+     WHERE id = $1 AND profile_id = $2 AND deleted_at IS NULL \
+ RETURNING id";
 
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
@@ -989,6 +1010,109 @@ impl FileStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?;
         if file.is_none() {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(None);
+        }
+        let row = sqlx::query(SQL_INSERT_FILE_MEDIA_OBJECT)
+            .bind(Uuid::new_v4())
+            .bind(file_id)
+            .bind(is_local)
+            .bind(name)
+            .bind(media_id)
+            .bind(thumbnail_id)
+            .bind(width)
+            .bind(height)
+            .bind(mtype)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_TOUCH_FILE_METADATA)
+            .bind(file_id)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        media_object_from_row(row).map(Some)
+    }
+
+    async fn upload_session_chunks(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<UploadSessionChunks, Cause> {
+        let Some(row) = sqlx::query(SQL_UPLOAD_SESSION_STATE)
+            .bind(session_id)
+            .bind(profile_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?
+        else {
+            return Ok(UploadSessionChunks::NotFound);
+        };
+        let total_chunks: i32 = row.try_get("total_chunks").map_err(db::map_sqlx)?;
+        let consumed: bool = row.try_get("consumed").map_err(db::map_sqlx)?;
+        if consumed {
+            return Ok(UploadSessionChunks::Consumed);
+        }
+        let chunks = sqlx::query(SQL_UPLOAD_SESSION_CHUNKS)
+            .bind(session_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?
+            .into_iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("id").map_err(db::map_sqlx)?,
+                    row.try_get("size").map_err(db::map_sqlx)?,
+                ))
+            })
+            .collect::<Result<Vec<(Uuid, i64)>, Cause>>()?;
+        let found = i32::try_from(chunks.len()).unwrap_or(i32::MAX);
+        if found != total_chunks {
+            return Ok(UploadSessionChunks::MissingChunks {
+                expected: total_chunks,
+                found,
+            });
+        }
+        Ok(UploadSessionChunks::Ready {
+            total_chunks,
+            chunks,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one row, one call")]
+    async fn insert_file_media_object_from_session(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+        file_id: Uuid,
+        is_local: bool,
+        name: &str,
+        media_id: Uuid,
+        thumbnail_id: Option<Uuid>,
+        width: i64,
+        height: i64,
+        mtype: &str,
+        now_ms: i64,
+    ) -> Result<Option<FileMediaObjectRow>, Cause> {
+        let mut tx = self.database.begin().await?;
+        let file = sqlx::query(SQL_LIVE_FILE_EXISTS)
+            .bind(file_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if file.is_none() {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(None);
+        }
+        let consumed = sqlx::query(SQL_CONSUME_UPLOAD_SESSION)
+            .bind(session_id)
+            .bind(profile_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if consumed.is_none() {
             tx.commit().await.map_err(db::map_sqlx)?;
             return Ok(None);
         }

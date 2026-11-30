@@ -17,7 +17,7 @@ use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend,
     FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow,
     FileMediaStore, FileProjectRow, FileSharedRow, FileStore, LibraryRow, ObjectThumbnailRow,
-    RenamedFile, SetFileSharedOutcome, FILE_NAME_MAX,
+    RenamedFile, SetFileSharedOutcome, UploadSessionChunks, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
@@ -159,6 +159,22 @@ enum Call {
         session_id: Uuid,
         index: i32,
     },
+    UploadSessionChunks {
+        session_id: Uuid,
+        profile_id: Uuid,
+    },
+    InsertFileMediaObjectFromSession {
+        session_id: Uuid,
+        profile_id: Uuid,
+        file_id: Uuid,
+        is_local: bool,
+        name: String,
+        media_id: Uuid,
+        thumbnail_id: Option<Uuid>,
+        width: i64,
+        height: i64,
+        mtype: String,
+    },
     Sync {
         file_id: Uuid,
         library_id: Uuid,
@@ -268,6 +284,8 @@ struct Files {
     /// Answer of `reserve-upload-chunk`; `None` accepts the slot.
     chunk_reservation: Option<ChunkReservation>,
     link_upload_chunk_ok: bool,
+    upload_chunks: Option<UploadSessionChunks>,
+    insert_from_session_ok: bool,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -280,6 +298,12 @@ impl Blobs {
     fn with(id: Uuid, data: Vec<u8>) -> Self {
         Self {
             rows: Arc::new(BTreeMap::from([(id, data)])),
+        }
+    }
+
+    fn from_rows(rows: impl IntoIterator<Item = (Uuid, Vec<u8>)>) -> Self {
+        Self {
+            rows: Arc::new(rows.into_iter().collect()),
         }
     }
 }
@@ -496,6 +520,8 @@ impl Files {
             restored: Vec::new(),
             chunk_reservation: None,
             link_upload_chunk_ok: true,
+            upload_chunks: None,
+            insert_from_session_ok: true,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -880,6 +906,74 @@ impl FileStore for Files {
             .expect("calls")
             .push(Call::DeleteUploadChunk { session_id, index });
         Ok(())
+    }
+
+    async fn upload_session_chunks(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<UploadSessionChunks, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::UploadSessionChunks {
+                session_id,
+                profile_id,
+            });
+        Ok(self
+            .upload_chunks
+            .clone()
+            .unwrap_or(UploadSessionChunks::MissingChunks {
+                expected: 1,
+                found: 0,
+            }))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one row, one call")]
+    async fn insert_file_media_object_from_session(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+        file_id: Uuid,
+        is_local: bool,
+        name: &str,
+        media_id: Uuid,
+        thumbnail_id: Option<Uuid>,
+        width: i64,
+        height: i64,
+        mtype: &str,
+        _now_ms: i64,
+    ) -> Result<Option<FileMediaObjectRow>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::InsertFileMediaObjectFromSession {
+                session_id,
+                profile_id,
+                file_id,
+                is_local,
+                name: name.to_owned(),
+                media_id,
+                thumbnail_id,
+                width,
+                height,
+                mtype: mtype.to_owned(),
+            });
+        Ok(
+            (self.insert_from_session_ok && self.file_alive).then_some(FileMediaObjectRow {
+                id: UPLOADED_MEDIA_ROW,
+                file_id,
+                created_at_ms: NOW,
+                deleted_at_ms: None,
+                name: name.to_owned(),
+                width,
+                height,
+                mtype: mtype.to_owned(),
+                is_local,
+                media_id,
+                thumbnail_id,
+            }),
+        )
     }
 
     async fn file_fragment(
@@ -3286,8 +3380,16 @@ async fn create_file_media_object_from_url_requires_edit_permissions() {
 }
 
 const UPLOAD_SESSION: Uuid = Uuid::from_u128(994);
+const CHUNK_0: Uuid = Uuid::from_u128(995);
+const CHUNK_1: Uuid = Uuid::from_u128(996);
 
-fn chunk_router(files: Files, media: Media, max_chunks: i32, max_chunk_size: usize) -> Router {
+fn chunk_router(
+    files: Files,
+    media: Media,
+    blobs: Option<Arc<dyn FileBlobStore>>,
+    max_chunks: i32,
+    max_chunk_size: usize,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -3300,7 +3402,7 @@ fn chunk_router(files: Files, media: Media, max_chunks: i32, max_chunk_size: usi
     }
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(Projects::same_team());
-    FileCommands::new(
+    let mut files = FileCommands::new(
         Arc::new(files),
         projects,
         TENANT,
@@ -3308,8 +3410,11 @@ fn chunk_router(files: Files, media: Media, max_chunks: i32, max_chunk_size: usi
     )
     .with_media_store(Arc::new(media))
     .with_upload_limits(max_chunks, max_chunk_size)
-    .with_clock(Arc::new(|| NOW))
-    .register(&mut registry);
+    .with_clock(Arc::new(|| NOW));
+    if let Some(blobs) = blobs {
+        files = files.with_blob_store(blobs);
+    }
+    files.register(&mut registry);
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
@@ -3361,6 +3466,16 @@ fn session_params(total_chunks: i64) -> Value {
     Value::map([(Value::kw("total-chunks"), Value::Integer(total_chunks))])
 }
 
+fn assemble_params(session_id: Uuid, mtype: &str) -> Value {
+    Value::map([
+        (Value::kw("session-id"), Value::Uuid(session_id)),
+        (Value::kw("file-id"), Value::Uuid(FILE_A)),
+        (Value::kw("is-local"), Value::Bool(true)),
+        (Value::kw("name"), Value::str("chunked.png")),
+        (Value::kw("mtype"), Value::str(mtype)),
+    ])
+}
+
 #[tokio::test]
 async fn create_upload_session_checks_the_chunk_limit_and_inserts_the_row() {
     let files = Files::editor();
@@ -3368,6 +3483,7 @@ async fn create_upload_session_checks_the_chunk_limit_and_inserts_the_row() {
     let router = chunk_router(
         files,
         Media::new(UPLOAD_MEDIA_ID),
+        None,
         2,
         rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
     );
@@ -3430,6 +3546,7 @@ async fn upload_chunk_stores_and_links_one_chunk() {
     let router = chunk_router(
         files,
         media.clone(),
+        None,
         20,
         rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
     );
@@ -3480,6 +3597,7 @@ async fn upload_chunk_error(reservation: ChunkReservation) -> (StatusCode, Optio
     let router = chunk_router(
         files,
         Media::new(UPLOAD_MEDIA_ID),
+        None,
         20,
         rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
     );
@@ -3531,6 +3649,7 @@ async fn upload_chunk_drops_the_reservation_when_storage_fails() {
     let router = chunk_router(
         files,
         Media::failing_chunks(UPLOAD_MEDIA_ID),
+        None,
         20,
         rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
     );
@@ -3562,6 +3681,7 @@ async fn upload_chunk_reports_a_vanished_slot() {
     let router = chunk_router(
         files,
         Media::new(UPLOAD_MEDIA_ID),
+        None,
         20,
         rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
     );
@@ -3574,6 +3694,178 @@ async fn upload_chunk_reports_a_vanished_slot() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn assemble_file_media_object_joins_chunks_and_inserts_the_row() {
+    let files = Files::editor();
+    let observed = files.clone();
+    let png = png_bytes(20, 10);
+    let split = png.len() / 2;
+    let mut files = files;
+    files.upload_chunks = Some(UploadSessionChunks::Ready {
+        total_chunks: 2,
+        chunks: vec![
+            (CHUNK_0, i64::try_from(split).expect("chunk size")),
+            (
+                CHUNK_1,
+                i64::try_from(png.len() - split).expect("chunk size"),
+            ),
+        ],
+    });
+    let media = Media::new(UPLOAD_MEDIA_ID);
+    let blobs = Blobs::from_rows([
+        (CHUNK_0, png[..split].to_vec()),
+        (CHUNK_1, png[split..].to_vec()),
+    ]);
+    let router = chunk_router(
+        files,
+        media.clone(),
+        Some(Arc::new(blobs)),
+        20,
+        rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
+    );
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/assemble-file-media-object",
+            Some(&cookie),
+            assemble_params(UPLOAD_SESSION, "image/png"),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(
+        value.get_kw("id").and_then(Value::as_uuid),
+        Some(UPLOADED_MEDIA_ROW)
+    );
+    assert_eq!(
+        value.get_kw("name").and_then(Value::as_str),
+        Some("chunked.png")
+    );
+    assert_eq!(value.get_kw("width").and_then(Value::as_i64), Some(20));
+    assert_eq!(value.get_kw("height").and_then(Value::as_i64), Some(10));
+
+    let media_calls = media.calls();
+    assert_eq!(media_calls.len(), 1);
+    assert_eq!(media_calls[0].bucket, MediaBucket::Media);
+    assert_eq!(media_calls[0].content, png);
+    assert_eq!(
+        observed.calls(),
+        vec![
+            Call::UploadSessionChunks {
+                session_id: UPLOAD_SESSION,
+                profile_id: PROFILE,
+            },
+            Call::InsertFileMediaObjectFromSession {
+                session_id: UPLOAD_SESSION,
+                profile_id: PROFILE,
+                file_id: FILE_A,
+                is_local: true,
+                name: "chunked.png".to_owned(),
+                media_id: UPLOAD_MEDIA_ID,
+                thumbnail_id: None,
+                width: 20,
+                height: 10,
+                mtype: "image/png".to_owned(),
+            },
+        ]
+    );
+}
+
+async fn assemble_error(
+    files: Files,
+    chunks: UploadSessionChunks,
+    mtype: &str,
+    blobs: Option<Arc<dyn FileBlobStore>>,
+) -> (StatusCode, Option<String>) {
+    let mut files = files;
+    files.upload_chunks = Some(chunks);
+    let router = chunk_router(
+        files,
+        Media::new(UPLOAD_MEDIA_ID),
+        blobs,
+        20,
+        rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/assemble-file-media-object",
+            Some(&cookie),
+            assemble_params(UPLOAD_SESSION, mtype),
+        ),
+    )
+    .await;
+    let status = response.status();
+    (status, code(&body(response).await).map(str::to_owned))
+}
+
+#[tokio::test]
+async fn assemble_file_media_object_reports_session_and_chunk_errors() {
+    let missing_chunks = UploadSessionChunks::MissingChunks {
+        expected: 2,
+        found: 1,
+    };
+    let blobs = Some(Arc::new(Blobs::default()) as Arc<dyn FileBlobStore>);
+    assert_eq!(
+        assemble_error(
+            Files::editor(),
+            UploadSessionChunks::NotFound,
+            "image/png",
+            blobs.clone(),
+        )
+        .await,
+        (StatusCode::NOT_FOUND, Some("object-not-found".to_owned()))
+    );
+    assert_eq!(
+        assemble_error(
+            Files::editor(),
+            UploadSessionChunks::Consumed,
+            "image/png",
+            blobs.clone(),
+        )
+        .await,
+        (StatusCode::NOT_FOUND, Some("object-not-found".to_owned()))
+    );
+    assert_eq!(
+        assemble_error(Files::editor(), missing_chunks, "image/png", blobs).await,
+        (StatusCode::BAD_REQUEST, Some("missing-chunks".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn assemble_file_media_object_validates_the_type_and_edit_permission() {
+    let png = png_bytes(4, 4);
+    let chunks = UploadSessionChunks::Ready {
+        total_chunks: 1,
+        chunks: vec![(CHUNK_0, i64::try_from(png.len()).expect("chunk size"))],
+    };
+    let blobs = Arc::new(Blobs::with(CHUNK_0, png));
+    assert_eq!(
+        assemble_error(
+            Files::editor(),
+            chunks.clone(),
+            "text/plain",
+            Some(blobs.clone()),
+        )
+        .await,
+        (
+            StatusCode::BAD_REQUEST,
+            Some("media-type-not-allowed".to_owned())
+        )
+    );
+
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    assert_eq!(
+        assemble_error(files, chunks, "image/png", Some(blobs)).await,
+        (StatusCode::NOT_FOUND, Some("object-not-found".to_owned()))
+    );
 }
 
 #[tokio::test]

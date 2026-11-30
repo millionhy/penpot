@@ -21,7 +21,7 @@ use pg::{
     PgStorageGcRepository, PgStorageRepository, PgTaskRepository, PgTasksGc, PgWebhookRunner,
 };
 use rpc::auth::{AccessTokenStore, SessionStore};
-use rpc::commands::files::{ChunkReservation, FileStore};
+use rpc::commands::files::{ChunkReservation, FileStore, UploadSessionChunks};
 use rpc::commands::projects::ProjectStore;
 use rpc::commands::viewer::{ViewerGrant, ViewerStore};
 use sqlx::Row;
@@ -2351,6 +2351,208 @@ async fn upload_session_reserves_links_and_guards_every_slot() {
         .await
         .expect("cleanup session");
 
+    cleanup_clone_media_fixture(&database, &fixture).await;
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one session lifecycle")]
+async fn upload_session_chunks_are_ordered_valid_and_owned() {
+    let database = database();
+    let fixture = seed_clone_media_fixture(&database).await;
+    let store = PgFileStore::new(database.clone());
+    let session = Uuid::new_v4();
+
+    store
+        .create_upload_session(session, fixture.profile, 2)
+        .await
+        .expect("insert session");
+    sqlx::query("UPDATE storage_object SET size = 123 WHERE id = $1")
+        .bind(fixture.storage)
+        .execute(database.pool())
+        .await
+        .expect("set chunk size");
+    for index in [1, 0] {
+        sqlx::query(
+            "INSERT INTO upload_session_chunk (session_id, object_id, chunk_index) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(session)
+        .bind(fixture.storage)
+        .bind(index)
+        .execute(database.pool())
+        .await
+        .expect("insert chunk");
+    }
+
+    assert_eq!(
+        store
+            .upload_session_chunks(session, fixture.profile)
+            .await
+            .expect("ready chunks"),
+        UploadSessionChunks::Ready {
+            total_chunks: 2,
+            chunks: vec![(fixture.storage, 123), (fixture.storage, 123)],
+        }
+    );
+    assert_eq!(
+        store
+            .upload_session_chunks(session, Uuid::new_v4())
+            .await
+            .expect("other profile"),
+        UploadSessionChunks::NotFound
+    );
+
+    sqlx::query("UPDATE storage_object SET status = 'pending' WHERE id = $1")
+        .bind(fixture.storage)
+        .execute(database.pool())
+        .await
+        .expect("pending object");
+    assert_eq!(
+        store
+            .upload_session_chunks(session, fixture.profile)
+            .await
+            .expect("pending chunks"),
+        UploadSessionChunks::MissingChunks {
+            expected: 2,
+            found: 0,
+        }
+    );
+    sqlx::query("UPDATE storage_object SET status = 'valid' WHERE id = $1")
+        .bind(fixture.storage)
+        .execute(database.pool())
+        .await
+        .expect("valid object");
+
+    sqlx::query("DELETE FROM upload_session_chunk WHERE session_id = $1 AND chunk_index = 1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("drop chunk");
+    assert_eq!(
+        store
+            .upload_session_chunks(session, fixture.profile)
+            .await
+            .expect("missing chunk"),
+        UploadSessionChunks::MissingChunks {
+            expected: 2,
+            found: 1,
+        }
+    );
+
+    sqlx::query("UPDATE upload_session SET deleted_at = now() WHERE id = $1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("consume session");
+    assert_eq!(
+        store
+            .upload_session_chunks(session, fixture.profile)
+            .await
+            .expect("consumed"),
+        UploadSessionChunks::Consumed
+    );
+
+    sqlx::query("DELETE FROM upload_session_chunk WHERE session_id = $1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("cleanup chunks");
+    sqlx::query("DELETE FROM upload_session WHERE id = $1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("cleanup session");
+    cleanup_clone_media_fixture(&database, &fixture).await;
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn inserting_from_a_session_consumes_it_once() {
+    let database = database();
+    let fixture = seed_clone_media_fixture(&database).await;
+    let store = PgFileStore::new(database.clone());
+    let session = Uuid::new_v4();
+    let now_ms = Utc::now().timestamp_millis();
+
+    store
+        .create_upload_session(session, fixture.profile, 1)
+        .await
+        .expect("insert session");
+    assert!(store
+        .insert_file_media_object_from_session(
+            session,
+            Uuid::new_v4(),
+            fixture.target_file,
+            false,
+            "chunked.png",
+            fixture.storage,
+            None,
+            20,
+            10,
+            "image/png",
+            now_ms,
+        )
+        .await
+        .expect("wrong profile")
+        .is_none());
+
+    let row = store
+        .insert_file_media_object_from_session(
+            session,
+            fixture.profile,
+            fixture.target_file,
+            false,
+            "chunked.png",
+            fixture.storage,
+            None,
+            20,
+            10,
+            "image/png",
+            now_ms,
+        )
+        .await
+        .expect("insert media")
+        .expect("media row");
+    assert_eq!(row.file_id, fixture.target_file);
+    assert_eq!(row.name, "chunked.png");
+    assert!(store
+        .file_media_object(row.id)
+        .await
+        .expect("stored media")
+        .is_some());
+    assert!(store
+        .insert_file_media_object_from_session(
+            session,
+            fixture.profile,
+            fixture.target_file,
+            false,
+            "chunked.png",
+            fixture.storage,
+            None,
+            20,
+            10,
+            "image/png",
+            now_ms,
+        )
+        .await
+        .expect("second insert")
+        .is_none());
+    let consumed: bool =
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM upload_session WHERE id = $1")
+            .bind(session)
+            .fetch_one(database.pool())
+            .await
+            .expect("session state");
+    assert!(consumed);
+
+    sqlx::query("DELETE FROM upload_session WHERE id = $1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("cleanup session");
     cleanup_clone_media_fixture(&database, &fixture).await;
     database.close().await;
 }

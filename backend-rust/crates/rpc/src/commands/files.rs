@@ -211,6 +211,23 @@ pub enum ChunkReservation {
     AlreadyExists,
 }
 
+/// Chunk list of one upload session, in index order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadSessionChunks {
+    /// Every chunk is stored and readable.
+    Ready {
+        total_chunks: i32,
+        /// `(storage object id, declared size)` pairs.
+        chunks: Vec<(Uuid, i64)>,
+    },
+    /// No session with that id belongs to the caller.
+    NotFound,
+    /// The session was already consumed.
+    Consumed,
+    /// Some chunks were never uploaded.
+    MissingChunks { expected: i32, found: i32 },
+}
+
 /// Reads one `storage_object` blob by id.
 #[async_trait::async_trait]
 pub trait FileBlobStore: Send + Sync {
@@ -518,6 +535,33 @@ pub trait FileStore: Send + Sync {
 
     /// Drop one reservation after a failed chunk write.
     async fn delete_upload_chunk(&self, session_id: Uuid, index: i32) -> Result<(), Cause>;
+
+    /// Read the session and its stored chunks in index order. Read-only:
+    /// the session is consumed by the media insert.
+    async fn upload_session_chunks(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<UploadSessionChunks, Cause>;
+
+    /// Insert one media object, refresh the file metadata and mark the upload
+    /// session consumed in the same transaction. `None` when the file is gone
+    /// or the session was consumed concurrently.
+    #[allow(clippy::too_many_arguments, reason = "one row, one call")]
+    async fn insert_file_media_object_from_session(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+        file_id: Uuid,
+        is_local: bool,
+        name: &str,
+        media_id: Uuid,
+        thumbnail_id: Option<Uuid>,
+        width: i64,
+        height: i64,
+        mtype: &str,
+        now_ms: i64,
+    ) -> Result<Option<FileMediaObjectRow>, Cause>;
 
     /// One live `file_data` fragment row.
     async fn file_fragment(
@@ -983,6 +1027,31 @@ impl FileCommands {
                 ParamSpec::required("session-id", ParamKind::Uuid),
                 ParamSpec::required("index", ParamKind::Int),
                 ParamSpec::required("content", ParamKind::Any),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let media_store = self.media_store.clone();
+        let blob_store = self.blob_store.clone();
+        let clock = Arc::clone(&self.clock);
+        let media_max_file_size = self.media_max_file_size;
+        registry.register(
+            Command::new("assemble-file-media-object", move |ctx| {
+                assemble_file_media_object(
+                    Arc::clone(&store),
+                    media_store.clone(),
+                    blob_store.clone(),
+                    Arc::clone(&clock),
+                    media_max_file_size,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("session-id", ParamKind::Uuid),
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("is-local", ParamKind::Bool),
+                ParamSpec::required("name", ParamKind::Str),
+                ParamSpec::required("mtype", ParamKind::Str),
             ])),
         );
     }
@@ -2083,6 +2152,28 @@ async fn persist_file_media_object(
     name: &str,
     processed: media::ProcessedMedia,
 ) -> Result<Option<FileMediaObjectRow>, Cause> {
+    let (width, height, mtype, media_id, thumbnail_id) =
+        store_processed_image(media_store, processed).await?;
+    store
+        .insert_file_media_object(
+            file_id,
+            is_local,
+            name,
+            media_id,
+            thumbnail_id,
+            width,
+            height,
+            &mtype,
+            clock(),
+        )
+        .await
+}
+
+/// Write the main image and its optional thumbnail; return the row fields.
+async fn store_processed_image(
+    media_store: &Arc<dyn FileMediaStore>,
+    processed: media::ProcessedMedia,
+) -> Result<(i64, i64, String, Uuid, Option<Uuid>), Cause> {
     let media_id = media_store
         .put_file_media_object(processed.main, &processed.mtype)
         .await
@@ -2096,19 +2187,149 @@ async fn persist_file_media_object(
         ),
         None => None,
     };
-    store
-        .insert_file_media_object(
-            file_id,
-            is_local,
-            name,
-            media_id,
-            thumbnail_id,
-            processed.width,
-            processed.height,
-            &processed.mtype,
-            clock(),
-        )
-        .await
+    Ok((
+        processed.width,
+        processed.height,
+        processed.mtype,
+        media_id,
+        thumbnail_id,
+    ))
+}
+
+/// `::assemble-file-media-object`: concatenate one session's chunks, process
+/// the image and store it, consuming the session in the insert transaction.
+fn assemble_file_media_object(
+    store: Arc<dyn FileStore>,
+    media_store: Option<Arc<dyn FileMediaStore>>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    clock: Clock,
+    media_max_file_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let session_id = required_uuid(&ctx, "session-id")?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let is_local = match ctx.param("is-local") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(params_validation()),
+        };
+        let Some(Value::Str(name)) = ctx.param("name") else {
+            return Err(params_validation());
+        };
+        if name.chars().count() > FILE_NAME_MAX {
+            return Err(params_validation());
+        }
+        let Some(Value::Str(mtype)) = ctx.param("mtype") else {
+            return Err(params_validation());
+        };
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            _ => return Err(not_found()),
+        }
+        let Some(media_store) = media_store else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("media storage is not configured"),
+            ));
+        };
+        let Some(blob_store) = blob_store else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("chunk storage is not configured"),
+            ));
+        };
+        let chunks = upload_session_chunk_list(store.as_ref(), session_id, profile_id).await?;
+        let bytes = read_upload_chunks(blob_store.as_ref(), chunks).await?;
+        let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+        if !media::IMAGE_TYPES.contains(&mtype.as_str()) {
+            return Err(cause(
+                "validation",
+                "media-type-not-allowed",
+                Some("the uploaded media type is not allowed"),
+            ));
+        }
+        if size > i64::try_from(media_max_file_size).unwrap_or(i64::MAX) {
+            return Err(cause(
+                "restriction",
+                "media-max-file-size-reached",
+                Some("the uploaded file is larger than media-max-file-size"),
+            ));
+        }
+        let processed = media::process_image(mtype, &bytes)?;
+        let (width, height, stored_mtype, media_id, thumbnail_id) =
+            store_processed_image(&media_store, processed).await?;
+        let Some(row) = store
+            .insert_file_media_object_from_session(
+                session_id,
+                profile_id,
+                file_id,
+                is_local,
+                name,
+                media_id,
+                thumbnail_id,
+                width,
+                height,
+                &stored_mtype,
+                clock(),
+            )
+            .await?
+        else {
+            return Err(cause(
+                "not-found",
+                "object-not-found",
+                Some("upload session is no longer available"),
+            ));
+        };
+        Ok(CommandResult::ok(media_object_response(row)))
+    })
+}
+
+async fn upload_session_chunk_list(
+    store: &dyn FileStore,
+    session_id: Uuid,
+    profile_id: Uuid,
+) -> Result<Vec<(Uuid, i64)>, Cause> {
+    match store.upload_session_chunks(session_id, profile_id).await? {
+        UploadSessionChunks::Ready { chunks, .. } => Ok(chunks),
+        UploadSessionChunks::NotFound => Err(cause(
+            "not-found",
+            "object-not-found",
+            Some("upload session not found"),
+        )),
+        UploadSessionChunks::Consumed => Err(cause(
+            "not-found",
+            "object-not-found",
+            Some("upload session already consumed"),
+        )),
+        UploadSessionChunks::MissingChunks { expected, found } => Err(cause(
+            "validation",
+            "missing-chunks",
+            Some(&format!(
+                "number of stored chunks does not match expected total: expected {expected}, found {found}"
+            )),
+        )),
+    }
+}
+
+async fn read_upload_chunks(
+    blob_store: &dyn FileBlobStore,
+    chunks: Vec<(Uuid, i64)>,
+) -> Result<Vec<u8>, Cause> {
+    let mut bytes = Vec::new();
+    for (object_id, _size) in chunks {
+        let chunk = blob_store.read(object_id).await.map_err(|error| {
+            cause(
+                "internal",
+                "media-read-failed",
+                Some(&format!("the chunk could not be read: {error}")),
+            )
+        })?;
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn media_write_failed(error: String) -> Cause {

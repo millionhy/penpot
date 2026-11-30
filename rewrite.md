@@ -5591,6 +5591,43 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.165 本轮（2026-11-30，第一百六十四批：backend-rust M67 分块媒体组装）
+
+- 目标：补 `assemble-file-media-object`，把已上传的分片按索引拼成一张图片，
+  复用 M64/M65 的图片处理与媒体行写入，闭合分块上传后端链路。
+- 参数与权限：`session-id`、`file-id`、`is-local`、`name`（≤250）与
+  `mtype`。先验目标文件的编辑关系；只读成员与不可见文件都回
+  `not-found/object-not-found`。
+- 分片读取：`upload_session_chunks` 先查会话归属与消费状态，再按
+  `chunk_index` 顺序 join `storage_object`，只取
+  `status = 'valid'` 且未软删的对象。未知会话、他人会话回 `NotFound`，
+  已消费会话回 `Consumed`，数量不等于 `total_chunks` 回
+  `validation/missing-chunks`；读取失败回 `internal/media-read-failed`。
+- 组装：按顺序读取各对象并拼接到一个 buffer，再校验 mtype 属于五种图片、
+  拼接后大小不超过 `media-max-file-size`，随后走 `process_image`
+  （魔数、尺寸、缩略图与 SVG 净化）。主图和缩略图的落桶逻辑提成
+  `store_processed_image`，与 M64/M65 共用。
+- 事务：`insert_file_media_object_from_session` 在单事务内确认活文件、
+  条件更新 `upload_session.deleted_at`（同时匹配 id/profile 且未消费）、
+  插入 `file_media_object` 行、刷新 `file.modified_at` 并清
+  `has_media_trimmed`。并发下只有一个请求能消费会话；失败时事务回滚，
+  会话仍可重试。该设计把参考实现“读分片时消费”推迟到最终插行事务，
+  避免图片处理中途失败后会话已被烧掉。
+- 数据库：`FileStore` 增加 `upload_session_chunks` 与
+  `insert_file_media_object_from_session`；PG 适配器新增三条 SQL 常量，
+  沿用既有 DDL，无新迁移。
+- 测试：rpc 3 条（两分片按序拼接并插行、未知/已消费/缺分片错误、
+  非法 mtype 与只读成员）；`pg/tests/live.rs` 新增 2 条 `#[ignore]`
+  （分片顺序/归属/valid 过滤/消费状态；会话插入只成功一次且落媒体行）。
+  workspace 884 passed + 59 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：拼接仍整块进内存，未做流式磁盘临时文件；
+  `upload-sessions-per-profile` 配额、climit、审计/webhook 未接；
+  多出的分片对象留给后续 GC。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |
