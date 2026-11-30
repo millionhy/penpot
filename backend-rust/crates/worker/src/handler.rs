@@ -8,13 +8,14 @@ use transit::{Map, Value};
 use crate::{
     audit::{AuditLogArchiveHandler, AuditLogGcHandler},
     demo::{DemoPurgeHandler, DemoPurgeTasks},
+    file_gc::{FileGcSchedulerHandler, FileGcSchedulerTasks},
     telemetry::TelemetryHandler,
     AuditArchiveSink, AuditLogTasks, HandlerFailure, HandlerResult, ServiceError, Task,
     TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
     TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
-    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
-    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
-    TELEMETRY_START_DELAY_MS,
+    TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
+    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    TASK_TELEMETRY, TELEMETRY_START_DELAY_MS,
 };
 
 /// One executable task handler.
@@ -177,6 +178,10 @@ pub struct PenpotTaskServices {
     pub telemetry_excluded: bool,
     /// `demo-purge` handler.
     pub demo_purge: Arc<dyn DemoPurgeTasks>,
+    /// `file-gc-scheduler` handler.
+    pub file_gc_scheduler: Arc<dyn FileGcSchedulerTasks>,
+    /// Minimum file age before `file-gc-scheduler` queues a file.
+    pub file_clean_delay: Duration,
 }
 
 /// Build the thirteen handlers registered by the Clojure worker.
@@ -267,6 +272,13 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         TASK_DEMO_PURGE,
         DemoPurgeHandler {
             service: services.demo_purge,
+        },
+    );
+    registry.register(
+        TASK_FILE_GC_SCHEDULER,
+        FileGcSchedulerHandler {
+            service: services.file_gc_scheduler,
+            default_min_age: services.file_clean_delay,
         },
     );
     registry
@@ -426,7 +438,7 @@ fn required_map<'a>(props: &'a Map, name: &str) -> std::result::Result<&'a Map, 
     }
 }
 
-fn duration_value(value: &Value) -> Option<Duration> {
+pub(crate) fn duration_value(value: &Value) -> Option<Duration> {
     let millis = match value {
         Value::Duration(millis) | Value::Integer(millis) => *millis,
         _ => return None,

@@ -16,9 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     CronEntry, HandlerFailure, Result, SubmitOptions, Task, TaskRegistry, DEFAULT_MAX_RETRIES,
-    DEFAULT_PRIORITY, DEFAULT_QUEUE, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_OBJECTS_GC,
-    TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC,
-    TASK_TASKS_GC, TASK_TELEMETRY,
+    DEFAULT_PRIORITY, DEFAULT_QUEUE, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC,
+    TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
 };
 
 /// Durable cron rows used to serialise one entry across nodes.
@@ -225,8 +225,7 @@ fn log_failure(entry: &str, failure: &HandlerFailure) {
 ///
 /// The two audit entries run every five minutes, offset from each other, and
 /// are opt-in because the Clojure system only registers them when `nexus` or
-/// `admin-console` is active. `file-gc-scheduler` is left out until its
-/// handler is ported.
+/// `admin-console` is active. `file-gc-scheduler` runs daily at 02:00.
 ///
 /// # Errors
 ///
@@ -247,6 +246,11 @@ pub fn penpot_cron_entries(include_audit: bool) -> Result<Vec<CronEntry>> {
     entries.push(CronEntry::new(
         TASK_TELEMETRY,
         "0 30 */3,23 * * ?",
+        Map::new(),
+    )?);
+    entries.push(CronEntry::new(
+        TASK_FILE_GC_SCHEDULER,
+        "0 0 2 * * ?",
         Map::new(),
     )?);
     if include_audit {
@@ -449,12 +453,14 @@ mod tests {
                 TASK_STORAGE_PENDING_GC,
                 TASK_TASKS_GC,
                 TASK_TELEMETRY,
+                TASK_FILE_GC_SCHEDULER,
             ]
         );
-        assert!(entries
-            .iter()
-            .all(|entry| entry.task == TASK_TELEMETRY || entry.cron.as_str() == "0 0 0 * * ?"));
-        assert_eq!(entries.last().unwrap().cron.as_str(), "0 30 */3,23 * * ?");
+        assert!(entries.iter().all(|entry| matches!(
+            entry.task.as_str(),
+            TASK_TELEMETRY | TASK_FILE_GC_SCHEDULER
+        ) || entry.cron.as_str() == "0 0 0 * * ?"));
+        assert_eq!(entries.last().unwrap().cron.as_str(), "0 0 2 * * ?");
     }
 
     #[test]

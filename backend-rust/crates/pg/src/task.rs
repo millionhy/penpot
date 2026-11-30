@@ -458,6 +458,37 @@ pub(crate) async fn enqueue_delete_object(
     Ok(())
 }
 
+/// Enqueue `file-gc` for one file inside the caller's transaction.
+///
+/// The scheduler stamps priority 10, no retries and a ten second delay,
+/// matching `app.tasks.file-gc-scheduler`.
+pub(crate) async fn enqueue_file_gc(
+    tx: &mut Transaction<'_, Postgres>,
+    file_id: Uuid,
+    revn: i64,
+    now_ms: i64,
+    queue: &str,
+) -> std::result::Result<(), sqlx::Error> {
+    let props = Value::map([
+        (Value::kw("file-id"), Value::Uuid(file_id)),
+        (Value::kw("revn"), Value::Integer(revn)),
+    ]);
+    sqlx::query(SQL_INSERT_TASK)
+        .bind(Uuid::new_v4())
+        .bind("file-gc")
+        .bind(transit::encode_verbose(&props))
+        .bind(queue)
+        .bind("")
+        .bind(10_i16)
+        .bind(0_i16)
+        .bind(now_ms + 10_000)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Enqueue the `delete-object` task for a snapshot inside the caller's
 /// transaction.
 ///

@@ -207,6 +207,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "file-clean-delay",
+        kind: ValueKind::Duration,
+        default: Some("2d"),
+        required: false,
+    },
+    KeySpec {
         name: "email-domain-blacklist",
         kind: ValueKind::Str,
         default: None,

@@ -114,6 +114,8 @@
 
 | 阶段 B（M82） | **M82 ✅（2026-12-01）**：登录失败锁定。`AuthCommands` 新增 `login-lockout` trait 注入口：`login-with-password` 在验证密码前读取 `penpot.login-lockout.<profile-id>`，命中阈值回 `rate-limit/account-locked`（HTTP 429，`retry-after` 取剩余秒）。密码失败时执行与 Clojure 相同的 Lua 脚本自增并写 `EX`；登录成功后 `DEL` 清除。`server::RedisLoginLockout` 复用连接，Redis 出错一律 fail-open 并记警告。`login-lockout-max-attempts`（默认 5）与 `login-lockout-window`（默认 15m，最低 60s）提为已知键，server 仅在 `account-lockout` flag 下装配。rpc 3 条新测试 + server 2 条状态解析测试；workspace 947 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.180。已知偏差：LDAP 登录未接锁定、真实 Redis 未跑 live 用例 |
 
+| 阶段 B（M83） | **M83 ✅（2026-12-01）**：`file-gc-scheduler`。`worker::file_gc` 新增调度 trait 与处理器，读 `min-age` 属性或装配阈值；`PgFileGcScheduler` 按 Clojure 原查询 `FOR UPDATE OF f SKIP LOCKED` 取闲置文件，逐行入队 `file-gc`（优先级 10、0 次重试、延迟 10 秒）。cron 每天 02:00 注册，任务名表扩到 14 条；`file-clean-delay` 提为已知键（默认 `2d`）；`WorkerRuntime` 抽出 `task_services` 装配。worker 4 条新测试；workspace 951 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.181。已知偏差：`file-gc` 处理器待下一批，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

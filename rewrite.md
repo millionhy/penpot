@@ -6005,6 +6005,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.181 本轮（2026-12-01，第一百八十批：backend-rust M83 file-gc 调度器）
+
+- 目标：补 `app/tasks/file_gc_scheduler.clj`，让闲置文件进入
+  `file-gc` 队列。
+- worker：新增 `FileGcSchedulerTasks` 与 `FileGcSchedulerHandler`。
+  处理器读 `min-age` 任务属性（时长或毫秒整数），缺省时用装配传入的
+  `file-clean-delay`；非法或负值直接失败，不调用服务。
+- PG：`PgFileGcScheduler` 在单事务里按 Clojure 原查询取候选
+  （`has_media_trimmed IS false`、`modified_at` 早于阈值、
+  `deleted_at IS NULL`、`ORDER BY modified_at DESC` +
+  `FOR UPDATE OF f SKIP LOCKED`），逐行入队 `file-gc`。
+- 入队参数与 Clojure 一致：`{file-id, revn}`，优先级 10、
+  `max_retries = 0`、延迟 10 秒，队列 `<tenant>:default`。
+- cron：`file-gc-scheduler` 进入 `penpot_cron_entries`，每天
+  02:00（`0 0 2 * * ?`）；任务名表由 13 条扩到 14 条。
+- 配置：`file-clean-delay` 从待接入表提升为已知键，默认 `2d`。
+- server：`WorkerRuntime` 抽出 `task_services` 函数装配适配器，新增
+  `PgFileGcScheduler` 与默认 48 小时阈值。
+- 测试：worker 新增 3 条处理器测试与 1 条注册表贯通测试；workspace
+  951 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：`file-gc` 处理器尚未落地（下一批），因此此刻调度的任务
+  会一直等待；未加真实 PG 的 live 用例。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.180 本轮（2026-12-01，第一百七十九批：backend-rust M82 登录失败锁定）
 
 - 目标：补 `backend/src/app/auth/login_lockout.clj` 的登录锁定链路。

@@ -26,9 +26,13 @@ pub const TASK_AUDIT_LOG_GC: &str = "audit-log-gc";
 pub const TASK_TELEMETRY: &str = "telemetry";
 /// Mark a demo profile for deletion and enqueue its cleanup.
 pub const TASK_DEMO_PURGE: &str = "demo-purge";
+/// Trim unused media and thumbnails from one idle file.
+pub const TASK_FILE_GC: &str = "file-gc";
+/// Enqueue `file-gc` for every idle file.
+pub const TASK_FILE_GC_SCHEDULER: &str = "file-gc-scheduler";
 
 /// Handlers that do not require the Fressian file-data layer.
-pub const PENPOT_TASK_NAMES: [&str; 13] = [
+pub const PENPOT_TASK_NAMES: [&str; 14] = [
     TASK_SENDMAIL,
     TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
@@ -42,6 +46,7 @@ pub const PENPOT_TASK_NAMES: [&str; 13] = [
     TASK_AUDIT_LOG_GC,
     TASK_TELEMETRY,
     TASK_DEMO_PURGE,
+    TASK_FILE_GC_SCHEDULER,
 ];
 
 /// Delete old task rows. The service binds a PostgreSQL interval.

@@ -1419,7 +1419,9 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 在查密码前读 Redis 计数，锁定即回 429 `account-locked` 并带
 `retry-after`；密码失败时用与 Clojure 相同的 Lua 脚本自增，成功后
 清除计数；Redis 出错一律放行。下一步补 `file-gc` 清理链，再接
-`offload-file-data`。
+`offload-file-data`。M83 补了调度端：`file-gc-scheduler` 每天 02:00
+按 `file-clean-delay`（默认 2 天）取闲置文件，逐行入队 `file-gc`
+（优先级 10、延迟 10 秒、不重试）。下一步补 `file-gc` 处理器本身。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

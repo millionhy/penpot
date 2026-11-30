@@ -32,7 +32,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "default-rpc-rlimit",
     "error-report-webhook",
     "exporter-shared-key",
-    "file-clean-delay",
     "file-data-backend",
     "font-max-file-size",
     "font-process-cpu",

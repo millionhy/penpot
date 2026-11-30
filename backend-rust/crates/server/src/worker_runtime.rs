@@ -14,9 +14,9 @@ use db::Database;
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
 use pg::{
-    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgObjectsGc, PgSessionGc,
-    PgStorageGcRepository, PgStorageGcTasks, PgTaskRepository, PgTasksGc, PgTelemetryTasks,
-    PgWebhookRunner,
+    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgFileGcScheduler, PgObjectsGc,
+    PgSessionGc, PgStorageGcRepository, PgStorageGcTasks, PgTaskRepository, PgTasksGc,
+    PgTelemetryTasks, PgWebhookRunner,
 };
 use session::CookiePolicy;
 use storage::{FsStore, S3Config, S3Store, StorageGc};
@@ -73,6 +73,51 @@ fn parallelism(value: i64) -> usize {
     usize::try_from(value).map_or(1, |value| value.max(1))
 }
 
+/// Build the task adapters handed to [`penpot_registry`].
+///
+/// Kept apart from [`WorkerRuntime::spawn`] so the spawn path stays short.
+async fn task_services(
+    config: &Config,
+    database: &Database,
+    cookie: &CookiePolicy,
+    deletion_delay: Duration,
+    tenant: &str,
+) -> Result<PenpotTaskServices, Box<dyn std::error::Error>> {
+    let storage_gc = storage_gc_runner(config, database).await?;
+    let (telemetry_tasks, telemetry_sink, telemetry_legacy_sink) =
+        telemetry_services(config, database).await;
+    Ok(PenpotTaskServices {
+        sendmail: Arc::new(SmtpMailer::from_config(config)),
+        delete_object: Arc::new(PgDeleteObject::new(database.clone())),
+        objects_gc: Arc::new(PgObjectsGc::new(database.clone())),
+        tasks_gc: Arc::new(PgTasksGc::new(database.clone(), deletion_delay)),
+        session_gc: Arc::new(PgSessionGc::new(
+            database.clone(),
+            cookie.max_age,
+            cookie.absolute_max_age,
+        )),
+        webhook: Arc::new(PgWebhookRunner::new(
+            database.clone(),
+            Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(config))),
+        )),
+        storage_gc: Arc::new(PgStorageGcTasks::new(storage_gc)),
+        audit_log: Arc::new(PgAuditTasks::new(database.clone())),
+        audit_archive: audit_archive_sink(config),
+        telemetry: telemetry_tasks,
+        telemetry_sink,
+        telemetry_legacy: Arc::new(PgTelemetryTasks::new(database.clone())),
+        telemetry_legacy_sink,
+        telemetry_enabled: config.flags().contains("telemetry"),
+        audit_log_enabled: config.flags().contains("audit-log"),
+        telemetry_excluded: config.telemetry_excluded(),
+        demo_purge: Arc::new(PgDemoPurge::new(database.clone(), tenant.to_owned())),
+        file_gc_scheduler: Arc::new(PgFileGcScheduler::new(database.clone(), tenant.to_owned())),
+        file_clean_delay: config
+            .duration("file-clean-delay")
+            .unwrap_or_else(|| Duration::from_hours(48)),
+    })
+}
+
 /// Handles owned by the running worker.
 pub struct WorkerRuntime {
     handles: Vec<JoinHandle<()>>,
@@ -96,39 +141,10 @@ impl WorkerRuntime {
         let settings = RuntimeSettings::from_config(config);
         let repository = Arc::new(PgTaskRepository::new(database.clone()));
         let queue = Arc::new(RedisTaskQueue::connect(config.redis_uri()).await?);
-        let storage_gc = storage_gc_runner(config, database).await?;
         let audit_enabled = audit_archive_enabled(config);
-        let audit_archive = audit_archive_sink(config);
-        let (telemetry_tasks, telemetry_sink, telemetry_legacy_sink) =
-            telemetry_services(config, database).await;
-        let telemetry_enabled = config.flags().contains("telemetry");
-        let audit_log_enabled = config.flags().contains("audit-log");
-        let registry = penpot_registry(PenpotTaskServices {
-            sendmail: Arc::new(SmtpMailer::from_config(config)),
-            delete_object: Arc::new(PgDeleteObject::new(database.clone())),
-            objects_gc: Arc::new(PgObjectsGc::new(database.clone())),
-            tasks_gc: Arc::new(PgTasksGc::new(database.clone(), deletion_delay)),
-            session_gc: Arc::new(PgSessionGc::new(
-                database.clone(),
-                cookie.max_age,
-                cookie.absolute_max_age,
-            )),
-            webhook: Arc::new(PgWebhookRunner::new(
-                database.clone(),
-                Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(config))),
-            )),
-            storage_gc: Arc::new(PgStorageGcTasks::new(storage_gc)),
-            audit_log: Arc::new(PgAuditTasks::new(database.clone())),
-            audit_archive,
-            telemetry: telemetry_tasks,
-            telemetry_sink,
-            telemetry_legacy: Arc::new(PgTelemetryTasks::new(database.clone())),
-            telemetry_legacy_sink,
-            telemetry_enabled,
-            audit_log_enabled,
-            telemetry_excluded: config.telemetry_excluded(),
-            demo_purge: Arc::new(PgDemoPurge::new(database.clone(), settings.tenant.clone())),
-        });
+        let registry = penpot_registry(
+            task_services(config, database, cookie, deletion_delay, &settings.tenant).await?,
+        );
 
         let cron = CronScheduler::new(
             Arc::new(PgCronLock::new(database.clone())),
@@ -157,7 +173,6 @@ impl WorkerRuntime {
                 tracing::error!(%error, "cron scheduler stopped");
             }
         }));
-
         let dispatcher_shutdown = shutdown.clone();
         handles.push(tokio::spawn(async move {
             if let Err(error) = dispatcher.run_loop(dispatcher_shutdown).await {
