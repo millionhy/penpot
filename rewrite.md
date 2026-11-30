@@ -6005,6 +6005,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.186 本轮（2026-12-01，第一百八十五批：backend-rust M88 fdata 写入器）
+
+- 目标：补 `app.util.blob/encode` 的 Rust 侧，让后续 `create-file`、
+  binfile 清理和已删组件能把数据写回。
+- Fressian：`fressian::encode` 按 `app.common.fressian` 的 handler
+  写 `clj/map`、`linked/map`、`clj/set`、`linked/set`、`clj/vector`、
+  `clj/keyword`、`clj/symbol`、`uuid`、`java/instant`、`char`、`uri`
+  与 `penpot/pointer-map/v1`、`penpot/objects-map/v2`；
+  `Tagged` 按字段数回写。整数一律写 INT + 8 字节大端，字符串用
+  STRING + 长度；不写 priority/struct 缓存，Fressian 允许省略。
+- 向量：解码端把 `clj/vector`、`clj/list`、`clj/seq` 都折成
+  `Value::List`，写回时统一写 `clj/vector`，避免把 Clojure 里需要
+  `assoc` 的向量变成 list。
+- blob：`fdata::encode` 把 Fressian 负载用 zstd（级别 3）压成 v4，
+  头部仍是 `version=4` + 未压缩长度；解码端与 Clojure 都接受。
+  负载超过 `max_uncompressed_bytes` 直接拒绝。
+- 测试：fdata 新增 6 条（文件形状值 round-trip、指针与对象映射
+  round-trip、多斜杠关键字、不可编码值、v4 编解码、超限拒绝）；
+  `cargo test -p fdata` 23 passed；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
+  `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.185 本轮（2026-12-01，第一百八十四批：backend-rust M87 file-gc 读存储后端）
 
 - 目标：让 `file-gc` 处理 `offload-file-data` 搬进对象存储的

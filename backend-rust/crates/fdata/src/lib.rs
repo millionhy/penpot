@@ -8,7 +8,8 @@
 //! * v4: Fressian through zstd
 //! * v5: Fressian through an LZ4 frame
 //!
-//! Only decoding is implemented; encoding belongs to the file-write slice.
+//! Decoding covers all four versions. Encoding writes v4, the zstd form
+//! Clojure reads without an LZ4 frame.
 
 mod fressian;
 mod lz4;
@@ -16,8 +17,8 @@ mod lz4;
 use transit::Value;
 
 pub use fressian::{
-    decode as decode_fressian, Error as FressianError, Reader as FressianReader,
-    MAX_COLLECTION_ITEMS, MAX_READ_DEPTH,
+    decode as decode_fressian, encode as encode_fressian, Error as FressianError,
+    Reader as FressianReader, MAX_COLLECTION_ITEMS, MAX_READ_DEPTH,
 };
 
 /// Caps applied while decoding untrusted blobs.
@@ -73,6 +74,9 @@ pub enum Error {
     /// The Fressian layer failed.
     #[error("fressian: {0}")]
     Fressian(#[from] fressian::Error),
+    /// The value cannot be turned into one blob.
+    #[error("cannot encode blob: {0}")]
+    Encode(&'static str),
 }
 
 /// Decode one blob into the Transit value model.
@@ -110,6 +114,35 @@ pub fn decode(blob: &[u8], limits: &Limits) -> Result<Value, Error> {
         }
         other => Err(Error::UnsupportedVersion(other)),
     }
+}
+
+/// Encode one value as a v4 blob: Fressian through zstd.
+///
+/// v4 carries the uncompressed length in its six-byte header, so the
+/// `max_uncompressed_bytes` cap applies to the Fressian payload before the
+/// compressor runs.
+///
+/// # Errors
+///
+/// Fails on values that have no Fressian representation, a payload above
+/// `limits.max_uncompressed_bytes`, or a compressor error.
+pub fn encode(value: &Value, limits: &Limits) -> Result<Vec<u8>, Error> {
+    const ZSTD_LEVEL: i32 = 3;
+    let fressian = fressian::encode(value)?;
+    if fressian.len() > limits.max_uncompressed_bytes {
+        return Err(Error::TooLarge {
+            size: u64::try_from(fressian.len()).unwrap_or(u64::MAX),
+            limit: limits.max_uncompressed_bytes,
+        });
+    }
+    let length =
+        u32::try_from(fressian.len()).map_err(|_| Error::Encode("payload is longer than u32"))?;
+    let compressed = zstd::bulk::compress(&fressian, ZSTD_LEVEL)?;
+    let mut out = Vec::with_capacity(6 + compressed.len());
+    out.extend_from_slice(&4i16.to_be_bytes());
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(&compressed);
+    Ok(out)
 }
 
 fn checked_size(declared: u32, limits: &Limits) -> Result<usize, Error> {
@@ -373,5 +406,127 @@ mod tests {
         };
         let error = decode(&blob, &limits).expect_err("too large");
         assert!(matches!(error, Error::TooLarge { size: 1024, .. }));
+    }
+
+    #[test]
+    fn the_fressian_writer_round_trips_a_file_shaped_value() {
+        let page_id = uuid::Uuid::from_u128(7);
+        let shape_id = uuid::Uuid::from_u128(8);
+        let value = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(page_id),
+                    Value::map([
+                        (Value::kw("name"), Value::str("Page 1")),
+                        (
+                            Value::kw("objects"),
+                            Value::map([(
+                                Value::Uuid(shape_id),
+                                Value::map([
+                                    (Value::kw("type"), Value::kw("rect")),
+                                    (Value::kw("x"), Value::Integer(-12)),
+                                    (Value::kw("opacity"), Value::Double(0.5)),
+                                    (Value::kw("selrect"), Value::Nil),
+                                    (Value::kw("hidden"), Value::Bool(false)),
+                                    (Value::kw("touched-at"), Value::Instant(1_800_000_000_000)),
+                                ]),
+                            )]),
+                        ),
+                    ]),
+                )]),
+            ),
+            (Value::kw("revn"), Value::Integer(12)),
+            (
+                Value::kw("features"),
+                Value::Array(vec![Value::str("components/v2")]),
+            ),
+        ]);
+        let encoded = encode_fressian(&value).expect("encode");
+        let decoded = decode_fressian(&encoded).expect("decode");
+        // Fressian has no array code: vectors come back as lists.
+        let expected = match &value {
+            Value::Map(map) => {
+                let mut map = map.clone();
+                map.insert(
+                    Value::kw("features"),
+                    Value::List(vec![Value::str("components/v2")]),
+                );
+                Value::Map(map)
+            }
+            other => other.clone(),
+        };
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn the_fressian_writer_round_trips_pointers_and_objects_maps() {
+        let pointer_id = uuid::Uuid::from_u128(21);
+        let value = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(uuid::Uuid::from_u128(22)),
+                    Value::Pointer {
+                        id: Box::new(Value::Uuid(pointer_id)),
+                        meta: None,
+                    },
+                )]),
+            ),
+            (
+                Value::kw("components"),
+                Value::ObjectsMap(transit::Map::new()),
+            ),
+        ]);
+        let encoded = encode_fressian(&value).expect("encode");
+        let decoded = decode_fressian(&encoded).expect("decode");
+        assert_eq!(decoded, value);
+    }
+
+    #[test]
+    fn namespaced_keywords_keep_every_slash_before_the_last() {
+        let value = Value::kw("a/b/c");
+        let encoded = encode_fressian(&value).expect("encode");
+        assert_eq!(decode_fressian(&encoded).expect("decode"), value);
+    }
+
+    #[test]
+    fn values_outside_file_data_are_not_encoded() {
+        let error = encode_fressian(&Value::BigDecimal("1.5".to_owned())).expect_err("unsupported");
+        assert!(matches!(error, FressianError::Unsupported("bigdec")));
+    }
+
+    #[test]
+    fn encodes_v4_blobs_that_decode_back() {
+        let value = Value::map([
+            (Value::kw("name"), Value::str("Board")),
+            (Value::kw("revn"), Value::Integer(3)),
+            (
+                Value::kw("pages"),
+                Value::Array(vec![Value::kw("one"), Value::kw("two")]),
+            ),
+        ]);
+        let blob = encode(&value, &Limits::default()).expect("encode");
+        assert_eq!(i16::from_be_bytes([blob[0], blob[1]]), 4);
+        let mut expected = value.clone();
+        if let Value::Map(map) = &value {
+            let mut map = map.clone();
+            map.insert(
+                Value::kw("pages"),
+                Value::List(vec![Value::kw("one"), Value::kw("two")]),
+            );
+            expected = Value::Map(map);
+        }
+        assert_eq!(decode(&blob, &Limits::default()).expect("decode"), expected);
+    }
+
+    #[test]
+    fn refuses_to_encode_past_the_limit() {
+        let limits = Limits {
+            max_uncompressed_bytes: 4,
+            ..Limits::default()
+        };
+        let error = encode(&Value::str("0123456789abcdef"), &limits).expect_err("limit");
+        assert!(matches!(error, Error::TooLarge { .. }));
     }
 }

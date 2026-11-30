@@ -1437,6 +1437,9 @@ M87 补了读取路径：`file-gc` 通过 `FileDataBlobReader` 读
 `storage` 后端的文件与快照块，`legacy-db`/`db` 仍用行内字节；
 server 用同一个 `StorageFileDataBlobs` 装配读写。下一步补
 binfile 清理与已删组件（两者都要重写 blob，待编码器）。
+M88 补了编码器：`fressian::encode` 覆盖文件数据用到的类型，
+`fdata::encode` 产出 v4（zstd）blob。下一步接 `create-file`
+与数据写回。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

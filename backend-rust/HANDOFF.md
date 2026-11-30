@@ -124,6 +124,8 @@
 
 | 阶段 B（M87） | **M87 ✅（2026-12-01）**：`file-gc` 读存储后端。新增 `worker::FileDataBlobReader`；`PgFileGc` 可注入 blob reader，文件与快照查询多取 `storage-ref-id`，`load_file_data` 统一解析 `legacy-db`/`db`/`storage` 三种后端。无 reader 时仍跳过，坏引用报错交给次日调度重试。server 的 `StorageFileDataBlobs` 同时实现读写，一份实例装配给 `file-gc` 与 `offload-file-data`。pg 4 条测试；workspace 965 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.185。已知偏差：未跑真实 PG + FS/S3 live |
 
+| 阶段 B（M88） | **M88 ✅（2026-12-01）**：fdata 写入器。`fressian::encode` 覆盖 map/set/vector/keyword/symbol/uuid/instant/char/uri/binary 与 pointer-map、objects-map，不写可选缓存；list 类统一写 `clj/vector` 以免向量变 list。`fdata::encode` 用 zstd 级别 3 压成 v4 blob，超限拒绝。fdata 23 passed；fmt/clippy 全绿；记录见 `rewrite.md` §7.186。已知偏差：未做 JVM 字节级互读；decimal/cmap/quoted/with-meta/path-data 不编码 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

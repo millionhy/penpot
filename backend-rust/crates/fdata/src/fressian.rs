@@ -75,6 +75,9 @@ pub enum Error {
         /// The required count.
         expected: usize,
     },
+    /// A value that has no Fressian representation in file data.
+    #[error("value kind {0} cannot be encoded as Fressian")]
+    Unsupported(&'static str),
 }
 
 /// Read one Fressian value from `input`.
@@ -729,6 +732,236 @@ fn bigint_from(items: &[Value]) -> Result<String, Error> {
         return Ok("0".to_owned());
     }
     Ok(decimal_from_twos_complement(bytes))
+}
+
+/// Encode one value the way `app.common.fressian` writes file data.
+///
+/// The writer emits plain codes without the priority or struct caches: both
+/// are optional in Fressian, and the reader fills each struct tag on its own.
+///
+/// # Errors
+///
+/// Fails on values that never appear in file data (decimals, cmaps, quoted
+/// wrappers) and on nesting deeper than [`MAX_READ_DEPTH`].
+pub fn encode(value: &Value) -> Result<Vec<u8>, Error> {
+    let mut writer = Writer::default();
+    writer.write_value(value)?;
+    Ok(writer.out)
+}
+
+/// Fressian codes used by the writer.
+const CODE_UUID: u8 = 0xC3;
+const CODE_URI: u8 = 0xC5;
+const CODE_BYTES: u8 = 0xD9;
+const CODE_STRING: u8 = 0xE3;
+const CODE_LIST: u8 = 0xEC;
+const CODE_STRUCT: u8 = 0xEF;
+const CODE_TRUE: u8 = 0xF5;
+const CODE_FALSE: u8 = 0xF6;
+const CODE_NIL: u8 = 0xF7;
+const CODE_INT: u8 = 0xF8;
+const CODE_DOUBLE: u8 = 0xFA;
+
+#[derive(Default)]
+struct Writer {
+    out: Vec<u8>,
+    depth: usize,
+}
+
+impl Writer {
+    fn write_value(&mut self, value: &Value) -> Result<(), Error> {
+        if self.depth >= MAX_READ_DEPTH {
+            return Err(Error::Depth {
+                max: MAX_READ_DEPTH,
+            });
+        }
+        self.depth += 1;
+        let result = self.write_uncounted(value);
+        self.depth -= 1;
+        result
+    }
+
+    fn write_uncounted(&mut self, value: &Value) -> Result<(), Error> {
+        match value {
+            Value::Nil => self.out.push(CODE_NIL),
+            Value::Bool(true) => self.out.push(CODE_TRUE),
+            Value::Bool(false) => self.out.push(CODE_FALSE),
+            Value::Integer(value) => {
+                self.out.push(CODE_INT);
+                self.out.extend_from_slice(&value.to_be_bytes());
+            }
+            Value::Double(value) => {
+                self.out.push(CODE_DOUBLE);
+                self.out.extend_from_slice(&value.to_bits().to_be_bytes());
+            }
+            Value::Str(value) => self.write_string(value),
+            Value::Keyword(name) => self.write_named("clj/keyword", name),
+            Value::Symbol(name) => self.write_named("clj/symbol", name),
+            Value::Uuid(uuid) => {
+                let (high, low) = uuid.as_u64_pair();
+                self.out.push(CODE_UUID);
+                self.write_int(high.cast_signed());
+                self.write_int(low.cast_signed());
+            }
+            Value::Instant(millis) => {
+                self.write_tag("java/instant", 1);
+                self.write_int(*millis);
+            }
+            Value::Char(value) => {
+                self.write_tag("char", 1);
+                self.write_int(i64::from(u32::from(*value)));
+            }
+            Value::Uri(value) => {
+                self.out.push(CODE_URI);
+                self.write_string(value);
+            }
+            Value::Binary(bytes) => {
+                self.out.push(CODE_BYTES);
+                self.write_int(
+                    i64::try_from(bytes.len())
+                        .map_err(|_| Error::Unsupported("binary longer than i64"))?,
+                );
+                self.out.extend_from_slice(bytes);
+            }
+            Value::Map(map) => self.write_map("clj/map", map)?,
+            Value::OrderedMap(map) => self.write_map("linked/map", map)?,
+            Value::Set(set) => self.write_list_like("clj/set", set.iter())?,
+            Value::OrderedSet(set) => self.write_list_like("linked/set", set.iter())?,
+            // The reader folds `clj/vector`, `clj/list` and `clj/seq` into
+            // `Value::List`, so the original kind is gone. File data treats
+            // these as vectors (shapes, pages, fills), and a vector stays
+            // usable where code expected a list while the reverse is not.
+            Value::Array(items) | Value::List(items) => {
+                self.write_list_like("clj/vector", items.iter())?;
+            }
+            Value::ObjectsMap(map) => {
+                self.write_tag("penpot/objects-map/v2", 1);
+                self.write_map("clj/map", map)?;
+            }
+            Value::Pointer { id, meta } => self.write_pointer(id, meta.as_deref())?,
+            Value::Tagged { tag, rep } => self.write_tagged(tag, rep)?,
+            Value::Special(_)
+            | Value::BigInteger(_)
+            | Value::BigDecimal(_)
+            | Value::VerboseInstant(_)
+            | Value::Duration(_)
+            | Value::Cmap(_)
+            | Value::Quoted(_)
+            | Value::WithMeta { .. }
+            | Value::PathData(_) => {
+                return Err(Error::Unsupported(value_kind(value)));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_tag(&mut self, tag: &str, fields: usize) {
+        self.out.push(CODE_STRUCT);
+        self.write_string(tag);
+        self.write_int(i64::try_from(fields).unwrap_or(i64::MAX));
+    }
+
+    fn write_string(&mut self, value: &str) {
+        self.out.push(CODE_STRING);
+        self.write_int(i64::try_from(value.len()).unwrap_or(i64::MAX));
+        self.out.extend_from_slice(value.as_bytes());
+    }
+
+    fn write_int(&mut self, value: i64) {
+        self.out.push(CODE_INT);
+        self.out.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn write_named(&mut self, tag: &str, name: &str) {
+        let (namespace, name) = match name.rsplit_once('/') {
+            Some((namespace, name)) => (namespace, name),
+            None => ("", name),
+        };
+        self.write_tag(tag, 2);
+        self.write_string(namespace);
+        self.write_string(name);
+    }
+
+    fn write_map(&mut self, tag: &str, map: &Map) -> Result<(), Error> {
+        self.write_tag(tag, 1);
+        self.out.push(CODE_LIST);
+        self.write_int(i64::try_from(map.len().saturating_mul(2)).unwrap_or(i64::MAX));
+        for (key, value) in map.iter() {
+            self.write_value(key)?;
+            self.write_value(value)?;
+        }
+        Ok(())
+    }
+
+    fn write_list_like<'a>(
+        &mut self,
+        tag: &str,
+        items: impl Iterator<Item = &'a Value>,
+    ) -> Result<(), Error> {
+        let items: Vec<&Value> = items.collect();
+        self.write_tag(tag, 1);
+        self.out.push(CODE_LIST);
+        self.write_int(i64::try_from(items.len()).unwrap_or(i64::MAX));
+        for item in items {
+            self.write_value(item)?;
+        }
+        Ok(())
+    }
+
+    fn write_pointer(&mut self, id: &Value, meta: Option<&Value>) -> Result<(), Error> {
+        let Some(id) = id.as_uuid() else {
+            return Err(Error::Unsupported("pointer id"));
+        };
+        let (high, low) = id.as_u64_pair();
+        self.write_tag("penpot/pointer-map/v1", 3);
+        self.write_int(high.cast_signed());
+        self.write_int(low.cast_signed());
+        let pairs: Vec<(&Value, &Value)> = match meta {
+            None => Vec::new(),
+            Some(meta) => match meta.as_map() {
+                Some(map) => map.iter().collect(),
+                None => return Err(Error::Unsupported("pointer meta")),
+            },
+        };
+        self.out.push(CODE_LIST);
+        self.write_int(i64::try_from(pairs.len().saturating_mul(2)).unwrap_or(i64::MAX));
+        for (key, value) in pairs {
+            self.write_value(key)?;
+            self.write_value(value)?;
+        }
+        Ok(())
+    }
+
+    fn write_tagged(&mut self, tag: &str, rep: &Value) -> Result<(), Error> {
+        match rep {
+            Value::List(items) | Value::Array(items) => {
+                self.write_tag(tag, items.len());
+                for item in items {
+                    self.write_value(item)?;
+                }
+            }
+            other => {
+                self.write_tag(tag, 1);
+                self.write_value(other)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn value_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Special(_) => "special-double",
+        Value::BigInteger(_) => "bigint",
+        Value::BigDecimal(_) => "bigdec",
+        Value::VerboseInstant(_) => "verbose-instant",
+        Value::Duration(_) => "duration",
+        Value::Cmap(_) => "cmap",
+        Value::Quoted(_) => "quoted",
+        Value::WithMeta { .. } => "with-meta",
+        Value::PathData(_) => "path-data",
+        _ => "unknown",
+    }
 }
 
 /// Convert big-endian two's complement bytes to a decimal string.
