@@ -90,6 +90,8 @@
 
 | 阶段 B（M70） | **M70 ✅（2026-11-30）**：cron 排期与存储 GC 任务。新增 `worker::CronScheduler`：启动时把六条日任务 upsert 进 `scheduled_task`，按 Quartz 计算下一次触发，每个到期项在 `SELECT ... FOR UPDATE SKIP LOCKED` 行锁下直接调用处理器，跑完提交再推进；多副本只有一个节点能执行。新增 `worker::StorageGcTasks`（pending/touched/deleted 三方法）并注册 `storage-pending-gc`、`storage-gc-touched`（读 `skip-delay`）、`storage-gc-deleted`，registry 从 6 条扩到 9 条。适配层：`pg::PgCronLock`（行锁事务、关闭两种超时）与 `pg::PgStorageGcTasks`（复用 `storage::StorageGc`）；`server` 用与 HTTP 相同的 FS/S3 存储装配 GC 执行器，cron 循环共用关闭信号。worker 6 条 cron 单测 + handler 14 条 + pg 1 条 `#[ignore]` live（第二个节点拿不到同一行）；workspace 900 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.168。已知偏差：`file-gc-scheduler`、`telemetry`、audit-log 任务无处理器；Ctrl-C 不打断已在跑的 cron 那一次 |
 
+| 阶段 B（M71） | **M71 ✅（2026-11-30）**：WebSocket 通知纵切。`ws::WebSocketAuth::profile` 改 async；`server` 新增 `ws_runtime`，`SocketAuth` 复用 RPC 的 `TokenResolver`（cookie/Bearer/session 行检查一致，`session-id` 只当标签页连接 id），`SocketAccess` 用 `TeamStore::team_permissions` 与 `FileStore::file_permissions` 判读权限。`build_notifications_router` 连 Redis 建 `RedisBusClient`，连不上打印警告并退回 `InMemoryBus`，再与 RPC 路由 merge。server 2 条路由单测（400/401，不触库）；workspace 902 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.169。已知偏差：`file_permissions` 不排除软删文件、组织 id 恒 nil、审计与连接指标未接 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

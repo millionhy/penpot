@@ -5714,6 +5714,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.169 本轮（2026-11-30，第一百六十八批：backend-rust M71 WebSocket 通知纵切）
+
+- 目标：把 `/ws/notifications` 挂到可运行服务上，补齐协议的
+  两处边界：会话鉴权与团队/文件读权限。
+- 鉴权：`ws::WebSocketAuth::profile` 改为 async；`server` 的
+  `SocketAuth` 复用 RPC 的 `TokenResolver`，所以 cookie、Bearer
+  与 session 行检查跟 HTTP 完全一致，忽略客户端 `session-id`
+  查询参数（它是每个标签页的连接 id，不是会话 id）。
+- 权限：`SocketAccess` 用 `TeamStore::team_permissions` 判团队、
+  `FileStore::file_permissions` 判文件；没有行即拒绝订阅。
+- 装配：`build_notifications_router` 连 `redis-uri` 建
+  `RedisBusClient`，连不上时打印警告并退回 `InMemoryBus`（单机
+  可用），随后与 RPC 路由 merge。
+- 测试：`server` 新增 2 条路由单测（缺 `session-id` → 400，无
+  cookie → 401，均不触库）；ws 的 identity 测试改 async。
+  workspace 902 passed + 61 ignored；fmt 与 clippy（all
+  targets, `-D warnings`）通过。
+- 已知偏差：`file_permissions` 不区分软删文件；团队组织 id
+  （Nitrate）恒为 nil；未接审计与连接指标。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

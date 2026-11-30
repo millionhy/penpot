@@ -24,6 +24,10 @@ transit = { path = "../transit" }
 tracing.workspace = true
 uuid.workspace = true
 worker = { path = "../worker" }
+ws = { path = "../ws" }
+
+[dev-dependencies]
+tower.workspace = true
 
 [lints]
 workspace = true

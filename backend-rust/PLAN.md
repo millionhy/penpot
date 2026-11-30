@@ -1382,8 +1382,11 @@ flag 下实际执行。M69 补了 `server` 内的 worker 运行时：`backend-wo
 日任务写进 `scheduled_task`，按 Quartz 触发并在行锁下直接调用处理器；
 `worker::StorageGcTasks` 注册 `storage-pending-gc`、`storage-gc-touched`
 与 `storage-gc-deleted`，`pg::PgCronLock` 与 `pg::PgStorageGcTasks` 提供
-适配，`server` 用与 HTTP 相同的 FS/S3 存储装配 GC 执行器。下一步转向
-前端未完成的纵切与联调测试。
+适配，`server` 用与 HTTP 相同的 FS/S3 存储装配 GC 执行器。M71 把
+`/ws/notifications` 挂进 `server`：`ws::WebSocketAuth` 改 async，
+`SocketAuth` 复用 RPC 的 `TokenResolver`，`SocketAccess` 用
+`TeamStore`/`FileStore` 判读权限；Redis 不可达时退回 `InMemoryBus`。
+下一步补实时通知的发布端（写入命令的 broadcast）与前端 F8 客户端。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

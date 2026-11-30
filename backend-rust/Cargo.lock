@@ -3000,10 +3000,12 @@ dependencies = [
  "session",
  "storage",
  "tokio",
+ "tower",
  "tracing",
  "transit",
  "uuid",
  "worker",
+ "ws",
 ]
 
 [[package]]

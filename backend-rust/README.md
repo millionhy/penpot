@@ -599,6 +599,12 @@ M5 起依赖 `aws-sdk-s3 1.123` / `aws-config 1.8`，二者声明 Rust 1.91，�
 后按 Quartz 触发，`storage-gc-*` 三类维护任务已有处理器；
 `file-gc-scheduler`、`telemetry` 与 audit-log 任务仍缺处理器。
 
+`/ws/notifications` 由 `ws` crate 的协议与传输加 `server` 的两处边界组成：
+升级用与 RPC 相同的 `auth-token` cookie 鉴权，`subscribe-team` /
+`subscribe-file` 分别查 `team_permissions` 与 `file_permissions`。Redis
+可达时用 `RedisBusClient` 做跨节点广播，不可达时退回 `InMemoryBus`
+（单机可连，但没有跨进程广播）。
+
 ## 不在范围内
 
 - `render-native`（原规划 B1）：`render-wasm` 目前没有 headless-native API（`cfg(target_arch="wasm32")` +

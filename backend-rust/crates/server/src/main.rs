@@ -14,6 +14,7 @@
 //! default.
 
 mod worker_runtime;
+mod ws_runtime;
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -179,6 +180,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_access_token_commands(&mut registry, &database, token.clone());
     register_comment_commands(&mut registry, &database);
 
+    let ws_router =
+        ws_runtime::build_notifications_router(&config, &database, token.clone(), &cookie).await;
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
     let options = Options {
         client_header_check: flags.contains("client-header-check-middleware"),
@@ -190,7 +193,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_resolver(Arc::new(resolver))
         .with_public_uri(config.public_uri())
         .with_options(options);
-    let app = build_router(state);
+    let app = build_router(state).merge(ws_router);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let signal_tx = shutdown_tx.clone();

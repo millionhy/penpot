@@ -118,12 +118,15 @@ async fn a_websocket_handshake_sets_the_accept_header() {
     );
 }
 
-#[test]
-fn fixed_identity_implements_the_auth_boundary() {
+#[tokio::test]
+async fn fixed_identity_implements_the_auth_boundary() {
     let identity = FixedIdentity::new(Some(profile_id()));
     let headers = axum::http::HeaderMap::new();
     assert_eq!(
-        identity.profile(&headers, session_id()).expect("profile"),
+        identity
+            .profile(&headers, session_id())
+            .await
+            .expect("profile"),
         Some(profile_id())
     );
 }

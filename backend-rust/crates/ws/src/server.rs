@@ -41,6 +41,7 @@ pub fn websocket_accept_key(key: &str) -> String {
 }
 
 /// Authentication boundary used when a socket connects.
+#[async_trait::async_trait]
 pub trait WebSocketAuth: Send + Sync {
     /// Resolve the authenticated profile for a browser session.
     ///
@@ -50,7 +51,7 @@ pub trait WebSocketAuth: Send + Sync {
     /// # Errors
     ///
     /// Returns an error when the session store cannot answer.
-    fn profile(&self, headers: &HeaderMap, session_id: Uuid) -> Result<Option<Uuid>>;
+    async fn profile(&self, headers: &HeaderMap, session_id: Uuid) -> Result<Option<Uuid>>;
 }
 
 /// Authentication stub used by offline tests and local runs.
@@ -67,8 +68,9 @@ impl FixedIdentity {
     }
 }
 
+#[async_trait::async_trait]
 impl WebSocketAuth for FixedIdentity {
-    fn profile(&self, _headers: &HeaderMap, _session_id: Uuid) -> Result<Option<Uuid>> {
+    async fn profile(&self, _headers: &HeaderMap, _session_id: Uuid) -> Result<Option<Uuid>> {
         Ok(self.profile_id)
     }
 }
@@ -130,7 +132,7 @@ async fn notifications(
         return plain_error(StatusCode::BAD_REQUEST, "invalid session-id");
     };
 
-    let profile_id = match state.auth.profile(&headers, session_id) {
+    let profile_id = match state.auth.profile(&headers, session_id).await {
         Ok(Some(profile_id)) => profile_id,
         Ok(None) => return plain_error(StatusCode::UNAUTHORIZED, "authentication required"),
         Err(error) => {
