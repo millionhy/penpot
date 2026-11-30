@@ -503,7 +503,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `{filename,size,mtype,path}`（`path` 为原始字节）；缺 boundary、段未
   闭合、段头缺冒号、文本非 UTF-8 回 `params-validation`。router 2 条。
   fmt/clippy 全绿。已知偏差：一次性解析、16 MiB 上限、无分块上传。
-- 执行计划：`PLAN.md`（里程碑 M0–M59、已核对的契约事实、风险、红线）
+- M60–M64 完成：文件网格缩略图写入、对象缩略图写入、媒体行克隆、
+  团队概览查询与媒体上传。`upload-file-media-object` 用 `image` 解码取
+  宽高并生成 100×100 JPEG 缩略图，用 `quick-xml` 净化 SVG；主图与缩略图
+  写入 `file-media-object` 桶，媒体行与文件 `modified_at`/
+  `has_media_trimmed` 同事务。实现细节与已知偏差见 `rewrite.md`
+  §7.158–§7.162。
+- 执行计划：`PLAN.md`（里程碑 M0–M64、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）
@@ -580,7 +586,8 @@ M5 起依赖 `aws-sdk-s3 1.123` / `aws-config 1.8`，二者声明 Rust 1.91，�
 - **file data blob**：`file.data` / `file_data.data` 是 **Fressian v4/v5**（`app.common.fressian`，JVM 专有，
   Rust 无实现）。本阶段不读不写，也不引入 `fressian`/`lz4`/`zstd` 依赖。
   因此 `add-file-transient-changes`、binfile 导入导出、`update-file` 写路径、缩略图渲染生成、nitrate
-  一律列为永久排除。缩略图的读取、上传存储与元数据写入（M56–M60）不在排除范围内。
+  一律列为永久排除。缩略图的读取、上传存储、元数据写入与原始图片上传
+  （M56–M64）不在排除范围内。
 
 ## 认证说明
 

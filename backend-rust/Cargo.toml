@@ -101,6 +101,15 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls1
 # formats the JVM writer emits.
 zstd = "0.13.3"
 
+# --- M64 media uploads ---
+# ImageMagick is replaced by the pure-Rust decoder. Only the four raster
+# formats `cm/image-types` accepts are enabled, plus the JPEG encoder the
+# 100x100 thumbnail needs; everything else stays off to keep the build small.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# Streaming XML reader/writer for the SVG sanitiser: raw qualified names and
+# attribute values pass through, so prefixes and namespaces survive.
+quick-xml = "0.41.0"
+
 # --- reserved for later milestones (added when the crate that needs them exists) ---
 # tower-http = "0.6.11"
 # tracing = "0.1.44"

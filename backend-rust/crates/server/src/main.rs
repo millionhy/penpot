@@ -551,7 +551,7 @@ struct StorageFileBlobs {
 }
 
 impl StorageFileBlobs {
-    async fn put_thumbnail(
+    async fn put_media(
         &self,
         bucket: Bucket,
         content: Vec<u8>,
@@ -597,7 +597,7 @@ impl FileMediaStore for StorageFileBlobs {
         content: Vec<u8>,
         content_type: &str,
     ) -> Result<Uuid, String> {
-        self.put_thumbnail(Bucket::FileThumbnail, content, content_type)
+        self.put_media(Bucket::FileThumbnail, content, content_type)
             .await
     }
 
@@ -606,7 +606,16 @@ impl FileMediaStore for StorageFileBlobs {
         content: Vec<u8>,
         content_type: &str,
     ) -> Result<Uuid, String> {
-        self.put_thumbnail(Bucket::FileObjectThumbnail, content, content_type)
+        self.put_media(Bucket::FileObjectThumbnail, content, content_type)
+            .await
+    }
+
+    async fn put_file_media_object(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Uuid, String> {
+        self.put_media(Bucket::FileMediaObject, content, content_type)
             .await
     }
 }

@@ -36,6 +36,9 @@
 //! frame or component and the `file-object-thumbnail` bucket.
 //! M62 adds `clone-file-media-object`, which copies an existing media row
 //! into another file after checking both files' permissions.
+//! M64 adds `upload-file-media-object`: it sanitises SVGs, measures the image,
+//! stores the main blob plus the 100x100 JPEG thumbnail, and inserts the
+//! `file_media_object` row while touching the file metadata.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -53,6 +56,7 @@ use uuid::Uuid;
 
 use crate::auth::Clock;
 use crate::context::CommandContext;
+use crate::media;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::{CommandResult, SseEvent};
@@ -203,6 +207,14 @@ pub trait FileMediaStore: Send + Sync {
     /// Store `content` in the `file-object-thumbnail` bucket and return its
     /// object id.
     async fn put_object_thumbnail(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Uuid, String>;
+
+    /// Store `content` in the `file-media-object` bucket and return its object
+    /// id. Used for the main upload and its optional thumbnail.
+    async fn put_file_media_object(
         &self,
         content: Vec<u8>,
         content_type: &str,
@@ -425,6 +437,22 @@ pub trait FileStore: Send + Sync {
         target_file_id: Uuid,
         is_local: bool,
     ) -> Result<FileMediaObjectRow, Cause>;
+
+    /// Insert one `file_media_object` row and refresh the file metadata in the
+    /// same transaction. `None` when the live file row is gone.
+    #[allow(clippy::too_many_arguments, reason = "one row, one call")]
+    async fn insert_file_media_object(
+        &self,
+        file_id: Uuid,
+        is_local: bool,
+        name: &str,
+        media_id: Uuid,
+        thumbnail_id: Option<Uuid>,
+        width: i64,
+        height: i64,
+        mtype: &str,
+        now_ms: i64,
+    ) -> Result<Option<FileMediaObjectRow>, Cause>;
 
     /// One live `file_data` fragment row.
     async fn file_fragment(
@@ -772,8 +800,30 @@ impl FileCommands {
         );
     }
 
-    /// `clone-file-media-object` (M62).
+    /// `clone-file-media-object` (M62) and `upload-file-media-object` (M64).
     fn register_media_writes(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let media_store = self.media_store.clone();
+        let clock = Arc::clone(&self.clock);
+        let media_max_file_size = self.media_max_file_size;
+        registry.register(
+            Command::new("upload-file-media-object", move |ctx| {
+                upload_file_media_object(
+                    Arc::clone(&store),
+                    media_store.clone(),
+                    Arc::clone(&clock),
+                    media_max_file_size,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("is-local", ParamKind::Bool),
+                ParamSpec::required("name", ParamKind::Str),
+                ParamSpec::required("content", ParamKind::Any),
+            ])),
+        );
+
         let store = Arc::clone(&self.store);
         registry.register(
             Command::new("clone-file-media-object", move |ctx| {
@@ -1744,6 +1794,87 @@ fn object_thumbnail_response(row: ObjectThumbnailRow) -> Value {
     ])
 }
 
+/// `::upload-file-media-object`: store the main image and its optional
+/// thumbnail, then insert the media row.
+fn upload_file_media_object(
+    store: Arc<dyn FileStore>,
+    media_store: Option<Arc<dyn FileMediaStore>>,
+    clock: Clock,
+    media_max_file_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let is_local = match ctx.param("is-local") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(params_validation()),
+        };
+        let Some(Value::Str(name)) = ctx.param("name") else {
+            return Err(params_validation());
+        };
+        if name.chars().count() > FILE_NAME_MAX {
+            return Err(params_validation());
+        }
+        let upload = parse_thumbnail_upload(ctx.param("content"))?;
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            _ => return Err(not_found()),
+        }
+        validate_media_type(&upload)?;
+        validate_media_size(&upload, media_max_file_size)?;
+        if store.file_info(file_id).await?.is_none() {
+            return Err(not_found());
+        }
+        let Some(media_store) = media_store else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("media storage is not configured"),
+            ));
+        };
+        let processed = media::process_image(&upload.mtype, &upload.bytes)?;
+        let media_id = media_store
+            .put_file_media_object(processed.main, &processed.mtype)
+            .await
+            .map_err(media_write_failed)?;
+        let thumbnail_id = match processed.thumbnail {
+            Some(bytes) => Some(
+                media_store
+                    .put_file_media_object(bytes, "image/jpeg")
+                    .await
+                    .map_err(media_write_failed)?,
+            ),
+            None => None,
+        };
+        let Some(row) = store
+            .insert_file_media_object(
+                file_id,
+                is_local,
+                name,
+                media_id,
+                thumbnail_id,
+                processed.width,
+                processed.height,
+                &processed.mtype,
+                clock(),
+            )
+            .await?
+        else {
+            return Err(not_found());
+        };
+        Ok(CommandResult::ok(media_object_response(row)))
+    })
+}
+
+fn media_write_failed(error: String) -> Cause {
+    cause(
+        "internal",
+        "media-storage-write-failed",
+        Some(&format!("the media object could not be stored: {error}")),
+    )
+}
+
 /// `::clone-file-media-object`: copy one media row into the target file.
 fn clone_file_media_object(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
     Box::pin(async move {
@@ -1838,6 +1969,13 @@ fn validate_thumbnail_upload(
     media_max_file_size: usize,
 ) -> Result<ThumbnailUpload, Cause> {
     let upload = parse_thumbnail_upload(value)?;
+    validate_media_type(&upload)?;
+    validate_media_size(&upload, media_max_file_size)?;
+    Ok(upload)
+}
+
+/// `media.v/validate-media-type!`.
+fn validate_media_type(upload: &ThumbnailUpload) -> Result<(), Cause> {
     if !IMAGE_TYPES.contains(&upload.mtype.as_str()) {
         return Err(cause(
             "validation",
@@ -1845,6 +1983,11 @@ fn validate_thumbnail_upload(
             Some("the uploaded media type is not allowed"),
         ));
     }
+    Ok(())
+}
+
+/// `media.v/validate-media-size!`.
+fn validate_media_size(upload: &ThumbnailUpload, media_max_file_size: usize) -> Result<(), Cause> {
     let max_size = i64::try_from(media_max_file_size).unwrap_or(i64::MAX);
     if upload.size > max_size {
         return Err(cause(
@@ -1853,7 +1996,7 @@ fn validate_thumbnail_upload(
             Some("the uploaded file is larger than media-max-file-size"),
         ));
     }
-    Ok(upload)
+    Ok(())
 }
 
 /// `::delete-file-object-thumbnail`: edition only, soft-delete one row.

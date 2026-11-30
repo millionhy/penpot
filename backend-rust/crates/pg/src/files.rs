@@ -232,6 +232,28 @@ const SQL_CLONE_FILE_MEDIA_OBJECT: &str = "INSERT INTO file_media_object \
                 AS deleted_at_ms, \
            name, width, height, mtype, is_local, media_id, thumbnail_id";
 
+/// `sql:create-file-media-object` of `upload-file-media-object` (M64): the
+/// `DO UPDATE` keeps `created_at` and makes PostgreSQL return the row.
+const SQL_INSERT_FILE_MEDIA_OBJECT: &str = "INSERT INTO file_media_object \
+        (id, file_id, is_local, name, media_id, thumbnail_id, width, height, mtype) \
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+    ON CONFLICT (id) DO UPDATE SET created_at = file_media_object.created_at \
+ RETURNING id, file_id, \
+           (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+           CASE WHEN deleted_at IS NULL THEN NULL \
+                ELSE (extract(epoch FROM deleted_at) * 1000)::bigint END \
+                AS deleted_at_ms, \
+           name, width, height, mtype, is_local, media_id, thumbnail_id";
+
+/// `files/get-minimal-file` excludes soft-deleted rows (M64).
+const SQL_LIVE_FILE_EXISTS: &str = "SELECT 1 FROM file WHERE id = $1 AND deleted_at IS NULL";
+
+/// `db/update! :file` right after the media insert (M64).
+const SQL_TOUCH_FILE_METADATA: &str = "UPDATE file \
+        SET modified_at = to_timestamp($2::bigint::double precision / 1000.0), \
+            has_media_trimmed = false \
+      WHERE id = $1";
+
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
@@ -917,6 +939,52 @@ impl FileStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?;
         media_object_from_row(row)
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one row, one call")]
+    async fn insert_file_media_object(
+        &self,
+        file_id: Uuid,
+        is_local: bool,
+        name: &str,
+        media_id: Uuid,
+        thumbnail_id: Option<Uuid>,
+        width: i64,
+        height: i64,
+        mtype: &str,
+        now_ms: i64,
+    ) -> Result<Option<FileMediaObjectRow>, Cause> {
+        let mut tx = self.database.begin().await?;
+        let file = sqlx::query(SQL_LIVE_FILE_EXISTS)
+            .bind(file_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if file.is_none() {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(None);
+        }
+        let row = sqlx::query(SQL_INSERT_FILE_MEDIA_OBJECT)
+            .bind(Uuid::new_v4())
+            .bind(file_id)
+            .bind(is_local)
+            .bind(name)
+            .bind(media_id)
+            .bind(thumbnail_id)
+            .bind(width)
+            .bind(height)
+            .bind(mtype)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_TOUCH_FILE_METADATA)
+            .bind(file_id)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        media_object_from_row(row).map(Some)
     }
 
     async fn file_fragment(

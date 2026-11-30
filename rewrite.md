@@ -5468,6 +5468,50 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+---
+
+### 7.162 本轮（2026-11-30，第一百六十一批：backend-rust M64 媒体上传纵切）
+
+- 目标：补 `upload-file-media-object`，把画布里的图片素材真正落到
+  `file-media-object` 桶与 `file_media_object` 行；这是 M60/M61 之后的
+  主上传写路径。
+- 参数与权限：`file-id`（uuid）、`is-local`（bool）、`name`（≤250）、
+  `content`（multipart upload）。先验文件编辑关系（只读成员回 404），再做
+  媒体类型（五种图片 mtype）与大小（默认 30 MiB）校验，最后按
+  `get-minimal-file` 口径确认文件未软删。
+- 图片处理：新增 `crates/rpc/src/media.rs`，用 `image 0.25`
+  （只开 jpeg/png/gif/webp）替代 ImageMagick 的 `:info` 与
+  `:generic-thumbnail`。光栅图先按魔数核对声明 mtype（不符回
+  `media-type-mismatch`），解码后取宽高；大于 100×100 时按 `100x100>`
+  等比缩小、不放大，编码成 quality 85 的 JPEG 缩略图。像素面积超过
+  128MP 时直接拒绝，替代 ImageMagick 的 `MAGICK_AREA_LIMIT`。
+- SVG：用 `quick-xml 0.41` 流式重写，删 `script`、`foreignObject`、
+  `set`/`animate*`、`on*` 属性与 `javascript:` 的 `href`，DOCTYPE 与
+  注释/处理指令一并丢弃；主对象只存净化后的字节。宽高先读根节点
+  `width`/`height`，失败再读 `viewBox`，都没有则 100×100；根节点不是
+  `svg` 回 `unable-to-parse-svg`。
+- 存储：`FileMediaStore` 增加 `put_file_media_object`，`server` 复用
+  同一去重/touched-at 助手写 `file-media-object` 桶；缩略图以
+  `image/jpeg` 再写一次同桶。
+- 写库：`FileStore::insert_file_media_object` 单事务内先确认活文件，
+  再按 `sql:create-file-media-object` 的 `ON CONFLICT (id) DO UPDATE`
+  插行并 `RETURNING` 整行，最后把 `file.modified_at` 推到命令时钟并清
+  `has_media_trimmed`。应答沿用 M62 的 `media_object_response`。
+- 兼容：`Option<Uuid>` 的 `thumbnail_id` 直接写 NULL；SVG 的
+  `mtype` 保持 `image/svg+xml`，光栅保持请求 mtype。
+- 测试：rpc 4 条（小图无缩略图、400×200 生成 100×50 JPEG、SVG 去脚本
+  并按 viewBox 取宽高、六种拒绝分支）；`media` 模块 5 条单测；
+  `pg/tests/live.rs` 新增 1 条 `#[ignore]`（插行、文件 `modified_at`/
+  `has_media_trimmed` 被刷新、软删文件回 `None`）。workspace 865 passed
+  + 56 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：EXIF 方向、ICC 颜色管理与 ImageMagick 完整 resource policy
+  未接；缩略图重采样算法与 ImageMagick 不完全一致；`quotes` 媒体配额、
+  climit、重试、审计/webhook 未接；multipart 仍是一次性解析且路由 body
+  上限 16 MiB，小于 30 MiB 的媒体上限；缩略图 `touched_at` 用写入时刻。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

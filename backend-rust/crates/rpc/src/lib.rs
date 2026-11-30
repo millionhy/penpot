@@ -48,6 +48,7 @@
 pub mod auth;
 pub mod commands;
 mod context;
+pub mod media;
 pub mod params;
 mod registry;
 pub mod response;

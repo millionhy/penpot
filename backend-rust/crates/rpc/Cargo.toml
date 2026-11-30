@@ -16,8 +16,10 @@ config = { path = "../config" }
 errors = { path = "../errors" }
 fdata = { path = "../fdata" }
 httpclient = { path = "../httpclient" }
+image.workspace = true
 mailer = { path = "../mailer" }
 password = { path = "../password" }
+quick-xml.workspace = true
 session = { path = "../session" }
 tokio.workspace = true
 tracing.workspace = true
@@ -27,6 +29,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+image.workspace = true
 tower.workspace = true
 
 [lints]

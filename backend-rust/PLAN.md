@@ -1361,7 +1361,10 @@ touch），M59 补了路由的 multipart 解析（文本字段 + 文件字节）
 桶写入、整行 upsert 与旧媒体 touch），M62 补了
 `clone-file-media-object`（源读权限、目标编辑权限、媒体行复制与软删
 过滤），M63 补了 `get-member-teams` 与 `get-owned-teams`（成员团队
-紧凑行、拥有团队的成员/编辑计数）。下一步进媒体上传写纵切。
+紧凑行、拥有团队的成员/编辑计数），M64 补了 `upload-file-media-object`
+（图片类型/大小校验、光栅解码与 100×100 JPEG 缩略图、SVG 净化与
+viewBox 取尺寸、`file-media-object` 桶写入、媒体行与文件元数据同事务）。
+下一步进媒体 URL 导入与分块上传。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

@@ -2188,6 +2188,91 @@ async fn clone_file_media_object_copies_the_source_row() {
 
 #[tokio::test]
 #[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn upload_media_insert_touches_file_metadata_and_rejects_deleted_files() {
+    let database = database();
+    let fixture = seed_clone_media_fixture(&database).await;
+    let store = PgFileStore::new(database.clone());
+    let now_ms = Utc::now().timestamp_millis();
+
+    sqlx::query(
+        "UPDATE file \
+            SET has_media_trimmed = true, modified_at = '2000-01-01T00:00:00Z' \
+          WHERE id = $1",
+    )
+    .bind(fixture.target_file)
+    .execute(database.pool())
+    .await
+    .expect("seed file metadata");
+
+    let row = store
+        .insert_file_media_object(
+            fixture.target_file,
+            true,
+            "upload.png",
+            fixture.storage,
+            None,
+            320,
+            240,
+            "image/png",
+            now_ms,
+        )
+        .await
+        .expect("insert media object")
+        .expect("row");
+    assert_eq!(row.file_id, fixture.target_file);
+    assert_eq!(row.name, "upload.png");
+    assert_eq!((row.width, row.height), (320, 240));
+    assert_eq!(row.mtype, "image/png");
+    assert!(row.is_local);
+    assert_eq!(row.media_id, fixture.storage);
+    assert!(row.thumbnail_id.is_none());
+    assert!(row.created_at_ms > 0);
+    assert!(row.deleted_at_ms.is_none());
+
+    let (modified_ms, trimmed): (i64, bool) = sqlx::query_as(
+        "SELECT (extract(epoch FROM modified_at) * 1000)::bigint, has_media_trimmed \
+           FROM file WHERE id = $1",
+    )
+    .bind(fixture.target_file)
+    .fetch_one(database.pool())
+    .await
+    .expect("file metadata");
+    assert_eq!(modified_ms, now_ms);
+    assert!(!trimmed);
+
+    assert!(store
+        .file_media_object(row.id)
+        .await
+        .expect("stored media object")
+        .is_some());
+
+    sqlx::query("UPDATE file SET deleted_at = clock_timestamp() WHERE id = $1")
+        .bind(fixture.target_file)
+        .execute(database.pool())
+        .await
+        .expect("soft delete file");
+    assert!(store
+        .insert_file_media_object(
+            fixture.target_file,
+            false,
+            "upload.png",
+            fixture.storage,
+            None,
+            32,
+            24,
+            "image/png",
+            now_ms,
+        )
+        .await
+        .expect("deleted file")
+        .is_none());
+
+    cleanup_clone_media_fixture(&database, &fixture).await;
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
 async fn object_thumbnail_lookup_honours_the_object_id_filter() {
     let database = database();
     let store = PgFileStore::new(database.clone());
