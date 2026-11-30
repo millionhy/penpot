@@ -134,6 +134,7 @@ struct Files {
     info: Option<Uuid>,
     bundle: Option<FileBundleRow>,
     fragment: Option<FileFragmentRow>,
+    extra_fragments: Arc<BTreeMap<(Uuid, Uuid), FileFragmentRow>>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -181,6 +182,7 @@ impl Files {
             info: Some(FILE_A),
             bundle: None,
             fragment: None,
+            extra_fragments: Arc::new(BTreeMap::new()),
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -296,7 +298,8 @@ impl FileStore for Files {
         Ok(self
             .fragment
             .clone()
-            .filter(|row| row.file_id == file_id && row.id == fragment_id))
+            .filter(|row| row.file_id == file_id && row.id == fragment_id)
+            .or_else(|| self.extra_fragments.get(&(file_id, fragment_id)).cloned()))
     }
 
     async fn team_deleted_files(
@@ -1135,7 +1138,16 @@ async fn trash_commands_require_a_session() {
 
 /// A v1 blob: Transit JSON through an LZ4 block that only emits literals.
 fn blob_v1(json: &str) -> Vec<u8> {
-    let bytes = json.as_bytes();
+    wrap_v1(json.as_bytes())
+}
+
+/// A v1 blob built from a value the transit writer encodes.
+fn blob_value(value: &Value) -> Vec<u8> {
+    let text = transit::encode(value);
+    wrap_v1(text.as_bytes())
+}
+
+fn wrap_v1(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&1i16.to_be_bytes());
     out.extend_from_slice(&i32::try_from(bytes.len()).expect("len").to_be_bytes());
@@ -1562,6 +1574,185 @@ async fn get_file_reads_storage_backed_data_through_the_blob_store() {
     let data = file.get_kw("data").and_then(Value::as_map).expect("data");
     let pages = data.get_kw("pages").and_then(Value::items).expect("pages");
     assert!(pages.is_empty());
+}
+
+#[tokio::test]
+async fn get_file_realizes_pointer_maps_for_old_clients() {
+    let fragment_id = Uuid::from_u128(160);
+    let page = Uuid::from_u128(161);
+    let mut files = Files::editor();
+    let mut bundle = bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([(
+            Value::kw("pages-index"),
+            Value::Pointer {
+                id: Box::new(Value::Uuid(fragment_id)),
+                meta: None,
+            },
+        )]))),
+    );
+    bundle.features = vec!["components/v2".to_owned(), "fdata/pointer-map".to_owned()];
+    files.bundle = Some(bundle);
+    files.extra_fragments = Arc::new(BTreeMap::from([(
+        (FILE_A, fragment_id),
+        FileFragmentRow {
+            id: fragment_id,
+            file_id: FILE_A,
+            created_at_ms: NOW - 500,
+            backend: FileDataBackend::Db,
+            data: Some(blob_value(&Value::map([(
+                Value::Uuid(page),
+                Value::map([]),
+            )]))),
+            storage_ref_id: None,
+        },
+    )]));
+
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    let data = file.get_kw("data").and_then(Value::as_map).expect("data");
+    let pages = data
+        .get_kw("pages-index")
+        .and_then(Value::as_map)
+        .expect("realized pages");
+    assert_eq!(pages.len(), 1);
+    assert!(pages.get(&Value::Uuid(page)).is_some());
+}
+
+#[tokio::test]
+async fn get_file_keeps_pointer_maps_when_the_client_claims_them() {
+    let fragment_id = Uuid::from_u128(162);
+    let mut files = Files::editor();
+    let mut bundle = bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([(
+            Value::kw("pages-index"),
+            Value::Pointer {
+                id: Box::new(Value::Uuid(fragment_id)),
+                meta: None,
+            },
+        )]))),
+    );
+    bundle.features = vec!["components/v2".to_owned(), "fdata/pointer-map".to_owned()];
+    files.bundle = Some(bundle);
+
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2", "fdata/pointer-map"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    let data = file.get_kw("data").and_then(Value::as_map).expect("data");
+    assert!(matches!(
+        data.get_kw("pages-index"),
+        Some(Value::Pointer { .. })
+    ));
+}
+
+#[tokio::test]
+async fn get_file_flattens_objects_maps_for_old_clients() {
+    let page = Uuid::from_u128(163);
+    let shape = Uuid::from_u128(164);
+    let mut files = Files::editor();
+    let mut bundle = bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([(
+                    Value::kw("objects"),
+                    Value::ObjectsMap([(Value::Uuid(shape), Value::map([]))].into_iter().collect()),
+                )]),
+            )]),
+        )]))),
+    );
+    bundle.features = vec!["components/v2".to_owned(), "fdata/objects-map".to_owned()];
+    files.bundle = Some(bundle);
+
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    let objects = file
+        .get_kw("data")
+        .and_then(Value::as_map)
+        .and_then(|data| data.get_kw("pages-index"))
+        .and_then(Value::as_map)
+        .and_then(|pages| pages.get(&Value::Uuid(page)).cloned())
+        .and_then(|page| page.get_kw("objects").cloned());
+    assert!(matches!(objects, Some(Value::Map(_))));
+}
+
+#[tokio::test]
+async fn get_file_keeps_objects_maps_when_the_client_claims_them() {
+    let page = Uuid::from_u128(165);
+    let shape = Uuid::from_u128(166);
+    let mut files = Files::editor();
+    let mut bundle = bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([(
+                    Value::kw("objects"),
+                    Value::ObjectsMap([(Value::Uuid(shape), Value::map([]))].into_iter().collect()),
+                )]),
+            )]),
+        )]))),
+    );
+    bundle.features = vec!["components/v2".to_owned(), "fdata/objects-map".to_owned()];
+    files.bundle = Some(bundle);
+
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2", "fdata/objects-map"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    let objects = file
+        .get_kw("data")
+        .and_then(Value::as_map)
+        .and_then(|data| data.get_kw("pages-index"))
+        .and_then(Value::as_map)
+        .and_then(|pages| pages.get(&Value::Uuid(page)).cloned())
+        .and_then(|page| page.get_kw("objects").cloned());
+    assert!(matches!(objects, Some(Value::ObjectsMap(_))));
 }
 
 #[tokio::test]

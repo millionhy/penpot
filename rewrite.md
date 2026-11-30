@@ -4865,6 +4865,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.138 本轮（2026-11-30，第一百三十七批：backend-rust M40 老客户端 fdata realize）
+
+- 目标：补 `get-file` 对老客户端的 `fdata` 兼容步，并与 M39 查看器
+  共用同一套走查。
+- 新增 `commands/realize.rs`：`PointerLoader` trait、`client_claims`、
+  `needs_realize`、`realize_pointers` 与 `realize_objects`。
+  `realize_pointers` 先解顶层每个值，再解 `pages-index` 的每页，
+  对齐 `app.features.fdata/process-pointers`；`realize_objects` 把每页
+  `objects` 里的 `ObjectsMap` 展平成普通 map，对齐 `process-objects`。
+- `get-file`：解码 blob 后按 Clojure 条件补两步——文件带
+  `fdata/pointer-map` 且客户端没声明时解析指针；带 `fdata/objects-map`
+  且客户端没声明时展平 objects-map。缺 fragment 回内部
+  `fragment-not-found`。
+- 查看器：M39 的 pointer realize 改用共享走查，删掉本地
+  `resolve_pointer`，行为不变。
+- 测试：realize 单测 7 条；rpc 文件路由新增指针解析/声明保留、
+  objects-map 展平/声明保留 4 条；backend-rust workspace 全绿，
+  fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：Fressian 的 legacy `penpot/objects-map/v1`（打包字节）
+  不展平；`get-file-fragment` 不做 realize。
+- 提交：未提交（等用户明确要求）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

@@ -16,7 +16,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 `verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环、M33 资料邮箱
 变更闭环、M34 文件评论纵切、M35 文件打开只读纵切、M36 storage 文件
 数据读取、M37 文件 ETag/304、M38 文件 feature 兼容检查完成
-（2026-11-30），M39 只读查看器纵切完成（2026-11-30）。**
+（2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize
+完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -365,7 +366,17 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   子树递归收集组件引用。rpc 路由 5 条 + pg live 1 条（`#[ignore]`，
   本机 5433 未监听，只做编译校验）；fmt/clippy 全绿。已知偏差：
   objects-map 老形态与 `get-file`/`get-file-fragment` 复用未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M39、已核对的契约事实、风险、红线）
+- M40 完成：老客户端 fdata realize。新增 `commands/realize.rs`：
+  `PointerLoader` trait、`client_claims`、`needs_realize`、
+  `realize_pointers` 与 `realize_objects`。`get-file` 解码 blob 后，
+  文件带 `fdata/pointer-map` 且客户端没声明时解析指针，带
+  `fdata/objects-map` 且客户端没声明时把每页 `ObjectsMap` 展平成
+  普通 map；缺 fragment 回 `fragment-not-found`。M39 查看器的
+  pointer realize 改为共用这套走查。realize 单测 7 条 + rpc 文件
+  路由 4 条；fmt/clippy 全绿。已知偏差：Fressian legacy
+  `penpot/objects-map/v1` 打包字节不展平，`get-file-fragment` 不
+  做 realize。
+- 执行计划：`PLAN.md`（里程碑 M0–M40、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

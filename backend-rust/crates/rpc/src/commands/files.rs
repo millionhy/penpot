@@ -40,6 +40,7 @@ use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::{CommandResult, SseEvent};
 
 use super::projects::{ProjectStore, RoleFlags};
+use super::realize::{self, PointerLoader};
 use super::{authentication_required, cause, not_found, params_validation};
 
 /// File migrations are outside this slice. Keep the `ETag` stable across
@@ -713,13 +714,25 @@ fn get_file(
         let team_features = config::team_enabled_from(&enabled_features, &row.team_features);
         check_client_features(&team_features, ctx.param("features"))?;
         check_file_features(&team_features, &row.features)?;
-        let data = decode_file_blob(
+        let mut data = decode_file_blob(
             row.backend,
             row.data.as_deref(),
             row.storage_ref_id.as_deref(),
             blob_store.as_deref(),
         )
         .await?;
+        let client_features = ctx.param("features");
+        if realize::needs_realize(&row.features, client_features, "fdata/pointer-map") {
+            let loader = FilePointers {
+                store: store.as_ref(),
+                blob_store: blob_store.as_deref(),
+                file_id,
+            };
+            data = realize::realize_pointers(data, &loader).await?;
+        }
+        if realize::needs_realize(&row.features, client_features, "fdata/objects-map") {
+            data = realize::realize_objects(data);
+        }
         let features: BTreeSet<String> = row.features.into_iter().collect();
         Ok(CommandResult::ok(Value::map([
             (Value::kw("id"), Value::Uuid(row.id)),
@@ -841,6 +854,29 @@ pub(crate) async fn decode_file_blob(
             })?;
             decode_blob_bytes(Some(&bytes))
         }
+    }
+}
+
+/// `PointerLoader` over a [`FileStore`] plus the optional blob store.
+struct FilePointers<'a> {
+    store: &'a dyn FileStore,
+    blob_store: Option<&'a dyn FileBlobStore>,
+    file_id: Uuid,
+}
+
+#[async_trait]
+impl PointerLoader for FilePointers<'_> {
+    async fn load_pointer(&self, fragment_id: Uuid) -> Result<Value, Cause> {
+        let Some(fragment) = self.store.file_fragment(self.file_id, fragment_id).await? else {
+            return Err(realize::fragment_not_found());
+        };
+        decode_file_blob(
+            fragment.backend,
+            fragment.data.as_deref(),
+            fragment.storage_ref_id.as_deref(),
+            self.blob_store,
+        )
+        .await
     }
 }
 

@@ -12,6 +12,7 @@ pub mod files;
 pub mod invitations;
 pub mod profile;
 pub mod projects;
+pub mod realize;
 pub mod recovery;
 pub mod registration;
 pub mod teams;

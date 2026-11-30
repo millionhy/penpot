@@ -25,6 +25,7 @@ use super::files::{
     FileFragmentRow,
 };
 use super::projects::RoleFlags;
+use super::realize::{self, PointerLoader};
 use super::{cause, not_found, params_validation};
 
 const VIEW_DATA_KEYS: [&str; 5] = ["id", "options", "pages", "pages-index", "components"];
@@ -593,64 +594,39 @@ fn set_value_field(value: &mut Value, key: &str, new_value: Value) {
 
 async fn realize_viewer_data(
     store: &dyn ViewerStore,
-    blobs: Option<&dyn FileBlobStore>,
+    blob_store: Option<&dyn FileBlobStore>,
     file_id: Uuid,
     data: Value,
 ) -> Result<Value, Cause> {
-    let Value::Map(mut map) = data else {
-        return Ok(data);
+    let loader = ViewerPointers {
+        store,
+        blob_store,
+        file_id,
     };
-
-    let pages_index = match map.get_kw("pages-index").cloned() {
-        Some(value) => resolve_pointer(store, blobs, file_id, value).await?,
-        None => return Ok(Value::Map(map)),
-    };
-    let pages_index = match pages_index {
-        Value::Map(entries) => {
-            let mut resolved = Map::new();
-            for (key, value) in entries.iter() {
-                let value = resolve_pointer(store, blobs, file_id, value.clone()).await?;
-                resolved.insert(key.clone(), value);
-            }
-            Value::Map(resolved)
-        }
-        other => other,
-    };
-    map.insert(Value::kw("pages-index"), pages_index);
-
-    if let Some(components) = map.get_kw("components").cloned() {
-        let components = resolve_pointer(store, blobs, file_id, components).await?;
-        map.insert(Value::kw("components"), components);
-    }
-    Ok(Value::Map(map))
+    realize::realize_pointers(data, &loader).await
 }
 
-async fn resolve_pointer(
-    store: &dyn ViewerStore,
-    blobs: Option<&dyn FileBlobStore>,
+/// `PointerLoader` over a [`ViewerStore`] plus the optional blob store.
+struct ViewerPointers<'a> {
+    store: &'a dyn ViewerStore,
+    blob_store: Option<&'a dyn FileBlobStore>,
     file_id: Uuid,
-    value: Value,
-) -> Result<Value, Cause> {
-    let Value::Pointer { id, .. } = value else {
-        return Ok(value);
-    };
-    let Some(fragment_id) = id.as_uuid() else {
-        return Err(internal_bundle());
-    };
-    let Some(fragment) = store.fragment(file_id, fragment_id).await? else {
-        return Err(cause(
-            "internal",
-            "fragment-not-found",
-            Some("fragment not found"),
-        ));
-    };
-    decode_file_blob(
-        fragment.backend,
-        fragment.data.as_deref(),
-        fragment.storage_ref_id.as_deref(),
-        blobs,
-    )
-    .await
+}
+
+#[async_trait]
+impl PointerLoader for ViewerPointers<'_> {
+    async fn load_pointer(&self, fragment_id: Uuid) -> Result<Value, Cause> {
+        let Some(fragment) = self.store.fragment(self.file_id, fragment_id).await? else {
+            return Err(realize::fragment_not_found());
+        };
+        decode_file_blob(
+            fragment.backend,
+            fragment.data.as_deref(),
+            fragment.storage_ref_id.as_deref(),
+            self.blob_store,
+        )
+        .await
+    }
 }
 
 fn collect_used_library_components(
