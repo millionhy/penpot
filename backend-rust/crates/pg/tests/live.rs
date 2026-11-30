@@ -1507,7 +1507,11 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
     let project = Uuid::new_v4();
     let db_file = Uuid::new_v4();
     let legacy_file = Uuid::new_v4();
+    let storage_file = Uuid::new_v4();
+    let storage_ref = Uuid::new_v4();
     let fragment = Uuid::new_v4();
+    let storage_fragment = Uuid::new_v4();
+    let storage_fragment_ref = Uuid::new_v4();
     let now_ms = Utc::now().timestamp_millis();
     let db_blob = vec![0u8, 5, 0, 0, 0, 0, 1];
     let legacy_blob = vec![0u8, 5, 0, 0, 0, 0, 2];
@@ -1568,6 +1572,24 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
     .await
     .expect("insert legacy file");
     sqlx::query(
+        "INSERT INTO file (id, project_id, name) \
+         VALUES ($1, $2, 'Storage')",
+    )
+    .bind(storage_file)
+    .bind(project)
+    .execute(database.pool())
+    .await
+    .expect("insert storage file");
+    sqlx::query(
+        "INSERT INTO file_data (file_id, id, backend, type, metadata) \
+         VALUES ($1, $1, 'storage', 'main', $2::jsonb)",
+    )
+    .bind(storage_file)
+    .bind(format!(r#"{{"storage-ref-id":"{storage_ref}"}}"#))
+    .execute(database.pool())
+    .await
+    .expect("insert storage main row");
+    sqlx::query(
         "INSERT INTO file_data (file_id, id, backend, type, data) \
          VALUES ($1, $2, 'db', 'fragment', $3)",
     )
@@ -1577,6 +1599,16 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
     .execute(database.pool())
     .await
     .expect("insert fragment");
+    sqlx::query(
+        "INSERT INTO file_data (file_id, id, backend, type, metadata) \
+         VALUES ($1, $2, 'storage', 'fragment', $3::jsonb)",
+    )
+    .bind(db_file)
+    .bind(storage_fragment)
+    .bind(format!(r#"{{"storage-ref-id":"{storage_fragment_ref}"}}"#))
+    .execute(database.pool())
+    .await
+    .expect("insert storage fragment");
 
     let store = PgFileStore::new(database.clone());
     let bundle = store
@@ -1601,12 +1633,37 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
     assert_eq!(legacy.data.as_deref(), Some(legacy_blob.as_slice()));
     assert!(legacy.features.is_empty());
 
+    let storage = store
+        .file_bundle(storage_file)
+        .await
+        .expect("storage bundle")
+        .expect("storage row");
+    assert_eq!(
+        storage.backend,
+        rpc::commands::files::FileDataBackend::Storage
+    );
+    assert!(storage.data.is_none());
+    assert_eq!(
+        storage.storage_ref_id.as_deref(),
+        Some(storage_ref.to_string().as_str())
+    );
+
     let row = store
         .file_fragment(db_file, fragment)
         .await
         .expect("fragment")
         .expect("fragment row");
     assert_eq!(row.data.as_deref(), Some(fragment_blob.as_slice()));
+    let storage_row = store
+        .file_fragment(db_file, storage_fragment)
+        .await
+        .expect("storage fragment")
+        .expect("storage fragment row");
+    assert!(storage_row.data.is_none());
+    assert_eq!(
+        storage_row.storage_ref_id.as_deref(),
+        Some(storage_fragment_ref.to_string().as_str())
+    );
     assert!(store
         .file_fragment(db_file, Uuid::new_v4())
         .await
@@ -1619,12 +1676,12 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
         .is_none());
 
     sqlx::query("DELETE FROM file_data WHERE file_id = ANY($1)")
-        .bind(vec![db_file, legacy_file])
+        .bind(vec![db_file, legacy_file, storage_file])
         .execute(database.pool())
         .await
         .expect("delete file data");
     sqlx::query("DELETE FROM file WHERE id = ANY($1)")
-        .bind(vec![db_file, legacy_file])
+        .bind(vec![db_file, legacy_file, storage_file])
         .execute(database.pool())
         .await
         .expect("delete files");

@@ -91,6 +91,8 @@ pub struct FileBundleRow {
     /// The raw blob for `db` (from `file_data.data`) or `legacy-db` (from
     /// `file.data`). `storage` leaves this empty.
     pub data: Option<Vec<u8>>,
+    /// `file_data.metadata.storage-ref-id` for the `storage` backend.
+    pub storage_ref_id: Option<String>,
 }
 
 /// One `file_data` row of type `fragment`.
@@ -101,6 +103,15 @@ pub struct FileFragmentRow {
     pub created_at_ms: i64,
     pub backend: FileDataBackend,
     pub data: Option<Vec<u8>>,
+    /// `file_data.metadata.storage-ref-id` for the `storage` backend.
+    pub storage_ref_id: Option<String>,
+}
+
+/// Reads one `storage_object` blob by id.
+#[async_trait::async_trait]
+pub trait FileBlobStore: Send + Sync {
+    /// Return the encoded blob bytes, or a backend error message.
+    async fn read(&self, id: Uuid) -> Result<Vec<u8>, String>;
 }
 
 /// One of the requested files, before the move checks run.
@@ -230,6 +241,7 @@ pub struct FileCommands {
     pub queue: String,
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
     clock: Clock,
 }
 
@@ -246,8 +258,16 @@ impl FileCommands {
             projects,
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
+            blob_store: None,
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Read `storage`-backed file data through the object store.
+    #[must_use]
+    pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
+        self.blob_store = Some(blob_store);
+        self
     }
 
     /// Freeze the handler clock. Tests use it; production keeps the wall
@@ -370,19 +390,22 @@ impl FileCommands {
 
     fn register_file_reads(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
+        let blob_store = self.blob_store.clone();
         registry.register(
-            Command::new("get-file", move |ctx| get_file(Arc::clone(&store), ctx)).params(
-                ParamSchema::new([
-                    ParamSpec::required("id", ParamKind::Uuid),
-                    ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
-                ]),
-            ),
+            Command::new("get-file", move |ctx| {
+                get_file(Arc::clone(&store), blob_store.clone(), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
+            ])),
         );
 
         let store = Arc::clone(&self.store);
+        let blob_store = self.blob_store.clone();
         registry.register(
             Command::new("get-file-fragment", move |ctx| {
-                get_file_fragment(Arc::clone(&store), ctx)
+                get_file_fragment(Arc::clone(&store), blob_store.clone(), ctx)
             })
             .params(ParamSchema::new([
                 ParamSpec::required("file-id", ParamKind::Uuid),
@@ -518,7 +541,11 @@ fn get_file_info(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFutur
     })
 }
 
-fn get_file(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+fn get_file(
+    store: Arc<dyn FileStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    ctx: CommandContext,
+) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let file_id = required_uuid(&ctx, "id")?;
@@ -529,7 +556,13 @@ fn get_file(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
         let Some(row) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
-        let data = decode_file_blob(row.backend, row.data.as_deref())?;
+        let data = decode_file_blob(
+            row.backend,
+            row.data.as_deref(),
+            row.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
         let features: BTreeSet<String> = row.features.into_iter().collect();
         Ok(CommandResult::ok(Value::map([
             (Value::kw("id"), Value::Uuid(row.id)),
@@ -558,12 +591,16 @@ fn get_file(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
     })
 }
 
-fn get_file_fragment(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+fn get_file_fragment(
+    store: Arc<dyn FileStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    ctx: CommandContext,
+) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let file_id = required_uuid(&ctx, "file-id")?;
         let fragment_id = required_uuid(&ctx, "fragment-id")?;
-        // `share-id` is accepted for wire compatibility. M35 has no
+        // `share-id` is accepted for wire compatibility. This slice has no
         // share-link grant, so only a membership relation can read.
         if store.file_permissions(profile_id, file_id).await?.is_none() {
             return Err(not_found());
@@ -571,7 +608,13 @@ fn get_file_fragment(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerF
         let Some(row) = store.file_fragment(file_id, fragment_id).await? else {
             return Err(not_found());
         };
-        let data = decode_file_blob(row.backend, row.data.as_deref())?;
+        let data = decode_file_blob(
+            row.backend,
+            row.data.as_deref(),
+            row.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
         Ok(CommandResult::ok(Value::map([
             (Value::kw("id"), Value::Uuid(row.id)),
             (Value::kw("file-id"), Value::Uuid(row.file_id)),
@@ -601,30 +644,63 @@ fn permission_map(flags: RoleFlags) -> Value {
 }
 
 /// Decode one `app.util.blob` payload for the supported backends.
-fn decode_file_blob(backend: FileDataBackend, data: Option<&[u8]>) -> Result<Value, Cause> {
+async fn decode_file_blob(
+    backend: FileDataBackend,
+    data: Option<&[u8]>,
+    storage_ref_id: Option<&str>,
+    blob_store: Option<&dyn FileBlobStore>,
+) -> Result<Value, Cause> {
     match backend {
-        FileDataBackend::LegacyDb | FileDataBackend::Db => {
-            let Some(bytes) = data else {
+        FileDataBackend::LegacyDb | FileDataBackend::Db => decode_blob_bytes(data),
+        FileDataBackend::Storage => {
+            let Some(blob_store) = blob_store else {
                 return Err(cause(
-                    "internal",
-                    "file-data-missing",
-                    Some("file data is missing"),
+                    "restriction",
+                    "file-data-storage-unsupported",
+                    Some("storage-backed file data is not configured"),
                 ));
             };
-            fdata::decode(bytes, &fdata::Limits::default()).map_err(|_| {
+            let Some(raw_ref) = storage_ref_id else {
+                return Err(cause(
+                    "internal",
+                    "file-data-storage-ref-missing",
+                    Some("storage-backed file data has no object reference"),
+                ));
+            };
+            let object_id = Uuid::parse_str(raw_ref).map_err(|_| {
                 cause(
                     "internal",
-                    "file-data-corrupt",
-                    Some("file data could not be decoded"),
+                    "file-data-storage-ref-missing",
+                    Some("storage-backed file data has an invalid object reference"),
                 )
-            })
+            })?;
+            let bytes = blob_store.read(object_id).await.map_err(|_| {
+                cause(
+                    "internal",
+                    "file-data-storage-read-failed",
+                    Some("storage-backed file data could not be read"),
+                )
+            })?;
+            decode_blob_bytes(Some(&bytes))
         }
-        FileDataBackend::Storage => Err(cause(
-            "restriction",
-            "file-data-storage-unsupported",
-            Some("storage-backed file data is not ported yet"),
-        )),
     }
+}
+
+fn decode_blob_bytes(data: Option<&[u8]>) -> Result<Value, Cause> {
+    let Some(bytes) = data else {
+        return Err(cause(
+            "internal",
+            "file-data-missing",
+            Some("file data is missing"),
+        ));
+    };
+    fdata::decode(bytes, &fdata::Limits::default()).map_err(|_| {
+        cause(
+            "internal",
+            "file-data-corrupt",
+            Some("file data could not be decoded"),
+        )
+    })
 }
 
 fn get_team_deleted_files(
@@ -816,6 +892,15 @@ pub fn cross_team_move_unsupported() -> Cause {
 mod tests {
     use super::*;
 
+    struct FailingBlobs;
+
+    #[async_trait::async_trait]
+    impl FileBlobStore for FailingBlobs {
+        async fn read(&self, _id: Uuid) -> Result<Vec<u8>, String> {
+            Err("unavailable".to_owned())
+        }
+    }
+
     #[test]
     fn backend_names_map_to_the_closed_set() {
         assert_eq!(
@@ -833,24 +918,66 @@ mod tests {
         assert!(FileDataBackend::parse("tape").is_err());
     }
 
-    #[test]
-    fn storage_backend_answers_a_restriction() {
-        let error = decode_file_blob(FileDataBackend::Storage, None).expect_err("unsupported");
+    #[tokio::test]
+    async fn storage_backend_without_a_reader_is_restricted() {
+        let error = decode_file_blob(FileDataBackend::Storage, None, None, None)
+            .await
+            .expect_err("unsupported");
         assert_eq!(
             error.data().and_then(|data| data.get_kw("code")),
             Some(&Value::kw("file-data-storage-unsupported"))
         );
     }
 
-    #[test]
-    fn missing_and_corrupt_blobs_are_internal_errors() {
-        let missing = decode_file_blob(FileDataBackend::Db, None).expect_err("missing");
+    #[tokio::test]
+    async fn storage_backend_checks_the_object_reference_and_read_errors() {
+        let missing = decode_file_blob(FileDataBackend::Storage, None, None, Some(&FailingBlobs))
+            .await
+            .expect_err("missing reference");
+        assert_eq!(
+            missing.data().and_then(|data| data.get_kw("code")),
+            Some(&Value::kw("file-data-storage-ref-missing"))
+        );
+
+        let invalid = decode_file_blob(
+            FileDataBackend::Storage,
+            None,
+            Some("not-a-uuid"),
+            Some(&FailingBlobs),
+        )
+        .await
+        .expect_err("invalid reference");
+        assert_eq!(
+            invalid.data().and_then(|data| data.get_kw("code")),
+            Some(&Value::kw("file-data-storage-ref-missing"))
+        );
+
+        let failed = decode_file_blob(
+            FileDataBackend::Storage,
+            None,
+            Some("00000000-0000-0000-0000-000000000001"),
+            Some(&FailingBlobs),
+        )
+        .await
+        .expect_err("read failure");
+        assert_eq!(
+            failed.data().and_then(|data| data.get_kw("code")),
+            Some(&Value::kw("file-data-storage-read-failed"))
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_and_corrupt_blobs_are_internal_errors() {
+        let missing = decode_file_blob(FileDataBackend::Db, None, None, None)
+            .await
+            .expect_err("missing");
         assert_eq!(
             missing.data().and_then(|data| data.get_kw("code")),
             Some(&Value::kw("file-data-missing"))
         );
-        let corrupt =
-            decode_file_blob(FileDataBackend::LegacyDb, Some(b"nope")).expect_err("corrupt");
+        let corrupt = decode_file_blob(FileDataBackend::LegacyDb, Some(b"nope"), None, None)
+            .await
+            .expect_err("corrupt");
         assert_eq!(
             corrupt.data().and_then(|data| data.get_kw("code")),
             Some(&Value::kw("file-data-corrupt"))

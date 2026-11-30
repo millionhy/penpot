@@ -8,7 +8,8 @@ M20 的内置模板、M21 的项目写操作、M22 的文件元数据写操作�
 回收站、M24 的文件搜索、M25 的设置页资料写操作、M26 的访问令牌与
 MCP key、M27 的团队 webhook 设置、M28 的团队/成员/邀请管理与 M29 的
 团队邀请创建和邀请邮件、M30 的邀请接受 `verify-token`、M31 的注册与
-邮箱验证闭环、M32 的密码恢复、M33 的资料邮箱变更、M34 的文件评论也已接上
+邮箱验证闭环、M32 的密码恢复、M33 的资料邮箱变更、M34 的文件评论、
+M35 的文件打开只读纵切与 M36 的 storage 文件数据读取也已接上
 （2026-11-30），live SMTP 验证与 M8 仍
 不交付。换机器后的上下文快照见
 `backend-rust/HANDOFF.md`。
@@ -1097,21 +1098,52 @@ workspace 703 passed + 43 ignored；fmt/clippy/build/doc 全绿。
   `penpot/pointer-map/v1`、`penpot/objects-map/v2`；128 层深度与集合
   上限。只读，不写。
 - T35.2 ✅ 读命令：`get-file` 登录必需，文件关系三表任一可读；取
-  `sql:files-with-data`，`db`/`legacy-db` 解码，`storage` 回
-  `restriction/file-data-storage-unsupported`；返回文件元数据、
-  features、权限与 `data`。`get-file-fragment` 登录必需，按
+  `sql:files-with-data`，`db`/`legacy-db` 解码；返回文件元数据、
+  features、权限与 `data`（`storage` 由 M36 补齐）。`get-file-fragment`
+  登录必需，按
   `(file_id, id, type='fragment')` 取行解码；`share-id` 可传不授权。
 - T35.3 ✅ 接线：`server` 复用 `FileCommands` 自动注册两条命令；
   `PgFileStore` 新增 `file_bundle` / `file_fragment`。
 
-已知偏差：`storage` 数据后端未接（对象存储服务尚未进进程）；文件迁移、
-团队/客户端 feature 交集与老客户端 realize 未接（Pointer/ObjectsMap
+已知偏差：文件迁移、团队/客户端 feature 交集与老客户端 realize 未接
+（Pointer/ObjectsMap
 原样回传，前端已声明支持）；`get-file-etag` 条件缓存/304 与
 `get-view-only-bundle` 未接。
 
 DoD ✅：fdata 17 条、rpc 路由新增 5 条 + 单元 3 条、pg live 1 条
 （`#[ignore]`，待跑）；backend-rust 728 passed + 44 ignored，fmt 与
 clippy（all targets, `-D warnings`）通过。
+
+---
+
+### M36 — storage 文件数据读取（✅ 2026-11-30）
+
+M35 已能解码 `db` 与 `legacy-db` 的文件 blob，但真实文件可能把主数据或
+fragment 放在对象存储。M36 把 `file_data.metadata.storage-ref-id` 指向的
+`storage_object` 接进 `get-file` 与 `get-file-fragment`。
+
+- T36.1 ✅ 读取端口：`rpc::commands::files::FileBlobStore` 按对象 UUID
+  读原始字节；`FileBundleRow` 与 `FileFragmentRow` 增加
+  `storage_ref_id`，未配置 reader 时继续回
+  `restriction/file-data-storage-unsupported`。
+- T36.2 ✅ PG 映射：主文件与 fragment 查询都读
+  `metadata->>'storage-ref-id'`；`backend='storage'` 时 `data` 保持
+  NULL，由对象存储提供 blob。
+- T36.3 ✅ 解码：`storage` 行校验 UUID 引用后异步读 blob，再走
+  `crates/fdata`；缺引用、读取失败与解码失败分别回
+  `file-data-storage-ref-missing`、`file-data-storage-read-failed` 与
+  `file-data-corrupt`。
+- T36.4 ✅ 接线：`server` 构造 `Storage<PgStorageRepository>`，默认用
+  `FsStore`，配置 S3 时加挂 `S3Store`；两条读命令注入同一个
+  `Arc<dyn FileBlobStore>`。
+
+已知偏差：对象存储读取没有单独的 ETag/版本条件；文件写入、迁移与
+share-link 仍在后续里程碑。PG live 用例已覆盖 `storage` 引用映射，
+本机未设置 `PENPOT_TEST_DATABASE_URL`，待补跑。
+
+DoD ✅：rpc 文件路由 26 条、单元 4 条（含缺引用、非法引用与读取
+失败）、pg live 1 条（`#[ignore]`，待跑）；backend-rust 731 passed +
+44 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
 
 ---
 

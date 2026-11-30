@@ -14,7 +14,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 设置页资料写操作、M26 访问令牌/MCP key、M27 团队 webhook 设置、M28
 团队/成员/邀请管理与 M29 团队邀请创建/邀请邮件、M30 团队邀请接受
 `verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环、M33 资料邮箱
-变更闭环、M34 文件评论纵切、M35 文件打开只读纵切完成（2026-11-30）。**
+变更闭环、M34 文件评论纵切、M35 文件打开只读纵切、M36 storage 文件
+数据读取完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -328,14 +329,19 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   set/vector/list/seq 与 `penpot/pointer-map/v1`、
   `penpot/objects-map/v2`，并带 128 层深度与集合上限；只读，不写。
   `get-file` 登录必需、文件关系可读后返回元数据、features、权限与
-  解码后的 `data`；`db`/`legacy-db` 已接，`storage` 回
-  `restriction/file-data-storage-unsupported`。`get-file-fragment`
+  解码后的 `data`；`db`/`legacy-db` 已接。`get-file-fragment`
   按 `(file_id, id, type='fragment')` 取行解码，`share-id` 可传不授权。
   fdata 17 条 + rpc 路由 5 条 + 单元 3 条 + pg live 1 条（`#[ignore]`，
   待跑）；backend-rust 728 passed + 44 ignored，fmt/clippy 全绿。
-  已知偏差：`storage` 后端、文件迁移、feature 交集、老客户端 realize、
+  已知偏差：文件迁移、feature 交集、老客户端 realize、
   ETag/304 与 `get-view-only-bundle` 未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M35、已核对的契约事实、风险、红线）
+- M36 完成：storage 文件数据读取。`get-file` 与 `get-file-fragment`
+  读 `file_data.metadata.storage-ref-id`，经 `FileBlobStore` 从对象存储
+  取 blob 后交给 `crates/fdata` 解码；`server` 默认接 `FsStore`，配置
+  S3 时加挂 `S3Store`。缺引用、读取失败与解码失败有独立错误码。
+  rpc 文件路由 26 条、单元 4 条、pg live 1 条（`#[ignore]`，待跑）；
+  已知偏差：对象存储读取没有 ETag/版本条件，写路径仍未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M36、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

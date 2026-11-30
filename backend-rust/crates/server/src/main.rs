@@ -4,7 +4,9 @@
 //! webhooks, M28 team, member and invitation management, and M29 team
 //! invitation creation with the invite mail task, plus the M30 invitation
 //! acceptance (`verify-token`), the M31 registration and email verification
-//! loop, the M32 password recovery flow, and the M33 email-change flow.
+//! loop, the M32 password recovery flow, the M33 email-change flow, the M34
+//! comment slice, the M35 file opening reads, and the M36 storage-backed
+//! file data reader.
 //!
 //! It wires the generic RPC router to PostgreSQL, reads the same token secret
 //! and cookie settings as the Clojure backend, and serves on port 6061 by
@@ -23,14 +25,14 @@ use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgCommentStore, PgDashboardStore,
     PgEmailChangeStore, PgFileStore, PgInvitationStore, PgProfileSettingsStore, PgProfileStore,
     PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionStore,
-    PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::auth::AuthCommands;
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
-use rpc::commands::files::FileCommands;
+use rpc::commands::files::{FileBlobStore, FileCommands};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::{ProjectCommands, ProjectStore};
@@ -45,7 +47,9 @@ use rpc::{
     Registry, TokenResolver,
 };
 use session::{CookiePolicy, Token};
+use storage::{FsStore, S3Config, S3Store, Storage, StorageBackend};
 use transit::Value;
+use uuid::Uuid;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6061";
 
@@ -69,6 +73,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let database = Database::connect(DbOptions::new(database_uri))?;
     db::sqlx::query("SELECT 1").execute(database.pool()).await?;
+    let blob_store = file_blob_store(&config, &database).await?;
 
     let token = Token::new(secret)?;
     let cookie = cookie_policy(&config);
@@ -136,6 +141,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         config.tenant(),
         Arc::clone(&projects),
         deletion_delay,
+        blob_store,
     );
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
 
@@ -476,6 +482,7 @@ fn register_file_commands(
     tenant: &str,
     projects: Arc<dyn rpc::commands::projects::ProjectStore>,
     deletion_delay: std::time::Duration,
+    blob_store: Arc<dyn FileBlobStore>,
 ) {
     FileCommands::new(
         Arc::new(PgFileStore::new(database.clone())),
@@ -483,7 +490,54 @@ fn register_file_commands(
         tenant,
         deletion_delay,
     )
+    .with_blob_store(blob_store)
     .register(registry);
+}
+
+struct StorageFileBlobs {
+    storage: Arc<Storage<PgStorageRepository>>,
+}
+
+#[async_trait::async_trait]
+impl FileBlobStore for StorageFileBlobs {
+    async fn read(&self, id: Uuid) -> Result<Vec<u8>, String> {
+        let object = self
+            .storage
+            .get_object(id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("storage object {id} was not found"))?;
+        self.storage
+            .get_data(&object)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("storage object {id} is not readable"))
+    }
+}
+
+async fn file_blob_store(
+    config: &Config,
+    database: &Database,
+) -> Result<Arc<dyn FileBlobStore>, Box<dyn Error>> {
+    let backend_name = config.objects_storage_backend();
+    let default_backend = StorageBackend::from_name(backend_name).ok_or_else(|| {
+        IoError::new(
+            ErrorKind::InvalidInput,
+            format!("unknown objects storage backend: {backend_name}"),
+        )
+    })?;
+    let fs = FsStore::new(config.objects_storage_fs_directory());
+    let mut storage = Storage::new(
+        PgStorageRepository::new(database.clone()),
+        default_backend,
+        Arc::new(fs),
+    );
+    if let Some(s3) = S3Config::from_environment()? {
+        storage = storage.with_store(Arc::new(S3Store::new(s3).await?));
+    }
+    Ok(Arc::new(StorageFileBlobs {
+        storage: Arc::new(storage),
+    }))
 }
 
 fn print_routes() {

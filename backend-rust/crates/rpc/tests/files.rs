@@ -1,7 +1,7 @@
 //! File metadata writes and the public file probe through the real router
 //! (M22).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,8 +13,8 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::files::{
-    DeletedFileRow, FileBundleRow, FileCommands, FileDataBackend, FileFragmentRow, FileInfoRow,
-    FileProjectRow, FileStore, RenamedFile, FILE_NAME_MAX,
+    DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileFragmentRow,
+    FileInfoRow, FileProjectRow, FileStore, RenamedFile, FILE_NAME_MAX,
 };
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
 use rpc::errors::Cause;
@@ -138,6 +138,29 @@ struct Files {
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
     calls: Arc<Mutex<Vec<Call>>>,
+}
+
+#[derive(Clone, Default)]
+struct Blobs {
+    rows: Arc<BTreeMap<Uuid, Vec<u8>>>,
+}
+
+impl Blobs {
+    fn with(id: Uuid, data: Vec<u8>) -> Self {
+        Self {
+            rows: Arc::new(BTreeMap::from([(id, data)])),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl FileBlobStore for Blobs {
+    async fn read(&self, id: Uuid) -> Result<Vec<u8>, String> {
+        self.rows
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("missing blob {id}"))
+    }
 }
 
 impl Files {
@@ -435,6 +458,14 @@ fn profile() -> AuthProfile {
 }
 
 fn app(files: Files, projects: Projects) -> Router {
+    app_with_blobs(files, projects, None)
+}
+
+fn app_with_blobs(
+    files: Files,
+    projects: Projects,
+    blobs: Option<Arc<dyn FileBlobStore>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -446,14 +477,17 @@ fn app(files: Files, projects: Projects) -> Router {
         login_enabled: true,
     }
     .register(&mut registry);
-    FileCommands::new(
+    let mut files = FileCommands::new(
         Arc::new(files),
         Arc::new(projects),
         TENANT,
         Duration::from_millis((7 * DAY_MS) as u64),
     )
-    .with_clock(Arc::new(|| NOW))
-    .register(&mut registry);
+    .with_clock(Arc::new(|| NOW));
+    if let Some(blobs) = blobs {
+        files = files.with_blob_store(blobs);
+    }
+    files.register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -1113,6 +1147,7 @@ fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow 
         features: vec!["components/v2".to_owned(), "components/v2".to_owned()],
         backend,
         data,
+        storage_ref_id: None,
     }
 }
 
@@ -1270,6 +1305,35 @@ async fn get_file_reports_the_storage_backend_restriction() {
 }
 
 #[tokio::test]
+async fn get_file_reads_storage_backed_data_through_the_blob_store() {
+    let storage_id = Uuid::from_u128(77);
+    let mut files = Files::editor();
+    let mut row = bundle_row(FileDataBackend::Storage, None);
+    row.storage_ref_id = Some(storage_id.to_string());
+    files.bundle = Some(row);
+    let blobs = Arc::new(Blobs::with(
+        storage_id,
+        blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#),
+    ));
+    let router = app_with_blobs(files, Projects::same_team(), Some(blobs));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    let data = file.get_kw("data").and_then(Value::as_map).expect("data");
+    let pages = data.get_kw("pages").and_then(Value::items).expect("pages");
+    assert!(pages.is_empty());
+}
+
+#[tokio::test]
 async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
     let mut files = Files::editor();
     files.fragment = Some(FileFragmentRow {
@@ -1278,6 +1342,7 @@ async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
         created_at_ms: NOW - 500,
         backend: FileDataBackend::Db,
         data: Some(blob_v1(r#"["^ ","~:id",1]"#)),
+        storage_ref_id: None,
     });
     let router = app(files, Projects::same_team());
     let cookie = login_cookie(&router).await;
@@ -1329,4 +1394,42 @@ async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_file_fragment_reads_storage_backed_data_through_the_blob_store() {
+    let storage_id = Uuid::from_u128(78);
+    let mut files = Files::editor();
+    files.fragment = Some(FileFragmentRow {
+        id: Uuid::from_u128(42),
+        file_id: FILE_A,
+        created_at_ms: NOW - 500,
+        backend: FileDataBackend::Storage,
+        data: None,
+        storage_ref_id: Some(storage_id.to_string()),
+    });
+    let blobs = Arc::new(Blobs::with(storage_id, blob_v1(r#"["^ ","~:id",7]"#)));
+    let router = app_with_blobs(files, Projects::same_team(), Some(blobs));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-fragment",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("fragment-id"), Value::Uuid(Uuid::from_u128(42))),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let fragment = body(response).await;
+    assert_eq!(
+        fragment
+            .get_kw("data")
+            .and_then(Value::as_map)
+            .and_then(|data| data.get_kw("id")),
+        Some(&Value::Integer(7))
+    );
 }

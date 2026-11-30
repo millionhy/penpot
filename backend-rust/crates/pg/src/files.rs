@@ -78,6 +78,7 @@ const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
         COALESCE(f.comment_thread_seqn, 0)::bigint AS comment_thread_seqn, \
         f.features, \
         COALESCE(fd.backend, 'legacy-db') AS backend, \
+        fd.metadata->>'storage-ref-id' AS storage_ref_id, \
         CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
              THEN f.data ELSE fd.data END AS data \
    FROM file AS f \
@@ -90,6 +91,7 @@ const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
         COALESCE(backend, 'db') AS backend, \
+        metadata->>'storage-ref-id' AS storage_ref_id, \
         data \
    FROM file_data \
   WHERE file_id = $1 \
@@ -372,6 +374,7 @@ impl FileStore for PgFileStore {
             features: features.unwrap_or_default(),
             backend: FileDataBackend::parse(&backend)?,
             data: row.try_get("data").map_err(db::map_sqlx)?,
+            storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
         }))
     }
 
@@ -396,6 +399,7 @@ impl FileStore for PgFileStore {
             created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
             backend: FileDataBackend::parse(&backend)?,
             data: row.try_get("data").map_err(db::map_sqlx)?,
+            storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
         }))
     }
 

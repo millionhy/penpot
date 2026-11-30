@@ -4746,6 +4746,34 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   clippy --workspace --all-targets --offline -- -D warnings` 与 fmt 通过。
 - 提交：未提交（等用户明确要求）。
 
+### 7.134 本轮（2026-11-30，第一百三十三批：backend-rust M36 storage 文件数据读取）
+
+- 目标：补齐 M35 留下的 `storage` 数据后端，让 `get-file` 与
+  `get-file-fragment` 能读 `file_data.metadata.storage-ref-id` 指向的
+  `storage_object`。
+- `rpc::commands::files` 新增 `FileBlobStore` 异步读取端口；
+  `FileBundleRow` 与 `FileFragmentRow` 增加 `storage_ref_id`。
+  `get-file` 与 `get-file-fragment` 把 backend、行内 data、storage 引用
+  与可选 reader 一起交给 `decode_file_blob`。未配置 reader 仍回
+  `restriction/file-data-storage-unsupported`；缺引用或非法 UUID 回
+  `internal/file-data-storage-ref-missing`；读取失败回
+  `internal/file-data-storage-read-failed`；读到的字节解码失败回
+  `internal/file-data-corrupt`。
+- `pg::PgFileStore` 的主文件与 fragment 查询都读
+  `fd.metadata->>'storage-ref-id'`；`storage` 行的 `data` 保持 NULL，
+  不把对象引用误当 blob。
+- `server` 新增 `StorageFileBlobs` 适配器。启动时构造
+  `Storage<PgStorageRepository>`，默认注册 `FsStore`；配置了 S3 时
+  再挂 `S3Store`。`register_file_commands` 注入同一个
+  `Arc<dyn FileBlobStore>`。
+- 测试：rpc 文件路由 26 条，其中新增主文件与 fragment 经 fake reader
+  解码的端到端用例；rpc 单元 4 条，补缺引用、非法引用与 reader 失败；
+  pg live 用例新增主文件与 fragment 的 `backend='storage'`、`data
+  NULL`、`metadata.storage-ref-id` 行并断言映射（`#[ignore]`，本机未设置
+  `PENPOT_TEST_DATABASE_URL`，待补跑）；backend-rust 731 passed + 44
+  ignored，fmt 与 clippy（all targets, `-D warnings`）通过。
+- 提交：未提交（等用户明确要求）。
+
 ---
 
 ## 8. 开发环境备注（本机）
