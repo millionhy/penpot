@@ -9,13 +9,14 @@ use crate::{
     audit::{AuditLogArchiveHandler, AuditLogGcHandler},
     demo::{DemoPurgeHandler, DemoPurgeTasks},
     file_gc::{FileGcHandler, FileGcSchedulerHandler, FileGcSchedulerTasks, FileGcTasks},
+    offload::{OffloadFileDataHandler, OffloadFileDataTasks},
     telemetry::TelemetryHandler,
     AuditArchiveSink, AuditLogTasks, HandlerFailure, HandlerResult, ServiceError, Task,
     TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
     TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE, TASK_FILE_GC,
-    TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
-    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
-    TASK_TELEMETRY, TELEMETRY_START_DELAY_MS,
+    TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_OFFLOAD_FILE_DATA, TASK_RUN_WEBHOOK,
+    TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED,
+    TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY, TELEMETRY_START_DELAY_MS,
 };
 
 /// One executable task handler.
@@ -182,6 +183,8 @@ pub struct PenpotTaskServices {
     pub file_gc_scheduler: Arc<dyn FileGcSchedulerTasks>,
     /// `file-gc` handler.
     pub file_gc: Arc<dyn FileGcTasks>,
+    /// `offload-file-data` handler.
+    pub offload_file_data: Arc<dyn OffloadFileDataTasks>,
     /// Minimum file age before `file-gc-scheduler` queues a file.
     pub file_clean_delay: Duration,
 }
@@ -288,6 +291,12 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         TASK_FILE_GC,
         FileGcHandler {
             service: services.file_gc,
+        },
+    );
+    registry.register(
+        TASK_OFFLOAD_FILE_DATA,
+        OffloadFileDataHandler {
+            service: services.offload_file_data,
         },
     );
     registry

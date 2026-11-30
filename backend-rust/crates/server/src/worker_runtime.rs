@@ -14,18 +14,22 @@ use db::Database;
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
 use pg::{
-    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgFileGc, PgFileGcScheduler,
-    PgObjectsGc, PgSessionGc, PgStorageGcRepository, PgStorageGcTasks, PgTaskRepository, PgTasksGc,
-    PgTelemetryTasks, PgWebhookRunner,
+    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgFileDataOffload, PgFileGc,
+    PgFileGcScheduler, PgObjectsGc, PgSessionGc, PgStorageGcRepository, PgStorageGcTasks,
+    PgStorageRepository, PgTaskRepository, PgTasksGc, PgTelemetryTasks, PgWebhookRunner,
 };
 use session::CookiePolicy;
-use storage::{FsStore, S3Config, S3Store, StorageGc};
+use storage::{
+    Bucket, Content, FsStore, PutParams, S3Config, S3Store, Storage, StorageBackend, StorageGc,
+    StorageMetadata,
+};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 use worker::{
     penpot_cron_entries, penpot_registry, task_queue, AuditArchiveSink, CronScheduleConfig,
-    CronScheduler, Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue, Runner,
-    RunnerConfig, TelemetryEventSink, TelemetryLegacySink,
+    CronScheduler, Dispatcher, DispatcherConfig, FileDataBlobStore, PenpotTaskServices,
+    RedisTaskQueue, Runner, RunnerConfig, ServiceError, TelemetryEventSink, TelemetryLegacySink,
 };
 
 use crate::audit_archive::{
@@ -112,11 +116,69 @@ async fn task_services(
         telemetry_excluded: config.telemetry_excluded(),
         demo_purge: Arc::new(PgDemoPurge::new(database.clone(), tenant.to_owned())),
         file_gc_scheduler: Arc::new(PgFileGcScheduler::new(database.clone(), tenant.to_owned())),
-        file_gc: Arc::new(PgFileGc::new(database.clone())),
+        file_gc: Arc::new(
+            PgFileGc::new(database.clone(), tenant.to_owned())
+                .with_offload(config.flags().contains("tiered-file-data-storage")),
+        ),
+        offload_file_data: Arc::new(PgFileDataOffload::new(
+            database.clone(),
+            file_data_writer(config, database).await?,
+        )),
         file_clean_delay: config
             .duration("file-clean-delay")
             .unwrap_or_else(|| Duration::from_hours(48)),
     })
+}
+
+/// Writes encoded file-data blobs into the `file-data` bucket.
+struct StorageFileDataWriter {
+    storage: Arc<Storage<PgStorageRepository>>,
+}
+
+#[async_trait::async_trait]
+impl FileDataBlobStore for StorageFileDataWriter {
+    async fn put(&self, file_id: Uuid, id: Uuid, content: Vec<u8>) -> Result<Uuid, ServiceError> {
+        let content = Content::bytes(content);
+        let hash = content
+            .hash()
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let metadata = StorageMetadata::new(Bucket::FileData, "application/octet-stream")
+            .with_file_id(file_id)
+            .with_id(id)
+            .with_hash(hash.clone());
+        let params = PutParams::new(content.with_hash(hash), metadata)
+            .touch(true)
+            .deduplicate(false);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        Ok(result.object.id)
+    }
+}
+
+async fn file_data_writer(
+    config: &Config,
+    database: &Database,
+) -> Result<Arc<dyn FileDataBlobStore>, Box<dyn std::error::Error>> {
+    let backend = StorageBackend::from_name(config.objects_storage_backend()).ok_or_else(|| {
+        format!(
+            "unknown objects storage backend: {}",
+            config.objects_storage_backend()
+        )
+    })?;
+    let mut storage = Storage::new(
+        PgStorageRepository::new(database.clone()),
+        backend,
+        Arc::new(FsStore::new(config.objects_storage_fs_directory())),
+    );
+    if let Some(s3) = S3Config::from_environment()? {
+        storage = storage.with_store(Arc::new(S3Store::new(s3).await?));
+    }
+    Ok(Arc::new(StorageFileDataWriter {
+        storage: Arc::new(storage),
+    }))
 }
 
 /// Handles owned by the running worker.

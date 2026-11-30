@@ -10,12 +10,13 @@ use uuid::Uuid;
 use worker::{
     penpot_registry, AuditArchiveSink, AuditLogEvent, AuditLogTasks, DeleteObject, DemoPurgeTasks,
     FileGcSchedulerTasks, FileGcTasks, HandlerResult, LegacyStats, Mailer, ObjectsGc,
-    PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks, SubmitOptions, Task, TasksGc,
-    TelemetryEvent, TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
-    WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
-    TASK_FILE_GC, TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL,
-    TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC,
-    TASK_TASKS_GC, TASK_TELEMETRY,
+    OffloadFileDataTasks, PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks,
+    SubmitOptions, Task, TasksGc, TelemetryEvent, TelemetryEventSink, TelemetryLegacySink,
+    TelemetryLegacyTasks, TelemetryTasks, WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC,
+    TASK_DELETE_OBJECT, TASK_DEMO_PURGE, TASK_FILE_GC, TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC,
+    TASK_OFFLOAD_FILE_DATA, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
+    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    TASK_TELEMETRY,
 };
 
 #[derive(Default)]
@@ -314,6 +315,22 @@ struct FakeFileGc {
     calls: Mutex<Vec<(Uuid, Option<i64>)>>,
 }
 
+#[derive(Default)]
+struct FakeOffload {
+    files: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait]
+impl OffloadFileDataTasks for FakeOffload {
+    async fn offload(&self, file_id: Uuid) -> std::result::Result<u64, ServiceError> {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(file_id);
+        Ok(1)
+    }
+}
+
 #[async_trait]
 impl FileGcTasks for FakeFileGc {
     async fn clean(
@@ -354,6 +371,7 @@ struct Services {
     demo_purge: Arc<FakeDemoPurge>,
     file_gc_scheduler: Arc<FakeFileGcScheduler>,
     file_gc: Arc<FakeFileGc>,
+    offload: Arc<FakeOffload>,
 }
 
 impl Services {
@@ -372,6 +390,7 @@ impl Services {
             demo_purge: Arc::new(FakeDemoPurge::default()),
             file_gc_scheduler: Arc::new(FakeFileGcScheduler::default()),
             file_gc: Arc::new(FakeFileGc::default()),
+            offload: Arc::new(FakeOffload::default()),
         }
     }
 
@@ -396,6 +415,7 @@ impl Services {
             demo_purge: self.demo_purge.clone(),
             file_gc_scheduler: self.file_gc_scheduler.clone(),
             file_gc: self.file_gc.clone(),
+            offload_file_data: self.offload.clone(),
             file_clean_delay: Duration::from_hours(48),
         }
     }
@@ -450,6 +470,7 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
             TASK_FILE_GC,
             TASK_FILE_GC_SCHEDULER,
             TASK_OBJECTS_GC,
+            TASK_OFFLOAD_FILE_DATA,
             TASK_RUN_WEBHOOK,
             TASK_SENDMAIL,
             TASK_SESSION_GC,
@@ -629,6 +650,7 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         demo_purge: Arc::new(FakeDemoPurge::default()),
         file_gc_scheduler: Arc::new(FakeFileGcScheduler::default()),
         file_gc: Arc::new(FakeFileGc::default()),
+        offload_file_data: Arc::new(FakeOffload::default()),
         file_clean_delay: Duration::from_hours(48),
     };
     let registry = penpot_registry(services);
@@ -793,4 +815,22 @@ async fn file_gc_scheduler_uses_the_configured_age() {
         *services.file_gc_scheduler.min_ages.lock().expect("lock"),
         vec![Duration::from_hours(48)]
     );
+}
+
+#[tokio::test]
+async fn offload_file_data_forwards_the_file_id() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+    let file_id = Uuid::from_u128(77);
+    let props = map([("file-id", Value::Uuid(file_id))]);
+
+    invoke(
+        &registry,
+        TASK_OFFLOAD_FILE_DATA,
+        &task(TASK_OFFLOAD_FILE_DATA, props),
+    )
+    .await
+    .expect("handler");
+
+    assert_eq!(*services.offload.files.lock().expect("lock"), vec![file_id]);
 }

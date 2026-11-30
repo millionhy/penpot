@@ -1424,7 +1424,12 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 （优先级 10、延迟 10 秒、不重试）。M84 补了处理器：锁文件、校验
 `revn`、汇总当前数据与快照的媒体引用，标删未用媒体、旧缩略图与
 未引用帧缩略图，最后置 `has_media_trimmed`。下一步补
-`offload-file-data` 与 `file_data` 分片清理。
+`offload-file-data` 与 `file_data` 分片清理。M85 补了
+`offload-file-data`：取 `backend='db'` 的 `file_data` 行写进
+`file-data` 桶，行改 `backend='storage'`、metadata 记
+`storage-ref-id`、`data` 置空；写存储失败时回滚整个事务，已写 blob
+留给存储 GC。`tiered-file-data-storage` 开启时，`file-gc` 清理成功后
+在同一事务入队。下一步补 `file_data` 分片清理与文件清理的剩余步骤。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

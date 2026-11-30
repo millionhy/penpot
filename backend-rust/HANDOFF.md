@@ -118,6 +118,8 @@
 
 | 阶段 B（M84） | **M84 ✅（2026-12-01）**：`file-gc` 处理器。`FileGcTasks`/`FileGcHandler` 转发 `file-id` 与 `revn`；`PgFileGc` 单事务锁文件，`revn` 不符或文件已删即跳过。按 Clojure 口径汇总当前数据与全部快照的媒体引用，再标删 `file_media_object` 未用行、`file_thumbnail` 旧版本、`file_tagged_object_thumbnail` 未引用帧，最后置 `has_media_trimmed` 并更新 `modified_at`。storage 后端或缺内联数据时整次跳过。worker 2 条 + pg 3 条新测试；workspace 956 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.182。已知偏差：binfile 清理、已删组件、`file_data` 分片未移植，未跑真实 PG live |
 
+| 阶段 B（M85） | **M85 ✅（2026-12-01）**：`offload-file-data`。新增 `OffloadFileDataTasks`/`FileDataBlobStore` 与处理器；`PgFileDataOffload` 取 `backend='db'` 的 `file_data` 行，写 `file-data` 桶后把行改成 `storage` + `storage-ref-id` + 空数据。server 新增 `StorageFileDataWriter` 并装配；`tiered-file-data-storage` 开启时 `file-gc` 在同一事务入队该任务（优先级 10、延迟 1 秒、3 次重试）。worker 3 条新测试；workspace 959 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.183。已知偏差：未跑真实 PG + 对象存储 live，pending blob 对账依赖既有 storage GC |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

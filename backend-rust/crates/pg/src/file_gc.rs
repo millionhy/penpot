@@ -129,13 +129,27 @@ const SQL_SNAPSHOT_DATA: &str = "SELECT COALESCE(fd.backend, 'legacy-db') AS bac
 #[derive(Debug, Clone)]
 pub struct PgFileGc {
     database: db::Database,
+    tenant: String,
+    offload: bool,
 }
 
 impl PgFileGc {
-    /// Build the adapter.
+    /// Build the adapter for one tenant.
     #[must_use]
-    pub fn new(database: db::Database) -> Self {
-        Self { database }
+    pub fn new(database: db::Database, tenant: impl Into<String>) -> Self {
+        Self {
+            database,
+            tenant: tenant.into(),
+            offload: false,
+        }
+    }
+
+    /// Enqueue `offload-file-data` after a successful trim, like the
+    /// `tiered-file-data-storage` branch of the Clojure handler.
+    #[must_use]
+    pub fn with_offload(mut self, enabled: bool) -> Self {
+        self.offload = enabled;
+        self
     }
 }
 
@@ -188,27 +202,11 @@ impl FileGcTasks for PgFileGc {
         })?;
 
         let mut used_media = collect_used_media(&data);
-        for snapshot in sqlx::query(SQL_SNAPSHOT_DATA)
-            .bind(file_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|error| ServiceError::new(error.to_string()))?
-        {
-            let snapshot_data: Option<Vec<u8>> = snapshot
-                .try_get("data")
+        if !collect_snapshot_media(&mut tx, file_id, &mut used_media).await? {
+            tx.commit()
+                .await
                 .map_err(|error| ServiceError::new(error.to_string()))?;
-            let Some(snapshot_data) = snapshot_data else {
-                // A storage-backed snapshot needs the blob store; keep every
-                // media row instead of guessing what it references.
-                tracing::debug!(%file_id, "file-gc skipped: snapshot data is not inline");
-                tx.commit()
-                    .await
-                    .map_err(|error| ServiceError::new(error.to_string()))?;
-                return Ok(false);
-            };
-            let snapshot_data = fdata::decode(&snapshot_data, &fdata::Limits::default())
-                .map_err(|error| ServiceError::new(format!("snapshot data is corrupt: {error}")))?;
-            used_media.extend(collect_used_media(&snapshot_data));
+            return Ok(false);
         }
         let used_objects = collect_frame_object_ids(&data, file_id);
         let now_ms = Utc::now().timestamp_millis();
@@ -239,11 +237,53 @@ impl FileGcTasks for PgFileGc {
             .execute(&mut *tx)
             .await
             .map_err(|error| ServiceError::new(error.to_string()))?;
+        if self.offload {
+            task::enqueue_offload_file_data(
+                &mut tx,
+                file_id,
+                current,
+                now_ms,
+                &task_queue(&self.tenant, "default"),
+            )
+            .await
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        }
         tx.commit()
             .await
             .map_err(|error| ServiceError::new(error.to_string()))?;
         Ok(true)
     }
+}
+
+/// Extend `used` with the media referenced by every snapshot of the file.
+///
+/// Returns `false` when a snapshot needs the blob store, in which case the
+/// caller must skip the whole file.
+async fn collect_snapshot_media(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    file_id: Uuid,
+    used: &mut BTreeSet<Uuid>,
+) -> Result<bool, ServiceError> {
+    for snapshot in sqlx::query(SQL_SNAPSHOT_DATA)
+        .bind(file_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?
+    {
+        let snapshot_data: Option<Vec<u8>> = snapshot
+            .try_get("data")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let Some(snapshot_data) = snapshot_data else {
+            // A storage-backed snapshot needs the blob store; keep every
+            // media row instead of guessing what it references.
+            tracing::debug!(%file_id, "file-gc skipped: snapshot data is not inline");
+            return Ok(false);
+        };
+        let snapshot_data = fdata::decode(&snapshot_data, &fdata::Limits::default())
+            .map_err(|error| ServiceError::new(format!("snapshot data is corrupt: {error}")))?;
+        used.extend(collect_used_media(&snapshot_data));
+    }
+    Ok(true)
 }
 
 /// Ids referenced by `fill-image`, `metadata`, `fills`, `strokes` and the

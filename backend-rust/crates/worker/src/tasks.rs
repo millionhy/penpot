@@ -30,9 +30,11 @@ pub const TASK_DEMO_PURGE: &str = "demo-purge";
 pub const TASK_FILE_GC: &str = "file-gc";
 /// Enqueue `file-gc` for every idle file.
 pub const TASK_FILE_GC_SCHEDULER: &str = "file-gc-scheduler";
+/// Move a file's encoded blobs from the database to object storage.
+pub const TASK_OFFLOAD_FILE_DATA: &str = "offload-file-data";
 
 /// Task names owned by the Rust worker.
-pub const PENPOT_TASK_NAMES: [&str; 15] = [
+pub const PENPOT_TASK_NAMES: [&str; 16] = [
     TASK_SENDMAIL,
     TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
@@ -48,6 +50,7 @@ pub const PENPOT_TASK_NAMES: [&str; 15] = [
     TASK_DEMO_PURGE,
     TASK_FILE_GC,
     TASK_FILE_GC_SCHEDULER,
+    TASK_OFFLOAD_FILE_DATA,
 ];
 
 /// Delete old task rows. The service binds a PostgreSQL interval.

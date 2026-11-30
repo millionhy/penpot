@@ -6005,6 +6005,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.183 本轮（2026-12-01，第一百八十二批：backend-rust M85 offload-file-data）
+
+- 目标：补 `app/tasks/offload_file_data.clj`，把库内编码块搬到对象存储。
+- worker：新增 `OffloadFileDataTasks`、`FileDataBlobStore` 与
+  `OffloadFileDataHandler`；处理器要求 UUID `file-id`，转交服务。
+- PG：`PgFileDataOffload` 在单事务里取 `backend = 'db'` 且未删的
+  `file_data` 行，逐条把 `data` 写入存储，再把行改成
+  `backend = 'storage'`、`metadata = {"storage-ref-id": ...}`、
+  `data = NULL`。存储写失败时事务回滚，已写 blob 留在 pending，
+  由既有 storage GC 回收。
+- server：`StorageFileDataWriter` 把内容写进 `file-data` 桶
+  （带 `file-id`/`id` 元数据、touch、不去重），装配进
+  `PenpotTaskServices`。
+- 触发：`tiered-file-data-storage` 开启时，`file-gc` 清理成功后
+  在同一事务入队 `offload-file-data`（优先级 10、延迟 1 秒、3 次
+  重试），与 Clojure 一致；未开启时只做清理。
+- 测试：worker 2 条处理器测试 + 1 条注册表贯通测试；workspace
+  959 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：未加真实 PG + 对象存储的 live 用例；`file_data` 的
+  `type` 列未参与筛选（Clojure 也不筛）；未处理存储写成功但
+  blob 永久 pending 的对账。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.182 本轮（2026-12-01，第一百八十一批：backend-rust M84 file-gc 处理器）
 
 - 目标：补 `app/tasks/file_gc.clj` 的清理主体。

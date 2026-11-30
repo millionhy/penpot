@@ -489,6 +489,37 @@ pub(crate) async fn enqueue_file_gc(
     Ok(())
 }
 
+/// Enqueue `offload-file-data` for one file inside the caller's transaction.
+///
+/// `file-gc` submits it with priority 10 and a one second delay when
+/// `tiered-file-data-storage` is active.
+pub(crate) async fn enqueue_offload_file_data(
+    tx: &mut Transaction<'_, Postgres>,
+    file_id: Uuid,
+    revn: i64,
+    now_ms: i64,
+    queue: &str,
+) -> std::result::Result<(), sqlx::Error> {
+    let props = Value::map([
+        (Value::kw("file-id"), Value::Uuid(file_id)),
+        (Value::kw("revn"), Value::Integer(revn)),
+    ]);
+    sqlx::query(SQL_INSERT_TASK)
+        .bind(Uuid::new_v4())
+        .bind("offload-file-data")
+        .bind(transit::encode_verbose(&props))
+        .bind(queue)
+        .bind("")
+        .bind(10_i16)
+        .bind(3_i16)
+        .bind(now_ms + 1_000)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Enqueue the `delete-object` task for a snapshot inside the caller's
 /// transaction.
 ///
