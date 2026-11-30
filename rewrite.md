@@ -6031,6 +6031,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.188 本轮（2026-12-01，第一百八十七批：backend-rust M90 create-file）
+
+- 目标：补 `create-file`，让新建文件不再依赖 Java 后端。
+- rpc：新增 `CreateFileCommands`、`FileCreateStore` 与 `NewFile`。
+  `name` 上限 250，`project-id` 必填，`is-shared` 缺省 false。
+  先查项目编辑权限（无权限按 Clojure 语义回
+  `not-found/object-not-found`），再读团队 features、用
+  `check_client_features` 校验客户端声明，并合并客户端带来的
+  `no-migration` 特性。
+- 数据：`default_file_data` 生成 `{:id :pages :pages-index :options}`
+  与首屏 `Page 1`；页面内放 `uuid/zero` 的 Root Frame（含默认白色
+  fill、selrect 与 points），`options` 写 `components-v2` 和
+  `base-font-size "16px"`。整块用 `fdata::encode` 压成 v4 后入库。
+- PG：新增 `PgFileCreateStore`。事务先锁项目行，再插 `file`
+  （`revn=0`、`vern=0`、`version=67`、`features`）、主
+  `file_data`（`type='main'`、`backend='db'`）、owner 的
+  `file_profile_rel`，最后更新项目 `modified_at`。
+- server：装配 `PgFileCreateStore`，复用同一份 `ProjectStore`。
+- 测试：rpc 新增 2 条路由测试（默认页面与 owner、只读与超长名称）；
+  `cargo test -p rpc --test files create_file` 通过；workspace
+  979 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：团队 features 的并集回写、`files-per-project` 配额、
+  迁移表、审计事件与 webhook 未移植；`file.data` 走新表不再写旧列；
+  未做 PG live 测试。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.187 本轮（2026-12-01，第一百八十六批：backend-rust M89 头像上传与删除）
 
 - 目标：补齐 `update-profile-photo` 与 `delete-profile-photo` 两个

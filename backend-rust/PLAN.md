@@ -1445,6 +1445,11 @@ M89 补了头像：`update-profile-photo` 校验 JPEG/PNG/WebP 与大小，
 `delete-profile-photo` 清空 `profile.photo_id`。PG 侧先锁 profile，
 touch 旧对象再写新值，交给 storage GC 回收。下一步补
 `create-file`（编码器已就绪）与 `move-project`。
+M90 补了 `create-file`：校验项目编辑权限，合并团队与客户端
+features，生成含 `Page 1` 与 Root Frame 的默认数据，用
+`fdata::encode` 写主 blob；PG 一个事务插入 `file`、`file_data`、
+owner 关系并 touch 项目。下一步补 `move-project` 的团队兼容检查，
+再考虑 `get-file-thumbnail`/工作区剩余命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

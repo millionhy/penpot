@@ -32,9 +32,10 @@ use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
-    PgEmailChangeStore, PgFileStore, PgInvitationStore, PgProfileSettingsStore, PgProfileStore,
-    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker,
-    PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgEmailChangeStore, PgFileCreateStore, PgFileStore, PgInvitationStore, PgProfileSettingsStore,
+    PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator,
+    PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore,
+    PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -43,6 +44,7 @@ use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::environment::EnvironmentCommands;
+use rpc::commands::file_create::CreateFileCommands;
 use rpc::commands::files::{
     FileBlobStore, FileCommands, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
     DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE, DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
@@ -161,6 +163,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let bus = ws_runtime::notifications_bus(&config).await;
     ProjectCommands::new(Arc::clone(&projects), config.tenant(), deletion_delay)
         .register(&mut registry);
+    CreateFileCommands::new(
+        Arc::new(PgFileCreateStore::new(database.clone())),
+        Arc::clone(&projects),
+        config::enabled_features(flags),
+    )
+    .register(&mut registry);
     register_team_commands(
         &mut registry,
         &database,

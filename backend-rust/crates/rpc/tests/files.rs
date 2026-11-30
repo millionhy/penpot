@@ -13,6 +13,7 @@ use httpclient::{BinaryTransport, FetchRequest, FetchResponse, TransportError};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
+use rpc::commands::file_create::{CreateFileCommands, FileCreateStore, NewFile};
 use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend,
     FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow,
@@ -242,6 +243,14 @@ enum Call {
         width: i64,
         height: i64,
         mtype: String,
+    },
+    CreateFile {
+        id: Uuid,
+        page_id: Uuid,
+        project_id: Uuid,
+        name: String,
+        is_shared: bool,
+        features: Vec<String>,
     },
 }
 
@@ -531,6 +540,25 @@ impl Files {
 
     fn calls(&self) -> Vec<Call> {
         self.calls.lock().expect("calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl FileCreateStore for Files {
+    async fn team_features(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(vec!["components/v2".to_owned()])
+    }
+
+    async fn create_file(&self, file: &NewFile) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::CreateFile {
+            id: file.id,
+            page_id: file.page_id,
+            project_id: file.project_id,
+            name: file.name.clone(),
+            is_shared: file.is_shared,
+            features: file.features.clone(),
+        });
+        Ok(())
     }
 }
 
@@ -1515,20 +1543,23 @@ fn app_full(
     }
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(projects);
-    let library_store: Arc<dyn LibraryStore> = Arc::new(files.clone());
-    let snapshot_store: Arc<dyn SnapshotStore> = Arc::new(files.clone());
+    let store = Arc::new(files);
+    let create_store: Arc<dyn FileCreateStore> = store.clone();
+    let library_store: Arc<dyn LibraryStore> = store.clone();
+    let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
     let mut files = FileCommands::new(
-        Arc::new(files),
+        store,
         Arc::clone(&projects),
         TENANT,
         Duration::from_millis((7 * DAY_MS) as u64),
     )
-    .with_enabled_features(enabled_features)
+    .with_enabled_features(enabled_features.clone())
     .with_public_uri(public_uri)
     .with_media_max_file_size(media_max_file_size)
     .with_notifier(notifier)
     .with_clock(Arc::new(|| NOW));
-    let mut library = LibraryCommands::new(library_store, projects).with_clock(Arc::new(|| NOW));
+    let mut library =
+        LibraryCommands::new(library_store, Arc::clone(&projects)).with_clock(Arc::new(|| NOW));
     if let Some(blobs) = blobs.clone() {
         files = files.with_blob_store(blobs);
     }
@@ -1542,6 +1573,9 @@ fn app_full(
         files = files.with_image_transport(fetch);
     }
     files.register(&mut registry);
+    CreateFileCommands::new(create_store, Arc::clone(&projects), enabled_features)
+        .with_clock(Arc::new(|| NOW))
+        .register(&mut registry);
     library.register(&mut registry);
     let mut snapshots = SnapshotCommands::new(
         snapshot_store,
@@ -3224,6 +3258,119 @@ async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn create_file_answers_with_the_default_page_and_owner() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("name"), Value::str("Board")),
+                (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+                (Value::kw("is-shared"), Value::Bool(true)),
+                (
+                    Value::kw("features"),
+                    Value::Array(vec![Value::str("components/v2")]),
+                ),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    let id = file.get_kw("id").and_then(Value::as_uuid).expect("id");
+    let pages = file
+        .get_kw("data")
+        .and_then(|data| data.get_kw("pages"))
+        .and_then(Value::items)
+        .expect("pages");
+    assert_eq!(pages.len(), 1);
+    let page_id = pages[0].as_uuid().expect("page id");
+    let objects = file
+        .get_kw("data")
+        .and_then(|data| data.get_kw("pages-index"))
+        .and_then(|pages| pages.get(&Value::Uuid(page_id)))
+        .and_then(|page| page.get_kw("objects"))
+        .expect("objects");
+    let root = objects.get(&Value::Uuid(Uuid::nil())).expect("root frame");
+    assert_eq!(
+        root.get_kw("type").and_then(Value::as_keyword),
+        Some("frame")
+    );
+    assert_eq!(
+        root.get_kw("name").and_then(Value::as_str),
+        Some("Root Frame")
+    );
+
+    let calls = files.calls();
+    let Some(Call::CreateFile {
+        id: created,
+        page_id: created_page,
+        project_id,
+        name,
+        is_shared,
+        features,
+    }) = calls.last()
+    else {
+        panic!("expected a create-file call, got {calls:?}");
+    };
+    assert_eq!(*created, id);
+    assert_eq!(*created_page, page_id);
+    assert_eq!(*project_id, SOURCE_PROJECT);
+    assert_eq!(name, "Board");
+    assert!(*is_shared);
+    assert!(features.contains(&"components/v2".to_owned()));
+}
+
+#[tokio::test]
+async fn create_file_needs_edition_rights_and_a_valid_name() {
+    let files = Files::editor();
+    let read_only = Projects {
+        source_flags: Some(RoleFlags::default()),
+        ..Projects::same_team()
+    };
+    let router = app(files.clone(), read_only);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("name"), Value::str("Board")),
+                (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("name"), Value::str("x".repeat(251))),
+                (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+    assert!(!files
+        .calls()
+        .iter()
+        .any(|call| matches!(call, Call::CreateFile { .. })));
 }
 
 fn media_from_url_params(file_id: Uuid, name: Option<&str>) -> Value {

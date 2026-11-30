@@ -128,6 +128,8 @@
 
 | 阶段 B（M89） | **M89 ✅（2026-12-01）**：头像上传与删除。新增 `ProfileMediaStore` 与 `ProfileSettingsStore::set_profile_photo`；`update-profile-photo` 只收 JPEG/PNG/WebP，按短边缩放后中心裁成 256x256 JPEG（质量 85）写 `profile` 桶，`delete-profile-photo` 置空 `photo_id`。PG 事务先锁 profile，touch 旧对象再写新 id。rpc 4 条 + media 2 条新测试；profile 13 passed；workspace 977 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.187。已知偏差：未移植 EXIF 方向/ICC，重编码会丢元数据，未与 ImageMagick 逐字节对比 |
 
+| 阶段 B（M90） | **M90 ✅（2026-12-01）**：`create-file`。新增 `CreateFileCommands`/`FileCreateStore`/`NewFile`；校验项目编辑权限、合并团队与客户端 features，生成 `Page 1` + Root Frame 默认数据并用 `fdata::encode` 写 v4 blob。PG 事务锁项目后插 `file`（`version=67`）、主 `file_data`（`backend='db'`）、owner 关系并 touch 项目。rpc 2 条新测试；workspace 979 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.188。已知偏差：团队 features 回写、`files-per-project` 配额、迁移表、审计/webhook 未接，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |
