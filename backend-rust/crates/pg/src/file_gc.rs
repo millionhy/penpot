@@ -9,6 +9,8 @@ use transit::Value;
 use uuid::Uuid;
 use worker::{task_queue, FileDataBlobReader, FileGcSchedulerTasks, FileGcTasks, ServiceError};
 
+use rpc::commands::media_refs::collect_used_media;
+
 use crate::task;
 
 /// `sql:get-candidates` of `app.tasks.file-gc-scheduler`.
@@ -377,37 +379,6 @@ async fn load_file_data(
     blobs.read(object_id).await.map(Some)
 }
 
-/// Ids referenced by `fill-image`, `metadata`, `fills`, `strokes` and the
-/// text content tree, plus every key of the top-level `media` map.
-#[must_use]
-pub fn collect_used_media(data: &Value) -> BTreeSet<Uuid> {
-    let mut used = BTreeSet::new();
-    let Value::Map(data) = data else {
-        return used;
-    };
-    for container in ["pages-index", "components"] {
-        let Some(entries) = data.get_kw(container).and_then(Value::as_map) else {
-            continue;
-        };
-        for container_value in entries.values() {
-            let Some(objects) = container_value.get_kw("objects").and_then(Value::as_map) else {
-                continue;
-            };
-            for shape in objects.values() {
-                collect_shape_media(shape, &mut used);
-            }
-        }
-    }
-    if let Some(media) = data.get_kw("media").and_then(Value::as_map) {
-        for key in media.keys() {
-            if let Some(id) = key.as_uuid() {
-                used.insert(id);
-            }
-        }
-    }
-    used
-}
-
 /// Pointer ids held by the top-level data map and its `pages-index` values,
 /// like `feat.fdata/get-used-pointer-ids`.
 #[must_use]
@@ -431,63 +402,6 @@ fn collect_pointer_id(value: &Value, used: &mut BTreeSet<Uuid>) {
     if let Value::Pointer { id, .. } = value {
         if let Some(id) = id.as_uuid() {
             used.insert(id);
-        }
-    }
-}
-
-fn collect_shape_media(shape: &Value, used: &mut BTreeSet<Uuid>) {
-    let Value::Map(shape) = shape else {
-        return;
-    };
-    for key in ["fill-image", "metadata"] {
-        if let Some(id) = shape
-            .get_kw(key)
-            .and_then(Value::as_map)
-            .and_then(|inner| inner.get_kw("id"))
-            .and_then(Value::as_uuid)
-        {
-            used.insert(id);
-        }
-    }
-    for (key, inner) in [("fills", "fill-image"), ("strokes", "stroke-image")] {
-        let Some(items) = shape.get_kw(key).and_then(Value::items) else {
-            continue;
-        };
-        for item in items {
-            if let Some(id) = item
-                .get_kw(inner)
-                .and_then(Value::as_map)
-                .and_then(|image| image.get_kw("id"))
-                .and_then(Value::as_uuid)
-            {
-                used.insert(id);
-            }
-        }
-    }
-    if let Some(content) = shape.get_kw("content") {
-        collect_content_media(content, used);
-    }
-}
-
-fn collect_content_media(node: &Value, used: &mut BTreeSet<Uuid>) {
-    let Value::Map(node) = node else {
-        return;
-    };
-    if let Some(fills) = node.get_kw("fills").and_then(Value::items) {
-        for fill in fills {
-            if let Some(id) = fill
-                .get_kw("fill-image")
-                .and_then(Value::as_map)
-                .and_then(|image| image.get_kw("id"))
-                .and_then(Value::as_uuid)
-            {
-                used.insert(id);
-            }
-        }
-    }
-    if let Some(children) = node.get_kw("children").and_then(Value::items) {
-        for child in children {
-            collect_content_media(child, used);
         }
     }
 }

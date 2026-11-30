@@ -1462,6 +1462,11 @@ M93 补了 `update-team-photo`：复用资料头像的 256x256 JPEG 生成器
 与 `profile` 桶写入器；成员身份缺失回 `team-does-not-exist`，
 非 owner/admin 回 `object-not-found`；PG 事务锁团队、touch 旧对象
 再写 `photo_id`。下一步补 `duplicate-project` 与 `duplicate-file`。
+M94 补了 `duplicate-file`：读取并 realize 源数据，复制引用到的媒体
+行，按 `relink-refs`/`relink-media` 重链文件与媒体引用后重编码；
+PG 一个事务写文件、主 data、owner、库关系副本与媒体行。
+`collect_used_media` 提到 `rpc::commands::media_refs` 与 file-gc
+共用。下一步补 `duplicate-project`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

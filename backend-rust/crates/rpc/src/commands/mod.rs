@@ -14,6 +14,7 @@ pub mod file_create;
 pub mod files;
 pub mod invitations;
 pub mod libraries;
+pub mod media_refs;
 pub mod profile;
 pub mod projects;
 pub mod realize;

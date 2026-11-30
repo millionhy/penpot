@@ -19,10 +19,9 @@
 //! file_id)` lookup whose `pages` column limits the page and the fragment the
 //! caller may read.
 //!
-//! `move-files` is limited to one team for now. Clojure also checks team and
-//! file feature compatibility for cross-team moves; those feature tables are
-//! not ported yet, so a cross-team call fails instead of risking a file that
-//! the destination cannot open.
+//! `move-files` also accepts cross-team destinations: it compares the source
+//! and destination team features and checks every moved file against the
+//! destination enabled set first (M92).
 //!
 //! M56 adds `get-file-data-for-thumbnail`, the read-only dashboard thumbnail
 //! path: it picks the page and frame to render, prunes the objects to that
@@ -45,6 +44,10 @@
 //! M66 adds the first half of the chunked upload: `create-upload-session`
 //! inserts an `upload_session` row and `upload-chunk` reserves one
 //! `(session, index)` slot, stores the chunk and links the object.
+//! M94 adds `duplicate-file`: it decodes the source blob, realizes pointer and
+//! objects maps, copies the used media rows under fresh ids, relinks the
+//! file/media references, re-encodes the data and inserts the new file with
+//! its data, owner and library relations in one transaction.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -69,6 +72,7 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::{CommandResult, SseEvent};
 
+use super::media_refs::collect_used_media;
 use super::projects::{ProjectStore, RoleFlags};
 use super::realize::{self, PointerLoader};
 use super::stats;
@@ -196,6 +200,41 @@ pub struct FileMediaObjectRow {
     pub is_local: bool,
     pub media_id: Uuid,
     pub thumbnail_id: Option<Uuid>,
+}
+
+/// One `file_media_object` row copied into a duplicated file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicatedMedia {
+    pub id: Uuid,
+    pub name: String,
+    pub width: i64,
+    pub height: i64,
+    pub mtype: String,
+    pub is_local: bool,
+    pub media_id: Uuid,
+    pub thumbnail_id: Option<Uuid>,
+}
+
+/// Everything `duplicate-file` inserts in one transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileCopy {
+    pub id: Uuid,
+    /// The source file whose library relations are copied.
+    pub source_id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub revn: i64,
+    pub vern: i32,
+    pub version: Option<i32>,
+    pub is_shared: bool,
+    pub features: Vec<String>,
+    pub has_media_trimmed: bool,
+    pub comment_thread_seqn: i64,
+    /// The encoded v4 main blob.
+    pub data: Vec<u8>,
+    pub media: Vec<DuplicatedMedia>,
+    pub profile_id: Option<Uuid>,
+    pub now_ms: i64,
 }
 
 /// Outcome of reserving one `(session, index)` chunk slot.
@@ -486,6 +525,14 @@ pub trait FileStore: Send + Sync {
 
     /// One media object row by id.
     async fn file_media_object(&self, id: Uuid) -> Result<Option<FileMediaObjectRow>, Cause>;
+
+    /// The live media object rows with the requested ids. Missing ids are
+    /// absent, like `sql:get-file-media` over `collect-used-media`.
+    async fn file_media_objects(&self, ids: &[Uuid]) -> Result<Vec<FileMediaObjectRow>, Cause>;
+
+    /// Insert one duplicated file with its data blob, owner relation,
+    /// library relations and media rows in one transaction.
+    async fn duplicate_file(&self, copy: FileCopy) -> Result<(), Cause>;
 
     /// Copy a media object row into `target_file_id` with a fresh id and
     /// return the inserted row.
@@ -809,6 +856,26 @@ impl FileCommands {
                 "id",
                 ParamKind::Uuid,
             )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let projects = Arc::clone(&self.projects);
+        let blob_store = self.blob_store.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("duplicate-file", move |ctx| {
+                duplicate_file(
+                    Arc::clone(&store),
+                    Arc::clone(&projects),
+                    blob_store.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::optional("name", ParamKind::Str),
+            ])),
         );
 
         self.register_file_reads(registry);
@@ -1245,6 +1312,121 @@ fn delete_file(
             )
             .await;
         Ok(CommandResult::empty())
+    })
+}
+
+/// `app.rpc.commands.management/duplicate-file`: copy one file and its media
+/// rows into the same project.
+fn duplicate_file(
+    store: Arc<dyn FileStore>,
+    projects: Arc<dyn ProjectStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let requested_name = optional_file_name(&ctx)?;
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        match projects
+            .project_permissions(profile_id, row.project_id)
+            .await?
+        {
+            Some(flags) if flags.edits() => {}
+            Some(_) | None => return Err(not_found()),
+        }
+
+        let mut data = decode_file_blob(
+            row.backend,
+            row.data.as_deref(),
+            row.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
+        if row
+            .features
+            .iter()
+            .any(|feature| feature == "fdata/pointer-map")
+        {
+            let loader = FilePointers {
+                store: store.as_ref(),
+                blob_store: blob_store.as_deref(),
+                file_id,
+            };
+            data = realize::realize_pointers(data, &loader).await?;
+        }
+        if row
+            .features
+            .iter()
+            .any(|feature| feature == "fdata/objects-map")
+        {
+            data = realize::realize_objects(data);
+        }
+
+        let media_ids: Vec<Uuid> = collect_used_media(&data).into_iter().collect();
+        let media_rows = store.file_media_objects(&media_ids).await?;
+        let mut index: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+        index.insert(file_id, Uuid::new_v4());
+        let mut media = Vec::with_capacity(media_rows.len());
+        for media_row in media_rows {
+            let new_id = Uuid::new_v4();
+            index.insert(media_row.id, new_id);
+            media.push(DuplicatedMedia {
+                id: new_id,
+                name: media_row.name,
+                width: media_row.width,
+                height: media_row.height,
+                mtype: media_row.mtype,
+                is_local: media_row.is_local,
+                media_id: media_row.media_id,
+                thumbnail_id: media_row.thumbnail_id,
+            });
+        }
+
+        let new_id = index[&file_id];
+        let data = copy_file_data(data, new_id, &index);
+        let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
+            cause(
+                "internal",
+                "file-data-encode-failed",
+                Some("the duplicated file data could not be encoded"),
+            )
+        })?;
+        let now_ms = clock();
+        let name = requested_name.unwrap_or_else(|| row.name.clone());
+        store
+            .duplicate_file(FileCopy {
+                id: new_id,
+                source_id: file_id,
+                project_id: row.project_id,
+                name: name.clone(),
+                revn: row.revn,
+                vern: row.vern,
+                version: row.version,
+                is_shared: row.is_shared,
+                features: row.features,
+                has_media_trimmed: row.has_media_trimmed,
+                comment_thread_seqn: row.comment_thread_seqn,
+                data: encoded,
+                media,
+                profile_id: Some(profile_id),
+                now_ms,
+            })
+            .await?;
+
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(new_id)),
+            (Value::kw("name"), Value::str(name)),
+            (Value::kw("project-id"), Value::Uuid(row.project_id)),
+            (Value::kw("revn"), Value::Integer(row.revn)),
+            (Value::kw("vern"), Value::Integer(i64::from(row.vern))),
+            (Value::kw("is-shared"), Value::Bool(row.is_shared)),
+            (Value::kw("created-at"), Value::Instant(now_ms)),
+            (Value::kw("modified-at"), Value::Instant(now_ms)),
+        ])))
     })
 }
 
@@ -3385,6 +3567,142 @@ fn file_name(ctx: &CommandContext) -> Result<String, Cause> {
         return Err(params_validation());
     }
     Ok(raw.to_owned())
+}
+
+/// `[:string {:max 250}]` of `schema:duplicate-file`; the field is optional.
+fn optional_file_name(ctx: &CommandContext) -> Result<Option<String>, Cause> {
+    match ctx.param("name") {
+        None | Some(Value::Nil) => Ok(None),
+        Some(value) => {
+            let Some(raw) = value.as_str() else {
+                return Err(params_validation());
+            };
+            if raw.encode_utf16().count() > FILE_NAME_MAX {
+                return Err(params_validation());
+            }
+            Ok(Some(raw.to_owned()))
+        }
+    }
+}
+
+/// `bfc/process-file` for a duplicate: point the data at the new file id,
+/// drop `recent-colors`, and relink every file/media reference through
+/// `index`. Ids outside the index keep their value, matching
+/// `bfc/lookup-index`.
+fn copy_file_data(data: Value, file_id: Uuid, index: &BTreeMap<Uuid, Uuid>) -> Value {
+    let mut data = relink_refs(data, index);
+    if let Value::Map(map) = &mut data {
+        map.insert(Value::kw("id"), Value::Uuid(file_id));
+        map.remove(&Value::kw("recent-colors"));
+        if let Some(media) = map.get_kw("media").and_then(Value::as_map) {
+            map.insert(Value::kw("media"), relink_media(media, index));
+        }
+        if let Some(colors) = map.get_kw("colors").and_then(Value::as_map) {
+            map.insert(Value::kw("colors"), relink_colors(colors, index));
+        }
+    }
+    data
+}
+
+fn lookup(index: &BTreeMap<Uuid, Uuid>, id: Uuid) -> Uuid {
+    index.get(&id).copied().unwrap_or(id)
+}
+
+/// `cfh/relink-refs`: only the known reference slots are remapped.
+fn relink_refs(value: Value, index: &BTreeMap<Uuid, Uuid>) -> Value {
+    match value {
+        Value::Map(mut map) => {
+            if map.get_kw("type").and_then(Value::as_keyword) == Some("image") {
+                if let Some(metadata) = map.get_kw("metadata").and_then(Value::as_map) {
+                    let metadata = relink_map_id(metadata, index);
+                    map.insert(Value::kw("metadata"), Value::Map(metadata));
+                }
+            }
+            for key in ["fill-image", "stroke-image"] {
+                if let Some(image) = map.get_kw(key).and_then(Value::as_map) {
+                    let image = relink_map_id(image, index);
+                    map.insert(Value::kw(key), Value::Map(image));
+                }
+            }
+            for key in [
+                "fill-color-ref-file",
+                "stroke-color-ref-file",
+                "typography-ref-file",
+                "component-file",
+                "file-id",
+            ] {
+                if let Some(id) = map.get_kw(key).and_then(Value::as_uuid) {
+                    map.insert(Value::kw(key), Value::Uuid(lookup(index, id)));
+                }
+            }
+            let entries = map
+                .into_entries()
+                .into_iter()
+                .map(|(key, value)| (key, relink_refs(value, index)))
+                .collect();
+            Value::Map(entries)
+        }
+        Value::List(items) => Value::List(
+            items
+                .into_iter()
+                .map(|item| relink_refs(item, index))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| relink_refs(item, index))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn relink_map_id(map: &Map, index: &BTreeMap<Uuid, Uuid>) -> Map {
+    let mut map = map.clone();
+    if let Some(id) = map.get_kw("id").and_then(Value::as_uuid) {
+        map.insert(Value::kw("id"), Value::Uuid(lookup(index, id)));
+    }
+    map
+}
+
+/// `bfc/relink-media`: rewrite the keys and the `:id` field of every media
+/// entry.
+fn relink_media(media: &Map, index: &BTreeMap<Uuid, Uuid>) -> Value {
+    let mut result = Map::new();
+    for (key, entry) in media.iter() {
+        let Some(id) = key.as_uuid() else {
+            continue;
+        };
+        let id = lookup(index, id);
+        let entry = match entry {
+            Value::Map(entry) => {
+                let mut entry = entry.clone();
+                entry.insert(Value::kw("id"), Value::Uuid(id));
+                Value::Map(entry)
+            }
+            other => other.clone(),
+        };
+        result.insert(Value::Uuid(id), entry);
+    }
+    Value::Map(result)
+}
+
+fn relink_colors(colors: &Map, index: &BTreeMap<Uuid, Uuid>) -> Value {
+    let mut result = colors.clone();
+    for (key, value) in colors.iter() {
+        if let Some(image) = value.get_kw("image").and_then(Value::as_map) {
+            if image.get_kw("id").and_then(Value::as_uuid).is_some() {
+                let mut color = value.clone();
+                let image = relink_map_id(image, index);
+                if let Value::Map(color_map) = &mut color {
+                    color_map.insert(Value::kw("image"), Value::Map(image));
+                }
+                result.insert(key.clone(), color);
+            }
+        }
+    }
+    Value::Map(result)
 }
 
 fn deleted_file_map(row: &DeletedFileRow) -> Value {

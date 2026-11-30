@@ -15,10 +15,10 @@ use rpc::commands::auth::{
 };
 use rpc::commands::file_create::{CreateFileCommands, FileCreateStore, NewFile};
 use rpc::commands::files::{
-    ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend,
-    FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow,
-    FileMediaStore, FileProjectRow, FileSharedRow, FileStore, LibraryRow, ObjectThumbnailRow,
-    RenamedFile, SetFileSharedOutcome, UploadSessionChunks, FILE_NAME_MAX,
+    ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileCopy,
+    FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts,
+    FileMediaObjectRow, FileMediaStore, FileProjectRow, FileSharedRow, FileStore, LibraryRow,
+    ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, UploadSessionChunks, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
@@ -117,6 +117,13 @@ enum Call {
         project_id: Uuid,
         source_projects: Vec<Uuid>,
         now_ms: i64,
+    },
+    DuplicateFile {
+        id: Uuid,
+        source_id: Uuid,
+        name: String,
+        media: usize,
+        data: Vec<u8>,
     },
     DeletedFiles {
         team_id: Uuid,
@@ -815,6 +822,24 @@ impl FileStore for Files {
 
     async fn file_media_object(&self, id: Uuid) -> Result<Option<FileMediaObjectRow>, Cause> {
         Ok(self.media_objects.get(&id).cloned())
+    }
+
+    async fn file_media_objects(&self, ids: &[Uuid]) -> Result<Vec<FileMediaObjectRow>, Cause> {
+        Ok(ids
+            .iter()
+            .filter_map(|id| self.media_objects.get(id).cloned())
+            .collect())
+    }
+
+    async fn duplicate_file(&self, copy: FileCopy) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::DuplicateFile {
+            id: copy.id,
+            source_id: copy.source_id,
+            name: copy.name.clone(),
+            media: copy.media.len(),
+            data: copy.data.clone(),
+        });
+        Ok(())
     }
 
     async fn clone_file_media_object(
@@ -2100,6 +2125,252 @@ async fn move_files_needs_edition_rights_on_every_source_project() {
     assert!(files.calls().is_empty());
 }
 
+fn duplicate_file_params(name: Option<&str>) -> Value {
+    let mut entries = vec![(Value::kw("file-id"), Value::Uuid(FILE_A))];
+    if let Some(name) = name {
+        entries.push((Value::kw("name"), Value::str(name)));
+    }
+    Value::map(entries)
+}
+
+fn duplicate_file_data(media: Uuid) -> Value {
+    let page_id = Uuid::from_u128(301);
+    let shape_id = Uuid::from_u128(302);
+    let color_id = Uuid::from_u128(303);
+    Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page_id),
+                Value::map([(
+                    Value::kw("objects"),
+                    Value::map([(
+                        Value::Uuid(shape_id),
+                        Value::map([
+                            (Value::kw("type"), Value::kw("rect")),
+                            (
+                                Value::kw("fill-image"),
+                                Value::map([(Value::kw("id"), Value::Uuid(media))]),
+                            ),
+                            (Value::kw("component-file"), Value::Uuid(FILE_A)),
+                        ]),
+                    )]),
+                )]),
+            )]),
+        ),
+        (
+            Value::kw("media"),
+            Value::map([(
+                Value::Uuid(media),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(media)),
+                    (Value::kw("name"), Value::str("photo.png")),
+                ]),
+            )]),
+        ),
+        (
+            Value::kw("colors"),
+            Value::map([(
+                Value::Uuid(color_id),
+                Value::map([(
+                    Value::kw("image"),
+                    Value::map([(Value::kw("id"), Value::Uuid(media))]),
+                )]),
+            )]),
+        ),
+        (
+            Value::kw("recent-colors"),
+            Value::vector([Value::str("#ffffff")]),
+        ),
+    ])
+}
+
+fn duplicate_media_row(id: Uuid) -> FileMediaObjectRow {
+    FileMediaObjectRow {
+        id,
+        file_id: FILE_A,
+        created_at_ms: NOW - 5_000,
+        deleted_at_ms: None,
+        name: "photo.png".to_owned(),
+        width: 640,
+        height: 480,
+        mtype: "image/png".to_owned(),
+        is_local: false,
+        media_id: Uuid::from_u128(310),
+        thumbnail_id: Some(Uuid::from_u128(311)),
+    }
+}
+
+#[tokio::test]
+async fn duplicate_file_copies_the_data_and_remaps_media() {
+    let media = Uuid::from_u128(300);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&duplicate_file_data(media))),
+    ));
+    files
+        .media_objects
+        .insert(media, duplicate_media_row(media));
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-file",
+            Some(&cookie),
+            duplicate_file_params(Some("Landing Copy")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let summary = body(response).await;
+    let new_id = summary
+        .get_kw("id")
+        .and_then(Value::as_uuid)
+        .expect("new id");
+    assert_ne!(new_id, FILE_A);
+    assert_eq!(
+        summary.get_kw("name").and_then(Value::as_str),
+        Some("Landing Copy")
+    );
+    assert_eq!(
+        summary.get_kw("project-id").and_then(Value::as_uuid),
+        Some(SOURCE_PROJECT)
+    );
+
+    let calls = files.calls();
+    let Some(Call::DuplicateFile {
+        id,
+        source_id,
+        name,
+        media: media_count,
+        data,
+    }) = calls.first()
+    else {
+        panic!("expected duplicate call: {calls:?}");
+    };
+    assert_eq!(*id, new_id);
+    assert_eq!(*source_id, FILE_A);
+    assert_eq!(name, "Landing Copy");
+    assert_eq!(*media_count, 1);
+
+    let copied = fdata::decode(data, &fdata::Limits::default()).expect("copied blob");
+    assert_eq!(copied.get_kw("id").and_then(Value::as_uuid), Some(new_id));
+    assert!(copied.get_kw("recent-colors").is_none());
+    let media_map = copied
+        .get_kw("media")
+        .and_then(Value::as_map)
+        .expect("media");
+    assert_eq!(media_map.len(), 1);
+    let (new_media_key, entry) = media_map.iter().next().expect("media entry");
+    let new_media = new_media_key.as_uuid().expect("uuid key");
+    assert_ne!(new_media, media);
+    assert_eq!(entry.get_kw("id").and_then(Value::as_uuid), Some(new_media));
+
+    let pages = copied
+        .get_kw("pages-index")
+        .and_then(Value::as_map)
+        .expect("pages");
+    let objects = pages
+        .values()
+        .next()
+        .and_then(|page| page.get_kw("objects"))
+        .and_then(Value::as_map)
+        .expect("objects");
+    let shape = objects.values().next().expect("shape");
+    assert_eq!(
+        shape
+            .get_kw("fill-image")
+            .and_then(Value::as_map)
+            .and_then(|image| image.get_kw("id"))
+            .and_then(Value::as_uuid),
+        Some(new_media)
+    );
+    assert_eq!(
+        shape.get_kw("component-file").and_then(Value::as_uuid),
+        Some(new_id)
+    );
+    let colors = copied
+        .get_kw("colors")
+        .and_then(Value::as_map)
+        .expect("colors");
+    let color = colors.values().next().expect("color");
+    assert_eq!(
+        color
+            .get_kw("image")
+            .and_then(Value::as_map)
+            .and_then(|image| image.get_kw("id"))
+            .and_then(Value::as_uuid),
+        Some(new_media)
+    );
+}
+
+#[tokio::test]
+async fn duplicate_file_needs_edition_rights_on_the_project() {
+    let mut projects = Projects::same_team();
+    projects.source_flags = Some(RoleFlags::default());
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&duplicate_file_data(Uuid::from_u128(300)))),
+    ));
+    let router = app(files.clone(), projects);
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-file",
+            Some(&cookie),
+            duplicate_file_params(Some("Landing Copy")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn duplicate_file_rejects_a_name_over_250_characters() {
+    let router = app(Files::editor(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let name = "a".repeat(FILE_NAME_MAX + 1);
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-file",
+            Some(&cookie),
+            duplicate_file_params(Some(&name)),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+}
+
+#[tokio::test]
+async fn duplicate_file_hides_a_missing_source() {
+    let router = app(Files::editor(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-file",
+            Some(&cookie),
+            duplicate_file_params(Some("Landing Copy")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
 #[tokio::test]
 async fn get_file_info_is_public() {
     let router = app(Files::editor(), Projects::same_team());
@@ -2322,6 +2593,10 @@ async fn trash_commands_require_a_session() {
                 (Value::kw("team-id"), Value::Uuid(TEAM)),
                 (Value::kw("ids"), id_set(&[FILE_A])),
             ]),
+        ),
+        (
+            "/api/main/methods/duplicate-file",
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
         ),
     ] {
         let response = send(&router, post(uri, None, params)).await;

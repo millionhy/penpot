@@ -894,6 +894,7 @@ fn print_routes() {
     println!("  GET  /api/main/methods/get-team-invitation-token");
     println!("  POST /api/main/methods/rename-file");
     println!("  POST /api/main/methods/delete-file");
+    println!("  POST /api/main/methods/duplicate-file");
     println!("  POST /api/main/methods/move-files");
     println!("  GET  /api/main/methods/get-file-info");
     println!("  POST /api/main/methods/get-team-deleted-files");

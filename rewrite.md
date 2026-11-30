@@ -6031,6 +6031,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.192 本轮（2026-12-01，第一百九十一批：backend-rust M94 duplicate-file）
+
+- 目标：补 `duplicate-file`，让仪表盘的文件复制可用。
+- rpc：新增命令与 `FileStore::duplicate_file`。读取源文件
+  `file_bundle`，要求源项目编辑权限；按源 features 决定是否
+  realize pointer/objects map，再 `collect_used_media` 取引用到的
+  媒体行。索引只含源文件 id 与媒体 id（各自换新），按
+  `cfh/relink-refs` 的槽位重链形状/颜色引用，`bfc/relink-media`
+  重写媒体表键与 `:id`，最后设置 `:id`、去掉 `:recent-colors` 并
+  用 `fdata::encode` 写 v4 blob。
+- 复用：`collect_used_media` 从 `pg::file_gc` 移到
+  `rpc::commands::media_refs`，file-gc 改为引用同一实现，避免两份
+  口径漂移。
+- PG：一个事务插入 `file`（沿用源 revn/vern/version/is-shared/
+  features）、主 `file_data`、owner 关系、复制的 `file_library_rel`
+  与 `file_library_sync`，再按新 id 插入媒体行。
+- 测试：rpc 新增 4 条（复制并重链媒体、无编辑权、名字超长、源文件
+  缺失）；`cargo test -p rpc --test files duplicate_file` 4 条通过；
+  workspace 995 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：未接 feature 迁移（`fmg/migrate-file`）、缩略图重建、
+  审计事件与 webhook；未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.191 本轮（2026-12-01，第一百九十批：backend-rust M93 update-team-photo）
 
 - 目标：补 `update-team-photo`，让团队设置页可以换头像。

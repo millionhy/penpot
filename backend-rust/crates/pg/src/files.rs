@@ -23,9 +23,10 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
-    ChunkReservation, DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow,
-    FileInfoRow, FileLibraryCounts, FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore,
-    ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, UploadSessionChunks,
+    ChunkReservation, DeletedFileRow, FileBundleRow, FileCopy, FileDataBackend, FileEtagRow,
+    FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow, FileProjectRow,
+    FileSharedRow, FileStore, ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome,
+    UploadSessionChunks,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::shares::ShareStore;
@@ -244,6 +245,62 @@ const SQL_INSERT_FILE_MEDIA_OBJECT: &str = "INSERT INTO file_media_object \
                 ELSE (extract(epoch FROM deleted_at) * 1000)::bigint END \
                 AS deleted_at_ms, \
            name, width, height, mtype, is_local, media_id, thumbnail_id";
+
+/// `sql:get-file-media` of `duplicate-file` (M94).
+const SQL_FILE_MEDIA_OBJECTS: &str = "SELECT id, file_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        CASE WHEN deleted_at IS NULL THEN NULL \
+             ELSE (extract(epoch FROM deleted_at) * 1000)::bigint END \
+             AS deleted_at_ms, \
+        name, width, height, mtype, is_local, media_id, thumbnail_id \
+   FROM file_media_object \
+  WHERE id = ANY($1) \
+    AND deleted_at IS NULL";
+
+/// `bfc/insert-file!` for `duplicate-file` (M94).
+const SQL_INSERT_DUPLICATED_FILE: &str = "INSERT INTO file \
+        (id, project_id, name, revn, vern, version, is_shared, features, \
+         has_media_trimmed, comment_thread_seqn, created_at, modified_at) \
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+         to_timestamp($11::bigint::double precision / 1000.0), \
+         to_timestamp($11::bigint::double precision / 1000.0))";
+
+const SQL_INSERT_DUPLICATED_DATA: &str = "INSERT INTO file_data \
+        (id, file_id, type, backend, data, created_at, modified_at) \
+ VALUES ($1, $1, 'main', 'db', $2, \
+         to_timestamp($3::bigint::double precision / 1000.0), \
+         to_timestamp($3::bigint::double precision / 1000.0))";
+
+const SQL_COPY_FILE_LIBRARY_REL: &str = "INSERT INTO file_library_rel \
+        (file_id, library_file_id) \
+ SELECT $2, library_file_id FROM file_library_rel WHERE file_id = $1";
+
+const SQL_COPY_FILE_LIBRARY_SYNC: &str = "INSERT INTO file_library_sync \
+        (file_id, library_file_id, synced_at) \
+ SELECT $2, flr.library_file_id, \
+        COALESCE(fls.synced_at, \
+                 to_timestamp($3::bigint::double precision / 1000.0)) \
+   FROM file_library_rel flr \
+   LEFT JOIN file_library_sync fls \
+     ON fls.file_id = flr.file_id \
+    AND fls.library_file_id = flr.library_file_id \
+  WHERE flr.file_id = $1 \
+ ON CONFLICT (file_id, library_file_id) \
+ DO UPDATE SET synced_at = EXCLUDED.synced_at";
+
+const SQL_INSERT_DUPLICATED_MEDIA: &str = "INSERT INTO file_media_object \
+        (id, file_id, is_local, name, media_id, thumbnail_id, width, height, \
+         mtype, created_at) \
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
+         to_timestamp($10::bigint::double precision / 1000.0))";
+
+/// `create-file-role!` with the `:owner` flags.
+const SQL_INSERT_OWNER: &str = "INSERT INTO file_profile_rel \
+        (file_id, profile_id, is_owner, is_admin, can_edit, \
+         created_at, modified_at) \
+ VALUES ($1, $2, true, true, true, \
+         to_timestamp($3::bigint::double precision / 1000.0), \
+         to_timestamp($3::bigint::double precision / 1000.0))";
 
 /// `files/get-minimal-file` excludes soft-deleted rows (M64).
 const SQL_LIVE_FILE_EXISTS: &str = "SELECT 1 FROM file WHERE id = $1 AND deleted_at IS NULL";
@@ -984,6 +1041,84 @@ impl FileStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?;
         row.map(media_object_from_row).transpose()
+    }
+
+    async fn file_media_objects(&self, ids: &[Uuid]) -> Result<Vec<FileMediaObjectRow>, Cause> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(SQL_FILE_MEDIA_OBJECTS)
+            .bind(ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter().map(media_object_from_row).collect()
+    }
+
+    async fn duplicate_file(&self, copy: FileCopy) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        sqlx::query(SQL_INSERT_DUPLICATED_FILE)
+            .bind(copy.id)
+            .bind(copy.project_id)
+            .bind(&copy.name)
+            .bind(copy.revn)
+            .bind(copy.vern)
+            .bind(copy.version)
+            .bind(copy.is_shared)
+            .bind(&copy.features)
+            .bind(copy.has_media_trimmed)
+            .bind(copy.comment_thread_seqn)
+            .bind(copy.now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_INSERT_DUPLICATED_DATA)
+            .bind(copy.id)
+            .bind(&copy.data)
+            .bind(copy.now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if let Some(profile_id) = copy.profile_id {
+            sqlx::query(SQL_INSERT_OWNER)
+                .bind(copy.id)
+                .bind(profile_id)
+                .bind(copy.now_ms)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        sqlx::query(SQL_COPY_FILE_LIBRARY_REL)
+            .bind(copy.source_id)
+            .bind(copy.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_COPY_FILE_LIBRARY_SYNC)
+            .bind(copy.source_id)
+            .bind(copy.id)
+            .bind(copy.now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        for media in &copy.media {
+            sqlx::query(SQL_INSERT_DUPLICATED_MEDIA)
+                .bind(media.id)
+                .bind(copy.id)
+                .bind(media.is_local)
+                .bind(&media.name)
+                .bind(media.media_id)
+                .bind(media.thumbnail_id)
+                .bind(media.width)
+                .bind(media.height)
+                .bind(&media.mtype)
+                .bind(copy.now_ms)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
     }
 
     async fn clone_file_media_object(

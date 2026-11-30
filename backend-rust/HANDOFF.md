@@ -136,6 +136,8 @@
 
 | 阶段 B（M93） | **M93 ✅（2026-12-01）**：`update-team-photo`。`TeamCommands` 新增 `with_media`；命令校验 JPEG/PNG/WebP 与大小，要求成员身份（`team-does-not-exist`）与 owner/admin（`object-not-found`），复用资料头像的 256x256 JPEG 生成器写 `profile` 桶，成功回完整团队 map。PG 锁团队、touch 旧对象再写 `photo_id`。rpc 4 条新测试；workspace 989 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.191。已知偏差：先验权限再写桶，审计/webhook 未接，未跑 PG live |
 
+| 阶段 B（M94） | **M94 ✅（2026-12-01）**：`duplicate-file`。读取源 `file_bundle`，要求项目编辑权限；按 features realize pointer/objects map，`collect_used_media` 取媒体行并换新 id，按 `relink-refs`/`relink-media` 重链形状、颜色与媒体引用，设置新 `:id` 并写 v4 blob。PG 一个事务插 `file`、主 `file_data`、owner、库关系副本/同步行与媒体行。`collect_used_media` 移到 `rpc::commands::media_refs` 与 file-gc 共用。rpc 4 条新测试；workspace 995 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.192。已知偏差：未接 feature 迁移、缩略图重建、审计/webhook，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |
