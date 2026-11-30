@@ -22,6 +22,7 @@ use super::files::{
 use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
 use crate::context::CommandContext;
+use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
@@ -62,6 +63,7 @@ pub struct SnapshotBundleRow {
     pub revn: i64,
     pub version: Option<i32>,
     pub features: Vec<String>,
+    pub modified_at_ms: i64,
     pub backend: FileDataBackend,
     pub data: Option<Vec<u8>>,
     pub storage_ref_id: Option<String>,
@@ -87,6 +89,25 @@ pub struct NewSnapshot {
     pub profile_id: Option<Uuid>,
     pub created_at_ms: i64,
     /// `fdata::encode` payload stored in `file_data.data`.
+    pub data: Vec<u8>,
+    /// `user` for the version camera; `system` for restore backups.
+    pub created_by: String,
+    /// Soft-delete marker; system backups expire after the deletion delay.
+    pub deleted_at_ms: Option<i64>,
+}
+
+/// One `fsnap/restore!` write, with the snapshot blob already decoded and
+/// re-encoded as plain realized data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreSnapshot {
+    pub file_id: Uuid,
+    pub snapshot_id: Uuid,
+    pub expected_revn: i64,
+    pub vern: i32,
+    pub version: Option<i32>,
+    pub features: Vec<String>,
+    pub modified_at_ms: i64,
+    pub now_ms: i64,
     pub data: Vec<u8>,
 }
 
@@ -117,6 +138,10 @@ pub trait SnapshotStore: FileStore {
     /// `fsnap/create!`: insert the change row and the snapshot blob in one
     /// transaction.
     async fn create_snapshot(&self, snapshot: NewSnapshot) -> Result<(), Cause>;
+
+    /// `fsnap/restore!`: lock the file, replace its data and soft-delete
+    /// both thumbnail tables. Returns the new `vern`.
+    async fn restore_snapshot(&self, restore: RestoreSnapshot) -> Result<i32, Cause>;
 
     /// `fsnap/update!`: relabel the row and clear its deleted markers.
     async fn update_snapshot(
@@ -157,6 +182,7 @@ pub struct SnapshotCommands {
     pub max_snapshots_per_file: i64,
     /// `quotes-snapshots-per-team`; `Integer/MAX_VALUE` when unset.
     pub max_snapshots_per_team: i64,
+    notifier: Arc<dyn Notifier>,
 }
 
 impl SnapshotCommands {
@@ -170,6 +196,7 @@ impl SnapshotCommands {
             clock: Arc::new(system_now_ms),
             max_snapshots_per_file: i64::from(i32::MAX),
             max_snapshots_per_team: i64::from(i32::MAX),
+            notifier: Arc::new(NoopNotifier),
         }
     }
 
@@ -193,6 +220,13 @@ impl SnapshotCommands {
     pub fn with_snapshot_quota(mut self, per_file: i64, per_team: i64) -> Self {
         self.max_snapshots_per_file = per_file;
         self.max_snapshots_per_team = per_team;
+        self
+    }
+
+    /// Publish `file-restored` to the file topic.
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = notifier;
         self
     }
 
@@ -285,6 +319,7 @@ impl SnapshotCommands {
         );
 
         self.register_create(registry);
+        self.register_restore(registry);
     }
 
     fn register_create(&self, registry: &mut Registry) {
@@ -307,6 +342,30 @@ impl SnapshotCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::optional("label", ParamKind::Str),
+            ])),
+        );
+    }
+
+    fn register_restore(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        let blob_store = self.blob_store.clone();
+        let notifier = Arc::clone(&self.notifier);
+        let deletion_delay_ms = self.deletion_delay_ms;
+        registry.register(
+            Command::new("restore-file-snapshot", move |ctx| {
+                restore_file_snapshot(
+                    Arc::clone(&store),
+                    blob_store.clone(),
+                    Arc::clone(&notifier),
+                    Arc::clone(&clock),
+                    deletion_delay_ms,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("id", ParamKind::Uuid),
             ])),
         );
     }
@@ -603,13 +662,7 @@ fn create_file_snapshot(
             ));
         }
         let data = decode_realized_file(store.as_ref(), blob_store.as_deref(), &row).await?;
-        let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
-            cause(
-                "internal",
-                "file-data-encode-failed",
-                Some("the snapshot data could not be encoded"),
-            )
-        })?;
+        let encoded = encode_file_data(&data)?;
         let now_ms = clock();
         let snapshot = NewSnapshot {
             id: Uuid::new_v4(),
@@ -621,6 +674,8 @@ fn create_file_snapshot(
             profile_id: Some(profile_id),
             created_at_ms: now_ms,
             data: encoded,
+            created_by: "user".to_owned(),
+            deleted_at_ms: None,
         };
         store.create_snapshot(snapshot.clone()).await?;
         let features: BTreeSet<String> = snapshot.features.iter().cloned().collect();
@@ -661,6 +716,95 @@ fn quota_reached(target: &str, quote: i64, count: i64) -> Cause {
         (Value::kw("quote"), Value::Integer(quote)),
         (Value::kw("count"), Value::Integer(count)),
     ]))
+}
+
+fn restore_file_snapshot(
+    store: Arc<dyn SnapshotStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    notifier: Arc<dyn Notifier>,
+    clock: Clock,
+    deletion_delay_ms: i64,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let snapshot_id = required_uuid(&ctx, "id")?;
+        check_edition(store.as_ref(), profile_id, file_id).await?;
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let now_ms = clock();
+
+        // The backup commits before the restore transaction, so a failed
+        // restore still leaves the current state recoverable.
+        let current = decode_realized_file(store.as_ref(), blob_store.as_deref(), &row).await?;
+        store
+            .create_snapshot(NewSnapshot {
+                id: Uuid::new_v4(),
+                file_id,
+                revn: row.revn,
+                version: row.version,
+                label: snapshot_label(now_ms),
+                features: row.features.clone(),
+                profile_id: Some(profile_id),
+                created_at_ms: now_ms,
+                data: encode_file_data(&current)?,
+                created_by: "system".to_owned(),
+                deleted_at_ms: Some(now_ms.saturating_add(deletion_delay_ms)),
+            })
+            .await?;
+
+        let Some(snapshot) = store.snapshot_bundle(file_id, snapshot_id, now_ms).await? else {
+            return Err(cause(
+                "not-found",
+                "snapshot-not-found",
+                Some("unable to find snapshot with the provided id"),
+            ));
+        };
+        let data = decode_file_blob(
+            snapshot.backend,
+            snapshot.data.as_deref(),
+            snapshot.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
+        let vern = i32::try_from(now_ms.rem_euclid(i64::from(i32::MAX))).unwrap_or(0);
+        let vern = store
+            .restore_snapshot(RestoreSnapshot {
+                file_id,
+                snapshot_id,
+                expected_revn: row.revn,
+                vern,
+                version: snapshot.version,
+                features: snapshot.features,
+                modified_at_ms: snapshot.modified_at_ms,
+                now_ms,
+                data: encode_file_data(&data)?,
+            })
+            .await?;
+        notifier
+            .publish(
+                file_id,
+                notify::message([
+                    (Value::kw("type"), Value::kw("file-restored")),
+                    (Value::kw("file-id"), Value::Uuid(file_id)),
+                    (Value::kw("vern"), Value::Integer(i64::from(vern))),
+                ]),
+            )
+            .await;
+        Ok(CommandResult::ok(Value::Nil))
+    })
+}
+
+fn encode_file_data(data: &Value) -> Result<Vec<u8>, Cause> {
+    fdata::encode(data, &fdata::Limits::default()).map_err(|_| {
+        cause(
+            "internal",
+            "file-data-encode-failed",
+            Some("the file data could not be encoded"),
+        )
+    })
 }
 
 /// `fsnap/create!` default label: `snapshot-<ISO instant>` with `T`, `:` and

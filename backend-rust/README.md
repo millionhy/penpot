@@ -257,6 +257,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `restriction/max-quote-reached`；数据用 `fdata::encode` 编码后
   单事务写 `file_change` 与 `file_data`，返回 snapshot map。label
   缺省为 `snapshot-<毫秒时间>`。
+- M105 已有：`restore-file-snapshot`。先写 system 备份快照，再在单事务
+  锁文件、比对 revn、替换主数据、更新 file 行并标删两类缩略图；提交后
+  向文件 topic 广播 `file-restored`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

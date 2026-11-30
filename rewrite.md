@@ -6031,6 +6031,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.203 本轮（2026-12-01，第二百零二批：backend-rust M105 恢复文件快照）
+
+- 目标：补 `restore-file-snapshot`，让“恢复此版本”脱离 Java 后端。
+- 流程：校验编辑权限后读当前文件并 realize，先以
+  `created_by = system` 写一份备份快照（`deleted_at = now + 删除延迟`），
+  再读目标快照，解码 blob 后重新编码为 realize 态数据。
+- PG：单事务 `FOR UPDATE` 锁文件行；`revn` 不一致回
+  `conflict/file-modified`，行缺失回 `conflict/file-locked`；复查快照
+  仍可见，否则 `not-found/snapshot-not-found`；随后 upsert
+  `file_data` 主数据（`backend = db`），更新 file 行的 `revn + 1`、
+  `vern`、`version`、`features`、`has_media_trimmed = false` 与
+  `modified_at`，并标删 `file_tagged_object_thumbnail` 与
+  `file_thumbnail`。
+- 广播：提交后向文件 topic 发 `file-restored`（`file-id`、`vern`）。
+- 测试：rpc 4 条路由（成功含备份与广播、缺快照、无编辑权、未登录）
+  + pg 1 条 `#[ignore]` live（数据替换与 revn 冲突）；
+  workspace 1060 passed + 69 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。live 用例因本机未设
+  `PENPOT_TEST_DATABASE_URL` 未跑。
+- 已知偏差：`file-restored` 消息未带 `session-id`；缩略图只标删，
+  未 touch 对象存储；团队订阅档位的删除延迟未接，统一用全局
+  `deletion-delay`；备份与主数据固定写 `backend = db`；备份存 realize
+  后的数据，Clojure 存未 realize 的指针数据；`climit` 限流未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.202 本轮（2026-12-01，第二百零一批：backend-rust M104 创建文件快照）
 
 - 目标：补 `create-file-snapshot`，让版本相机不再依赖 Java 后端。

@@ -680,6 +680,7 @@ fn register_file_commands(
     bus: Arc<dyn ws::RedisBus>,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()));
+    let notifier: Arc<dyn rpc::notify::Notifier> = Arc::new(ws_runtime::BusNotifier::new(bus));
     FileCommands::new(
         store.clone(),
         Arc::clone(&projects),
@@ -709,7 +710,7 @@ fn register_file_commands(
     )
     .with_public_uri(config.public_uri())
     .with_enabled_features(config::enabled_features(config.flags()))
-    .with_notifier(Arc::new(ws_runtime::BusNotifier::new(bus)))
+    .with_notifier(Arc::clone(&notifier))
     .register(registry);
     let viewer_store: Arc<dyn ViewerStore> = store.clone();
     ViewerCommands::new(viewer_store)
@@ -723,6 +724,7 @@ fn register_file_commands(
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
         .with_blob_store(blob_store)
+        .with_notifier(notifier)
         .with_snapshot_quota(
             config
                 .i64("quotes-snapshots-per-file")

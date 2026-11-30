@@ -29,8 +29,8 @@ use rpc::commands::projects::{
     RoleFlags,
 };
 use rpc::commands::snapshots::{
-    NewSnapshot, SnapshotBundleRow, SnapshotCommands, SnapshotCounts, SnapshotRef, SnapshotRow,
-    SnapshotStore,
+    NewSnapshot, RestoreSnapshot, SnapshotBundleRow, SnapshotCommands, SnapshotCounts, SnapshotRef,
+    SnapshotRow, SnapshotStore,
 };
 use rpc::errors::Cause;
 use rpc::notify::{NoopNotifier, Notifier};
@@ -232,6 +232,18 @@ enum Call {
         features: Vec<String>,
         profile_id: Option<Uuid>,
         created_at_ms: i64,
+        data_len: usize,
+        created_by: String,
+        deleted_at_ms: Option<i64>,
+    },
+    SnapshotRestore {
+        file_id: Uuid,
+        snapshot_id: Uuid,
+        expected_revn: i64,
+        vern: i32,
+        version: Option<i32>,
+        features: Vec<String>,
+        modified_at_ms: i64,
         data_len: usize,
     },
     DeleteObjectThumbnail {
@@ -1295,8 +1307,27 @@ impl SnapshotStore for Files {
                 profile_id: snapshot.profile_id,
                 created_at_ms: snapshot.created_at_ms,
                 data_len: snapshot.data.len(),
+                created_by: snapshot.created_by,
+                deleted_at_ms: snapshot.deleted_at_ms,
             });
         Ok(())
+    }
+
+    async fn restore_snapshot(&self, restore: RestoreSnapshot) -> Result<i32, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::SnapshotRestore {
+                file_id: restore.file_id,
+                snapshot_id: restore.snapshot_id,
+                expected_revn: restore.expected_revn,
+                vern: restore.vern,
+                version: restore.version,
+                features: restore.features,
+                modified_at_ms: restore.modified_at_ms,
+                data_len: restore.data.len(),
+            });
+        Ok(restore.vern)
     }
 
     async fn update_snapshot(
@@ -1699,7 +1730,7 @@ fn app_full(
     .with_enabled_features(enabled_features.clone())
     .with_public_uri(public_uri)
     .with_media_max_file_size(media_max_file_size)
-    .with_notifier(notifier)
+    .with_notifier(Arc::clone(&notifier))
     .with_clock(Arc::new(|| NOW));
     let mut library =
         LibraryCommands::new(library_store, Arc::clone(&projects)).with_clock(Arc::new(|| NOW));
@@ -1729,6 +1760,7 @@ fn app_full(
     if let Some((per_file, per_team)) = snapshot_quota {
         snapshots = snapshots.with_snapshot_quota(per_file, per_team);
     }
+    let mut snapshots = snapshots.with_notifier(notifier);
     if let Some(blobs) = blobs {
         snapshots = snapshots.with_blob_store(blobs);
     }
@@ -7009,6 +7041,8 @@ async fn create_file_snapshot_stores_the_encoded_file() {
         profile_id,
         created_at_ms,
         data_len,
+        created_by,
+        deleted_at_ms,
         ..
     } = &calls[0]
     else {
@@ -7021,6 +7055,8 @@ async fn create_file_snapshot_stores_the_encoded_file() {
     assert_eq!(*profile_id, Some(PROFILE));
     assert_eq!(*created_at_ms, NOW);
     assert!(*data_len > 0);
+    assert_eq!(created_by, "user");
+    assert!(deleted_at_ms.is_none());
 }
 
 #[tokio::test]
@@ -7150,6 +7186,146 @@ async fn create_file_snapshot_requires_a_session() {
             "/api/main/methods/create-file-snapshot",
             None,
             create_snapshot_params(Some("No session")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body(response).await), Some("authentication-required"));
+}
+
+#[tokio::test]
+async fn restore_file_snapshot_backs_up_and_restores() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([]))),
+    ));
+    files.snapshot_bundle = Some(snapshot_bundle_row(Value::map([(
+        Value::kw("pages-index"),
+        Value::map([]),
+    )])));
+    let published = Arc::new(Published::default());
+    let router = app_with_notifier(files.clone(), Projects::same_team(), published.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/restore-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(body(response).await, Value::Nil));
+
+    let calls = files.calls();
+    assert_eq!(calls.len(), 2);
+    let Call::SnapshotCreate {
+        file_id,
+        revn,
+        label,
+        created_by,
+        deleted_at_ms,
+        ..
+    } = &calls[0]
+    else {
+        panic!("expected backup create, got {:?}", calls[0]);
+    };
+    assert_eq!(*file_id, FILE_A);
+    assert_eq!(*revn, 7);
+    assert_eq!(label, "snapshot-2023-11-14-22-13-20");
+    assert_eq!(created_by, "system");
+    assert_eq!(*deleted_at_ms, Some(NOW + 7 * DAY_MS));
+    let Call::SnapshotRestore {
+        snapshot_id: restored_id,
+        expected_revn,
+        version,
+        modified_at_ms,
+        data_len,
+        ..
+    } = &calls[1]
+    else {
+        panic!("expected restore, got {:?}", calls[1]);
+    };
+    assert_eq!(*restored_id, snapshot_id());
+    assert_eq!(*expected_revn, 7);
+    assert_eq!(*version, Some(67));
+    assert_eq!(*modified_at_ms, NOW - 30_000);
+    assert!(*data_len > 0);
+
+    let messages = published.messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].0, FILE_A);
+    assert_eq!(
+        messages[0].1.get_kw("type").and_then(Value::as_keyword),
+        Some("file-restored")
+    );
+    assert_eq!(
+        messages[0].1.get_kw("file-id").and_then(Value::as_uuid),
+        Some(FILE_A)
+    );
+    assert_eq!(
+        messages[0].1.get_kw("vern").and_then(Value::as_i64),
+        Some(i64::from(
+            i32::try_from(NOW.rem_euclid(i64::from(i32::MAX))).unwrap()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn restore_file_snapshot_rejects_a_missing_snapshot() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([]))),
+    ));
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/restore-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("snapshot-not-found"));
+    assert_eq!(files.calls().len(), 1, "backup still runs first");
+}
+
+#[tokio::test]
+async fn restore_file_snapshot_needs_edition_rights() {
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/restore-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn restore_file_snapshot_requires_a_session() {
+    let files = Files::editor();
+    let router = app(files, Projects::same_team());
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/restore-file-snapshot",
+            None,
+            snapshot_preview_params(),
         ),
     )
     .await;
@@ -7411,6 +7587,7 @@ fn snapshot_bundle_row(data: Value) -> SnapshotBundleRow {
         revn: 3,
         version: Some(67),
         features: vec!["components/v2".to_owned()],
+        modified_at_ms: NOW - 30_000,
         backend: FileDataBackend::Db,
         data: Some(blob_value(&data)),
         storage_ref_id: None,

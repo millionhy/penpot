@@ -1,4 +1,4 @@
-//! Live file snapshot listing and metadata writes for M51 and M52.
+//! Live file snapshot listing, metadata writes, creation and restore.
 //!
 //! ```text
 //! PENPOT_TEST_DATABASE_URL=postgres://penpot:penpot@127.0.0.1:5432/penpot_rust_live \
@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use pg::PgFileStore;
-use rpc::commands::snapshots::{NewSnapshot, SnapshotCounts, SnapshotStore};
+use rpc::commands::snapshots::{NewSnapshot, RestoreSnapshot, SnapshotCounts, SnapshotStore};
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
@@ -336,6 +336,8 @@ async fn create_snapshot_inserts_change_and_data_rows() {
             profile_id: Some(profile),
             created_at_ms: now_ms,
             data: vec![1, 2, 3],
+            created_by: "user".to_owned(),
+            deleted_at_ms: None,
         })
         .await
         .expect("create snapshot");
@@ -412,5 +414,154 @@ async fn create_snapshot_inserts_change_and_data_rows() {
             per_file: 0,
             per_team: 0
         }
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end snapshot restore")]
+async fn restore_snapshot_replaces_file_data_and_bumps_revn() {
+    let database = database();
+    let profile = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let snapshot_id = Uuid::new_v4();
+    let now_ms = 1_700_000_000_000_i64;
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Restore Owner', '!', true)",
+    )
+    .bind(profile)
+    .bind(format!("rust-restore-{profile}@example.com"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-restore')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'Drafts')")
+        .bind(project)
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, revn, vern, version, features, \
+                           has_media_trimmed, is_shared) \
+         VALUES ($1, $2, 'Board', 3, 10, 65, ARRAY['components/v2'], true, false)",
+    )
+    .bind(file)
+    .bind(project)
+    .execute(database.pool())
+    .await
+    .expect("insert file");
+    sqlx::query(
+        "INSERT INTO file_data (id, file_id, type, backend, data) \
+         VALUES ($1, $1, 'main', 'db', $2)",
+    )
+    .bind(file)
+    .bind(vec![9_u8, 9, 9])
+    .execute(database.pool())
+    .await
+    .expect("insert main data");
+    sqlx::query(
+        "INSERT INTO file_change \
+             (id, file_id, label, created_by, version, revn, features, \
+              migrations, profile_id, created_at, updated_at) \
+         VALUES ($1, $2, 'restore-me', 'user', 66, 2, ARRAY['components/v2'], \
+                 ARRAY[]::text[], $3, now(), now())",
+    )
+    .bind(snapshot_id)
+    .bind(file)
+    .bind(profile)
+    .execute(database.pool())
+    .await
+    .expect("insert snapshot change");
+    sqlx::query(
+        "INSERT INTO file_data (id, file_id, type, backend, data) \
+         VALUES ($1, $2, 'snapshot', 'db', $3)",
+    )
+    .bind(snapshot_id)
+    .bind(file)
+    .bind(vec![1_u8, 2, 3])
+    .execute(database.pool())
+    .await
+    .expect("insert snapshot data");
+
+    let store = PgFileStore::new(database.clone());
+    let vern = 42_i32;
+    let modified_at_ms = now_ms - 60_000;
+    let restored = store
+        .restore_snapshot(RestoreSnapshot {
+            file_id: file,
+            snapshot_id,
+            expected_revn: 3,
+            vern,
+            version: Some(66),
+            features: vec!["components/v2".to_owned()],
+            modified_at_ms,
+            now_ms,
+            data: vec![1, 2, 3],
+        })
+        .await
+        .expect("restore snapshot");
+    assert_eq!(restored, vern);
+
+    let row = sqlx::query(
+        "SELECT revn, vern, version, has_media_trimmed, features, \
+                (extract(epoch FROM modified_at) * 1000)::bigint AS modified_ms \
+           FROM file WHERE id = $1",
+    )
+    .bind(file)
+    .fetch_one(database.pool())
+    .await
+    .expect("file row");
+    assert_eq!(row.try_get::<i64, _>("revn").unwrap(), 4);
+    assert_eq!(row.try_get::<i32, _>("vern").unwrap(), vern);
+    assert_eq!(row.try_get::<i32, _>("version").unwrap(), 66);
+    assert!(!row.try_get::<bool, _>("has_media_trimmed").unwrap());
+    assert_eq!(
+        row.try_get::<Vec<String>, _>("features")
+            .unwrap()
+            .as_slice(),
+        ["components/v2"]
+    );
+    assert_eq!(
+        row.try_get::<i64, _>("modified_ms").unwrap(),
+        modified_at_ms
+    );
+    let data: Vec<u8> = sqlx::query_scalar(
+        "SELECT data FROM file_data WHERE file_id = $1 AND id = $1 AND type = 'main'",
+    )
+    .bind(file)
+    .fetch_one(database.pool())
+    .await
+    .expect("main data");
+    assert_eq!(data, vec![1, 2, 3]);
+
+    let stale = store
+        .restore_snapshot(RestoreSnapshot {
+            file_id: file,
+            snapshot_id,
+            expected_revn: 3,
+            vern,
+            version: Some(66),
+            features: vec!["components/v2".to_owned()],
+            modified_at_ms,
+            now_ms,
+            data: vec![1, 2, 3],
+        })
+        .await
+        .expect_err("stale revn");
+    assert_eq!(
+        stale
+            .data()
+            .and_then(|data| data.get_kw("code"))
+            .and_then(Value::as_keyword),
+        Some("file-modified")
     );
 }

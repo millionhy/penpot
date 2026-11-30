@@ -8,9 +8,11 @@ use async_trait::async_trait;
 use errors::Cause;
 use rpc::commands::files::FileDataBackend;
 use rpc::commands::snapshots::{
-    NewSnapshot, SnapshotBundleRow, SnapshotCounts, SnapshotRef, SnapshotRow, SnapshotStore,
+    NewSnapshot, RestoreSnapshot, SnapshotBundleRow, SnapshotCounts, SnapshotRef, SnapshotRow,
+    SnapshotStore,
 };
 use sqlx::Row;
+use transit::Value;
 use uuid::Uuid;
 
 use crate::files::PgFileStore;
@@ -63,6 +65,8 @@ const SQL_MINIMAL_SNAPSHOT: &str = "SELECT c.id, c.file_id, c.label, c.created_b
 
 /// `fsnap/sql:get-snapshot`, trimmed to the fields the preview needs.
 const SQL_SNAPSHOT_BUNDLE: &str = "SELECT c.id, c.revn, c.version, c.features, \
+            (extract(epoch FROM COALESCE(c.updated_at, c.created_at)) * 1000)::bigint \
+                AS modified_at_ms, \
             COALESCE(fd.backend, 'legacy-db') AS backend, \
             fd.metadata->>'storage-ref-id' AS storage_ref_id, \
             CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
@@ -142,10 +146,11 @@ const SQL_COUNT_SNAPSHOTS_PER_TEAM: &str = "SELECT count(*) AS total \
 /// `fsnap/create!` first insert.
 const SQL_INSERT_SNAPSHOT_CHANGE: &str = "INSERT INTO file_change \
         (id, file_id, revn, version, label, created_by, profile_id, \
-         features, migrations, created_at, updated_at) \
- VALUES ($1, $2, $3, $4, $5, 'user', $6, $7, '{}'::text[], \
-         to_timestamp($8::bigint::double precision / 1000.0), \
-         to_timestamp($8::bigint::double precision / 1000.0))";
+         features, migrations, created_at, updated_at, deleted_at) \
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '{}'::text[], \
+         to_timestamp($9::bigint::double precision / 1000.0), \
+         to_timestamp($9::bigint::double precision / 1000.0), \
+         to_timestamp($10::bigint::double precision / 1000.0))";
 
 /// `fdata/upsert!` for `type = 'snapshot'` on the `db` backend.
 const SQL_INSERT_SNAPSHOT_DATA: &str = "INSERT INTO file_data \
@@ -153,6 +158,49 @@ const SQL_INSERT_SNAPSHOT_DATA: &str = "INSERT INTO file_data \
  VALUES ($1, $2, 'snapshot', 'db', $3, \
          to_timestamp($4::bigint::double precision / 1000.0), \
          to_timestamp($4::bigint::double precision / 1000.0))";
+
+const SQL_LOCK_FILE_FOR_RESTORE: &str = "SELECT revn FROM file \
+        WHERE id = $1 AND deleted_at IS NULL FOR UPDATE";
+
+const SQL_SNAPSHOT_IS_VISIBLE: &str = "SELECT 1 FROM file_change \
+        WHERE id = $1 \
+          AND file_id = $2 \
+          AND label IS NOT NULL \
+          AND CASE WHEN created_by = 'user' \
+                   THEN deleted_at IS NULL \
+                   WHEN created_by = 'system' \
+                   THEN deleted_at IS NULL OR deleted_at >= \
+                        to_timestamp($3::bigint::double precision / 1000.0) \
+              END";
+
+const SQL_UPSERT_RESTORED_DATA: &str = "INSERT INTO file_data \
+        (id, file_id, type, backend, data, created_at, modified_at) \
+ VALUES ($1, $1, 'main', 'db', $2, \
+         to_timestamp($3::bigint::double precision / 1000.0), \
+         to_timestamp($3::bigint::double precision / 1000.0)) \
+ ON CONFLICT (file_id, id) DO UPDATE \
+    SET backend = 'db', \
+        data = EXCLUDED.data, \
+        metadata = NULL, \
+        deleted_at = NULL, \
+        modified_at = EXCLUDED.modified_at";
+
+const SQL_UPDATE_RESTORED_FILE: &str = "UPDATE file \
+        SET revn = $2, \
+            vern = $3, \
+            version = $4, \
+            has_media_trimmed = false, \
+            features = $5, \
+            modified_at = to_timestamp($6::bigint::double precision / 1000.0) \
+      WHERE id = $1 AND deleted_at IS NULL";
+
+const SQL_CLEAR_OBJECT_THUMBNAILS: &str = "UPDATE file_tagged_object_thumbnail \
+        SET deleted_at = now() \
+      WHERE file_id = $1 AND deleted_at IS NULL";
+
+const SQL_CLEAR_FILE_THUMBNAILS: &str = "UPDATE file_thumbnail \
+        SET deleted_at = now() \
+      WHERE file_id = $1 AND deleted_at IS NULL";
 
 #[async_trait]
 impl SnapshotStore for PgFileStore {
@@ -228,6 +276,7 @@ impl SnapshotStore for PgFileStore {
             revn: row.try_get("revn").map_err(db::map_sqlx)?,
             version: row.try_get("version").map_err(db::map_sqlx)?,
             features: features.unwrap_or_default(),
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
             backend: FileDataBackend::parse(&backend)?,
             data: row.try_get("data").map_err(db::map_sqlx)?,
             storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
@@ -284,9 +333,11 @@ impl SnapshotStore for PgFileStore {
             .bind(snapshot.revn)
             .bind(snapshot.version)
             .bind(&snapshot.label)
+            .bind(&snapshot.created_by)
             .bind(snapshot.profile_id)
             .bind(&snapshot.features)
             .bind(snapshot.created_at_ms)
+            .bind(snapshot.deleted_at_ms)
             .execute(&mut *tx)
             .await
             .map_err(db::map_sqlx)?;
@@ -300,6 +351,81 @@ impl SnapshotStore for PgFileStore {
             .map_err(db::map_sqlx)?;
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(())
+    }
+
+    async fn restore_snapshot(&self, restore: RestoreSnapshot) -> Result<i32, Cause> {
+        let mut tx = self.database().begin().await?;
+        let revn: Option<i64> = sqlx::query_scalar(SQL_LOCK_FILE_FOR_RESTORE)
+            .bind(restore.file_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(revn) = revn else {
+            return Err(Cause::error(Value::map([
+                (Value::kw("type"), Value::kw("conflict")),
+                (Value::kw("code"), Value::kw("file-locked")),
+                (
+                    Value::kw("hint"),
+                    Value::str("the file is currently locked by another operation, retry later"),
+                ),
+            ])));
+        };
+        if revn != restore.expected_revn {
+            return Err(Cause::error(Value::map([
+                (Value::kw("type"), Value::kw("conflict")),
+                (Value::kw("code"), Value::kw("file-modified")),
+                (
+                    Value::kw("hint"),
+                    Value::str("the file was modified during the restore process, please retry"),
+                ),
+            ])));
+        }
+        let visible: Option<i32> = sqlx::query_scalar(SQL_SNAPSHOT_IS_VISIBLE)
+            .bind(restore.snapshot_id)
+            .bind(restore.file_id)
+            .bind(restore.now_ms)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if visible.is_none() {
+            return Err(Cause::error(Value::map([
+                (Value::kw("type"), Value::kw("not-found")),
+                (Value::kw("code"), Value::kw("snapshot-not-found")),
+                (
+                    Value::kw("hint"),
+                    Value::str("unable to find snapshot with the provided id"),
+                ),
+            ])));
+        }
+        sqlx::query(SQL_UPSERT_RESTORED_DATA)
+            .bind(restore.file_id)
+            .bind(&restore.data)
+            .bind(restore.now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_UPDATE_RESTORED_FILE)
+            .bind(restore.file_id)
+            .bind(restore.expected_revn + 1)
+            .bind(restore.vern)
+            .bind(restore.version)
+            .bind(&restore.features)
+            .bind(restore.modified_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_CLEAR_OBJECT_THUMBNAILS)
+            .bind(restore.file_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_CLEAR_FILE_THUMBNAILS)
+            .bind(restore.file_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(restore.vern)
     }
 
     async fn delete_snapshot(
