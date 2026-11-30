@@ -1450,6 +1450,10 @@ features，生成含 `Page 1` 与 Root Frame 的默认数据，用
 `fdata::encode` 写主 blob；PG 一个事务插入 `file`、`file_data`、
 owner 关系并 touch 项目。下一步补 `move-project` 的团队兼容检查，
 再考虑 `get-file-thumbnail`/工作区剩余命令。
+M91 补了 `move-project`：校验源/目标团队编辑权限，按
+`cfeat/check-teams-compatibility!` 比较两侧 features，逐文件检查
+目标团队启用集，PG 事务改 `team_id` 并清理跨团队库引用。下一步补
+`move-files` 的跨团队分支，再盘工作区剩余命令缺口。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

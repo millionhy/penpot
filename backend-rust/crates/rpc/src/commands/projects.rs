@@ -17,6 +17,7 @@
 //! `get-all-projects` (`sql:all-projects`) is also here: the file menu asks
 //! for the editable projects across every team before it offers move targets.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
+use super::files::{check_file_features, feature_error};
 use super::{authentication_required, cause, not_found, params_validation};
 
 /// `[:string {:min 1 :max 250}]` of the create/rename schemas.
@@ -159,6 +161,16 @@ pub trait ProjectStore: Send + Sync {
         now_ms: i64,
         queue: &str,
     ) -> Result<(), Cause>;
+
+    /// `team.features` of a live team.
+    async fn team_features(&self, team_id: Uuid) -> Result<Vec<String>, Cause>;
+
+    /// `file.features` for every live file in the project.
+    async fn project_file_features(&self, project_id: Uuid) -> Result<Vec<Vec<String>>, Cause>;
+
+    /// Lock the project, repoint it to `team_id` and delete the library
+    /// relations the new team breaks, all in one transaction.
+    async fn move_project(&self, project_id: Uuid, team_id: Uuid) -> Result<(), Cause>;
 }
 
 /// Registers the M21 commands behind the default authenticated policy.
@@ -168,6 +180,8 @@ pub struct ProjectCommands {
     pub queue: String,
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
+    /// Global enabled features, used by `move-project` compatibility checks.
+    enabled_features: BTreeSet<String>,
     clock: Clock,
 }
 
@@ -178,8 +192,16 @@ impl ProjectCommands {
             store,
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
+            enabled_features: BTreeSet::new(),
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Set the global enabled features used by `move-project`.
+    #[must_use]
+    pub fn with_enabled_features(mut self, features: BTreeSet<String>) -> Self {
+        self.enabled_features = features;
+        self
     }
 
     /// Freeze the handler clock. Tests use it; production keeps the wall
@@ -244,6 +266,18 @@ impl ProjectCommands {
                 "id",
                 ParamKind::Uuid,
             )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let enabled_features = self.enabled_features.clone();
+        registry.register(
+            Command::new("move-project", move |ctx| {
+                move_project(Arc::clone(&store), enabled_features.clone(), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required("project-id", ParamKind::Uuid),
+            ])),
         );
 
         let store = Arc::clone(&self.store);
@@ -366,6 +400,98 @@ fn delete_project(
             .await?;
         Ok(CommandResult::empty())
     })
+}
+
+fn move_project(
+    store: Arc<dyn ProjectStore>,
+    enabled_features: BTreeSet<String>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let team_id = required_uuid(&ctx, "team-id")?;
+        let project_id = required_uuid(&ctx, "project-id")?;
+        let Some(project) = store.project_detail(project_id).await? else {
+            return Err(not_found());
+        };
+        if project.team_id == team_id {
+            return Err(cause(
+                "validation",
+                "cant-move-to-same-team",
+                Some("Unable to move a project to same team"),
+            ));
+        }
+        for team in [project.team_id, team_id] {
+            match store.team_permissions(profile_id, team).await? {
+                Some(flags) if flags.edits() => {}
+                Some(_) | None => return Err(not_found()),
+            }
+        }
+        let source_features = store.team_features(project.team_id).await?;
+        let destination_features = store.team_features(team_id).await?;
+        check_teams_compatibility(&source_features, &destination_features)?;
+
+        let enabled = config::team_enabled_from(&enabled_features, &destination_features);
+        for features in store.project_file_features(project_id).await? {
+            check_file_features(&enabled, &features)?;
+        }
+        store.move_project(project_id, team_id).await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// `cfeat/check-teams-compatibility!`: both directions must agree on every
+/// feature outside `no-migration-features` and `default-features`.
+fn check_teams_compatibility(source: &[String], destination: &[String]) -> Result<(), Cause> {
+    let source: BTreeSet<&str> = source.iter().map(String::as_str).collect();
+    let destination: BTreeSet<&str> = destination.iter().map(String::as_str).collect();
+    if source.contains("ephimeral/migration") {
+        return Err(cause(
+            "restriction",
+            "migration-in-progress",
+            Some("the source team is in migration process"),
+        ));
+    }
+    if destination.contains("ephimeral/migration") {
+        return Err(cause(
+            "restriction",
+            "migration-in-progress",
+            Some("the destination team is in migration process"),
+        ));
+    }
+    let missing = feature_gap(&source, &destination);
+    if let Some(feature) = missing.first() {
+        return Err(feature_error(
+            "team-feature-mismatch",
+            feature,
+            format!(
+                "the destination team does not have support '{}' features",
+                missing.join(",")
+            ),
+        ));
+    }
+    let missing = feature_gap(&destination, &source);
+    if let Some(feature) = missing.first() {
+        return Err(feature_error(
+            "team-feature-mismatch",
+            feature,
+            format!(
+                "the source team does not have support '{}' features",
+                missing.join(",")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn feature_gap<'a>(left: &'a BTreeSet<&'a str>, right: &'a BTreeSet<&'a str>) -> Vec<&'a str> {
+    left.difference(right)
+        .copied()
+        .filter(|feature| {
+            !config::NO_MIGRATION_FEATURES.contains(feature)
+                && !config::DEFAULT_FEATURES.contains(feature)
+        })
+        .collect()
 }
 
 fn get_project_files(store: Arc<dyn ProjectStore>, ctx: CommandContext) -> HandlerFuture {

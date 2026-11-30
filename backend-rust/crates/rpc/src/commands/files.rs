@@ -1362,7 +1362,7 @@ fn if_none_match(ctx: &CommandContext, etag: &str) -> bool {
         .is_some_and(|value| value.trim() == etag)
 }
 
-fn feature_error(code: &str, feature: &str, hint: impl Into<String>) -> Cause {
+pub(crate) fn feature_error(code: &str, feature: &str, hint: impl Into<String>) -> Cause {
     Cause::error(Value::map([
         (Value::kw("type"), Value::kw("restriction")),
         (Value::kw("code"), Value::kw(code)),

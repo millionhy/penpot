@@ -427,6 +427,79 @@ impl ProjectStore for PgProjectStore {
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(())
     }
+
+    async fn team_features(&self, team_id: Uuid) -> Result<Vec<String>, Cause> {
+        let row = sqlx::query(
+            "SELECT features \
+               FROM team \
+              WHERE id = $1 \
+                AND deleted_at IS NULL",
+        )
+        .bind(team_id)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(not_found());
+        };
+        let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        Ok(features.unwrap_or_default())
+    }
+
+    async fn project_file_features(&self, project_id: Uuid) -> Result<Vec<Vec<String>>, Cause> {
+        let rows = sqlx::query("SELECT features FROM file WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.iter()
+            .map(|row| {
+                let features: Option<Vec<String>> =
+                    row.try_get("features").map_err(db::map_sqlx)?;
+                Ok(features.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    async fn move_project(&self, project_id: Uuid, team_id: Uuid) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT team_id \
+               FROM project \
+              WHERE id = $1 \
+                AND deleted_at IS NULL \
+                FOR UPDATE",
+        )
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(not_found());
+        };
+        let source_team: Uuid = row.try_get("team_id").map_err(db::map_sqlx)?;
+        let source_projects: Vec<Uuid> = sqlx::query("SELECT id FROM project WHERE team_id = $1")
+            .bind(source_team)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?
+            .iter()
+            .map(|row| row.try_get("id").map_err(db::map_sqlx))
+            .collect::<Result<_, _>>()?;
+        sqlx::query("UPDATE project SET team_id = $2 WHERE id = $1")
+            .bind(project_id)
+            .bind(team_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(crate::files::SQL_DELETE_BROKEN_RELATIONS)
+            .bind(&source_projects)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
 }
 
 /// `not-found/object-not-found` as `app.rpc.permissions/make-check-fn` raises

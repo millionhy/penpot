@@ -130,6 +130,8 @@
 
 | 阶段 B（M90） | **M90 ✅（2026-12-01）**：`create-file`。新增 `CreateFileCommands`/`FileCreateStore`/`NewFile`；校验项目编辑权限、合并团队与客户端 features，生成 `Page 1` + Root Frame 默认数据并用 `fdata::encode` 写 v4 blob。PG 事务锁项目后插 `file`（`version=67`）、主 `file_data`（`backend='db'`）、owner 关系并 touch 项目。rpc 2 条新测试；workspace 979 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.188。已知偏差：团队 features 回写、`files-per-project` 配额、迁移表、审计/webhook 未接，未跑 PG live |
 
+| 阶段 B（M91） | **M91 ✅（2026-12-01）**：`move-project`。`ProjectCommands` 新增 `with_enabled_features` 与 `move-project`；校验源/目标团队编辑权限，同团队回 `cant-move-to-same-team`，按 `check-teams-compatibility!` 双向比较 features（migration 标记回 `migration-in-progress`），再逐文件 `check_file_features`。PG 事务锁项目、取源团队全部项目 id、改 `team_id` 并清跨团队库引用。rpc 4 条新测试；workspace 983 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.189。已知偏差：审计/webhook 未接，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

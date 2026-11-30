@@ -34,6 +34,7 @@ const TEAM: Uuid = Uuid::from_u128(3);
 const PROJECT: Uuid = Uuid::from_u128(4);
 const FILE: Uuid = Uuid::from_u128(5);
 const THUMBNAIL: Uuid = Uuid::from_u128(7);
+const DEST_TEAM: Uuid = Uuid::from_u128(8);
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -104,15 +105,23 @@ enum Call {
         now_ms: i64,
         queue: String,
     },
+    Move {
+        project_id: Uuid,
+        team_id: Uuid,
+    },
 }
 
 #[derive(Clone)]
 struct Store {
     team: Option<RoleFlags>,
+    dest_team: Option<RoleFlags>,
     project: Option<RoleFlags>,
     files: Vec<ProjectFileRow>,
     all_projects: Vec<AllProjectRow>,
     delete_error: Option<Cause>,
+    team_features: Vec<String>,
+    dest_features: Vec<String>,
+    file_features: Vec<Vec<String>>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -123,6 +132,10 @@ impl Store {
                 is_owner: true,
                 ..RoleFlags::default()
             }),
+            dest_team: Some(RoleFlags {
+                is_owner: true,
+                ..RoleFlags::default()
+            }),
             project: Some(RoleFlags {
                 is_owner: true,
                 ..RoleFlags::default()
@@ -130,6 +143,9 @@ impl Store {
             files: Vec::new(),
             all_projects: Vec::new(),
             delete_error: None,
+            team_features: vec!["components/v2".to_owned()],
+            dest_features: vec!["components/v2".to_owned()],
+            file_features: vec![vec!["components/v2".to_owned()]],
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -146,9 +162,16 @@ impl ProjectStore for Store {
         profile_id: Uuid,
         team_id: Uuid,
     ) -> Result<Option<RoleFlags>, Cause> {
-        Ok((profile_id == PROFILE && team_id == TEAM)
-            .then_some(self.team)
-            .flatten())
+        if profile_id != PROFILE {
+            return Ok(None);
+        }
+        Ok(if team_id == TEAM {
+            self.team
+        } else if team_id == DEST_TEAM {
+            self.dest_team
+        } else {
+            None
+        })
     }
 
     async fn project_permissions(
@@ -253,6 +276,27 @@ impl ProjectStore for Store {
             deleted_at_ms,
             now_ms,
             queue: queue.to_owned(),
+        });
+        Ok(())
+    }
+
+    async fn team_features(&self, team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(if team_id == TEAM {
+            self.team_features.clone()
+        } else {
+            self.dest_features.clone()
+        })
+    }
+
+    async fn project_file_features(&self, project_id: Uuid) -> Result<Vec<Vec<String>>, Cause> {
+        assert_eq!(project_id, PROJECT);
+        Ok(self.file_features.clone())
+    }
+
+    async fn move_project(&self, project_id: Uuid, team_id: Uuid) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Move {
+            project_id,
+            team_id,
         });
         Ok(())
     }
@@ -836,4 +880,110 @@ async fn get_project_hides_a_project_without_a_relation() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+fn move_params(team_id: Uuid) -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(team_id)),
+        (Value::kw("project-id"), Value::Uuid(PROJECT)),
+    ])
+}
+
+#[tokio::test]
+async fn move_project_repoints_the_project_and_cleans_relations() {
+    let store = Store::editor();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-project",
+            Some(&cookie),
+            move_params(DEST_TEAM),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Move {
+            project_id: PROJECT,
+            team_id: DEST_TEAM,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn move_project_rejects_the_same_team() {
+    let store = Store::editor();
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-project",
+            Some(&cookie),
+            move_params(TEAM),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("cant-move-to-same-team"));
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn move_project_needs_edition_rights_on_both_teams() {
+    let mut store = Store::editor();
+    store.dest_team = None;
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-project",
+            Some(&cookie),
+            move_params(DEST_TEAM),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn move_project_rejects_incompatible_teams_and_files() {
+    let mut store = Store::editor();
+    store.dest_features = vec!["components/v2".to_owned(), "custom/feature".to_owned()];
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-project",
+            Some(&cookie),
+            move_params(DEST_TEAM),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("team-feature-mismatch"));
+
+    let mut store = Store::editor();
+    store.file_features = vec![Vec::new()];
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/move-project",
+            Some(&cookie),
+            move_params(DEST_TEAM),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("file-feature-mismatch"));
+    assert!(store.calls().is_empty());
 }

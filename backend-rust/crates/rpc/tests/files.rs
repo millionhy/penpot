@@ -1382,6 +1382,18 @@ impl ProjectStore for Projects {
     ) -> Result<(), Cause> {
         unimplemented!("not used by the file tests")
     }
+
+    async fn team_features(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn project_file_features(&self, _project_id: Uuid) -> Result<Vec<Vec<String>>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn move_project(&self, _project_id: Uuid, _team_id: Uuid) -> Result<(), Cause> {
+        unimplemented!("not used by the file tests")
+    }
 }
 
 fn profile() -> AuthProfile {

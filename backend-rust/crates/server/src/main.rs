@@ -162,6 +162,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let deletion_delay = deletion_delay(&config);
     let bus = ws_runtime::notifications_bus(&config).await;
     ProjectCommands::new(Arc::clone(&projects), config.tenant(), deletion_delay)
+        .with_enabled_features(config::enabled_features(flags))
         .register(&mut registry);
     CreateFileCommands::new(
         Arc::new(PgFileCreateStore::new(database.clone())),

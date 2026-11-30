@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.189 本轮（2026-12-01，第一百八十八批：backend-rust M91 move-project）
+
+- 目标：补 `move-project`，把项目从一个团队搬到另一个团队。
+- rpc：`ProjectCommands` 注册 `move-project`，参数 `team-id` 与
+  `project-id`。项目不存在回 `not-found/object-not-found`；目标与源
+  同团队回 `validation/cant-move-to-same-team`；源团队与目标团队都要
+  编辑权限，任一不足同样按 not-found 处理。
+- 兼容：`check_teams_compatibility` 复刻
+  `cfeat/check-teams-compatibility!`。任一侧带
+  `ephimeral/migration` 回 `restriction/migration-in-progress`；两侧
+  features 去掉 `no-migration-features` 与 `default-features` 后必须
+  互为子集，否则回 `restriction/team-feature-mismatch`，并带首个缺失
+  特性与提示。之后按目标团队启用 features 逐一校验项目内文件的
+  `check_file_features`。
+- config：`ProjectCommands` 新增 `with_enabled_features`，server 传
+  全局启用集；缺省空集让测试只按团队 features 计算。
+- PG：`team_features` 读 live 团队；`project_file_features` 读项目下
+  全部文件的 features；`move_project` 在一个事务里锁项目、
+  取源团队全部项目 id、改 `team_id`、再执行
+  `sql:delete-broken-relations`，清理跨团队的库引用。
+- 测试：rpc 新增 4 条（成功移动、同团队、目标无编辑权、团队/文件
+  不兼容）；`cargo test -p rpc --test projects move_project` 通过；
+  workspace 983 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：审计事件与 webhook 未接；团队兼容检查沿用当前特性表，
+  未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.188 本轮（2026-12-01，第一百八十七批：backend-rust M90 create-file）
 
 - 目标：补 `create-file`，让新建文件不再依赖 Java 后端。

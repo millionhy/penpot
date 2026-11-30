@@ -362,7 +362,7 @@ const SQL_FILE_DROP_LIBRARY_LINKS: &str = "DELETE FROM file_library_rel \
   WHERE library_file_id = $1";
 
 /// `sql:delete-broken-relations`.
-const SQL_DELETE_BROKEN_RELATIONS: &str = "WITH broken AS ( \
+pub(crate) const SQL_DELETE_BROKEN_RELATIONS: &str = "WITH broken AS ( \
         SELECT flr.file_id, flr.library_file_id \
           FROM file_library_rel AS flr \
           JOIN file AS f ON (flr.file_id = f.id) \
