@@ -876,6 +876,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-profile-props");
     println!("  POST /api/main/methods/request-email-change");
     println!("  GET  /api/main/methods/get-access-tokens");
+    println!("  GET  /api/main/methods/get-current-mcp-token");
     println!("  POST /api/main/methods/create-access-token");
     println!("  POST /api/main/methods/delete-access-token");
     println!("  GET  /api/main/methods/get-webhooks");
@@ -899,6 +900,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/rename-file");
     println!("  POST /api/main/methods/delete-file");
     println!("  POST /api/main/methods/duplicate-file");
+    println!("  POST /api/main/methods/duplicate-project");
     println!("  POST /api/main/methods/move-files");
     println!("  GET  /api/main/methods/get-file-info");
     println!("  POST /api/main/methods/get-team-deleted-files");

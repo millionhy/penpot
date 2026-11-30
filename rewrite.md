@@ -6031,6 +6031,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.194 本轮（2026-12-01，第一百九十三批：backend-rust M96 get-current-mcp-token）
+
+- 目标：补弃用的 `get-current-mcp-token`，让旧版集成页仍能取回
+  当前 MCP key。
+- rpc：命令复用 `AccessTokenSettingsStore::list_tokens`
+  （`expires_at, created_at` 排序），只留 `type = "mcp"` 且未过期的
+  第一行；`expires-at` 与请求时刻相等仍算有效，与
+  `ct/is-after?` 的严格大于一致。命中时只回 `token` 与 `expires-at`，
+  没有 MCP key 回 nil，与 Clojure `first` 的形态一致。
+- server：启动横幅补 `get-current-mcp-token` 与 M95 的
+  `duplicate-project`。
+- 测试：rpc 新增 3 条（返回 MCP key、跳过过期行、无 key 回 nil），
+  并把它加进“每条命令都要会话”的清单；
+  `cargo test -p rpc --test access_token` 10 条通过；workspace
+  1002 passed + 66 ignored；fmt 与 clippy（all targets，`-D warnings`）
+  通过。
+- 已知偏差：过期判断用命令时钟代替 `::rpc/request-at`；限流与配额
+  仍未接；未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.193 本轮（2026-12-01，第一百九十二批：backend-rust M95 duplicate-project）
 
 - 目标：补 `duplicate-project`，让仪表盘的项目复制可用。

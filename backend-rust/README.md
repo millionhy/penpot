@@ -233,8 +233,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   与 Clojure 令牌形态一致。rpc 7 条 + session 1 条 + rpc auth 1 条 +
   pg live 1 条；workspace 546 passed + 34 ignored；Chrome 已验
   `/settings/integrations` 的创建、列表、MCP 重生成与删除。已知偏差：
-  令牌配额、弃用的 `get-current-mcp-token`、MCP issuer 的正常 resolver
-  接受未接。
+  令牌配额、MCP issuer 的正常 resolver 接受未接；弃用的
+  `get-current-mcp-token` 由 M96 补齐。
 - M27 已有：团队 webhook 设置。`get-webhooks` 成员可读并按 `uri`
   排序，行带 `is-active`/`error-code`/`error-count`/`profile-id`；
   `create-webhook` 先查编辑权限与每队 8 条配额，再发 HEAD 探针；

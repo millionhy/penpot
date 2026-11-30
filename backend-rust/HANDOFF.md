@@ -140,6 +140,8 @@
 
 | 阶段 B（M95） | **M95 ✅（2026-12-01）**：`duplicate-project`。`ProjectCommands` 可装配 `FileStore`/`FileBlobStore`；命令校验源团队编辑权限，逐个 live 文件复用 `prepare_file_copy`（保留原名与 `is-shared`），PG 一个事务写新项目、owner 与全部文件，单文件写入抽成 `pg::files::insert_file_copy` 与 `duplicate-file` 共用。rpc 4 条新测试；workspace 999 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.193。已知偏差：不写固定行、未接 feature 迁移/缩略图/审计/webhook，未跑 PG live |
 
+| 阶段 B（M96） | **M96 ✅（2026-12-01）**：`get-current-mcp-token`。复用 `list_tokens` 的 `(expires_at, created_at)` 顺序，只留未过期的 `type = "mcp"` 第一行，命中回 `token` 与 `expires-at`，无 key 回 nil。启动横幅补 M95/M96 两条端点。rpc 3 条新测试 + 鉴权清单；workspace 1002 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.194。已知偏差：过期判断用命令时钟代替 request-at，限流未接，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

@@ -1,7 +1,7 @@
 //! Access tokens and MCP keys (M26).
 //!
-//! Ports `get-access-tokens`, `create-access-token` and
-//! `delete-access-token` from `app.rpc.commands.access-token`. The command
+//! Ports `get-access-tokens`, `get-current-mcp-token`, `create-access-token`
+//! and `delete-access-token` from `app.rpc.commands.access-token`. The command
 //! layer validates the name and duration, mints the JWE, and decides which
 //! row fields the frontend may see; the PostgreSQL adapter owns the
 //! transaction that inserts the row and removes the previous MCP key.
@@ -139,6 +139,15 @@ impl AccessTokenCommands {
                 ParamKind::Uuid,
             )])),
         );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("get-current-mcp-token", move |ctx| {
+                get_current_mcp_token(Arc::clone(&store), Arc::clone(&clock), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
     }
 }
 
@@ -213,6 +222,36 @@ fn delete_access_token(
             .ok_or_else(params_validation)?;
         store.delete_token(profile_id, id).await?;
         Ok(CommandResult::empty())
+    })
+}
+
+/// `get-current-mcp-token`: the first non-expired MCP key of the caller, or
+/// nil. Clojure asks the list query (ordered by `expires_at` then
+/// `created_at`) and drops expired rows afterwards, so the newest usable key
+/// wins.
+fn get_current_mcp_token(
+    store: Arc<dyn AccessTokenSettingsStore>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let now = (clock)();
+        let rows = store.list_tokens(profile_id).await?;
+        let row = rows.into_iter().find(|row| {
+            row.token_type.as_deref() == Some(MCP_TOKEN_TYPE)
+                && row.expires_at_ms.is_none_or(|expires| expires >= now)
+        });
+        let value = row.map_or(Value::Nil, |row| {
+            Value::map([
+                (Value::kw("token"), Value::str(row.token)),
+                (
+                    Value::kw("expires-at"),
+                    row.expires_at_ms.map_or(Value::Nil, Value::Instant),
+                ),
+            ])
+        });
+        Ok(CommandResult::ok(value))
     })
 }
 

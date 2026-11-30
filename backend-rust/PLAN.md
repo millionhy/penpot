@@ -1470,7 +1470,10 @@ PG 一个事务写文件、主 data、owner、库关系副本与媒体行。
 复用 `prepare_file_copy` 保留原名与 `is-shared`，PG 一个事务写新
 项目、owner 与全部文件（单文件写入抽成 `insert_file_copy`）；不再
 写 `team_project_profile_rel` 固定行，与 Clojure `create-project`
-一致。下一步盘管理命令剩余缺口，再决定是否补 webhook/审计。
+一致。M96 补了弃用的 `get-current-mcp-token`：复用令牌列表查询，
+取第一条未过期的 MCP key，只回 `token` 与 `expires-at`。下一步补
+`add-profile-plugin`/`remove-profile-plugin` 或
+`send-user-feedback`，管理命令只剩依赖 binfile 的 `clone-template`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

@@ -455,6 +455,7 @@ async fn every_command_requires_a_session() {
     let (router, _store) = app();
     let requests = [
         get("/api/main/methods/get-access-tokens", None),
+        get("/api/main/methods/get-current-mcp-token", None),
         post(
             "/api/main/methods/create-access-token",
             None,
@@ -470,4 +471,87 @@ async fn every_command_requires_a_session() {
         let response = send(&router, request).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
+}
+
+#[tokio::test]
+async fn current_mcp_token_returns_the_mcp_key() {
+    let (router, _store) = app();
+    let response = send(
+        &router,
+        get("/api/main/methods/get-current-mcp-token", Some(&cookie())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    let row = value.as_map().expect("map");
+    assert_eq!(
+        row.get_kw("token").and_then(Value::as_str),
+        Some("mcp-secret")
+    );
+    assert_eq!(row.get_kw("expires-at"), Some(&Value::Nil));
+    assert_eq!(
+        row.get_kw("id"),
+        None,
+        "only the token and its expiry come back"
+    );
+}
+
+#[tokio::test]
+async fn current_mcp_token_skips_expired_keys() {
+    let (router, store) = app();
+    {
+        let mut rows = store.rows.lock().expect("rows");
+        rows.clear();
+        let mut expired = row(
+            Uuid::from_u128(20),
+            PROFILE,
+            "Old",
+            "old-secret",
+            Some(MCP_TOKEN_TYPE),
+        );
+        expired.expires_at_ms = Some(NOW - 1);
+        let mut live = row(
+            Uuid::from_u128(21),
+            PROFILE,
+            "Live",
+            "live-secret",
+            Some(MCP_TOKEN_TYPE),
+        );
+        live.expires_at_ms = Some(NOW + 1_000);
+        rows.push(expired);
+        rows.push(live);
+    }
+
+    let response = send(
+        &router,
+        get("/api/main/methods/get-current-mcp-token", Some(&cookie())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(
+        value.get_kw("token").and_then(Value::as_str),
+        Some("live-secret")
+    );
+    assert_eq!(
+        value.get_kw("expires-at"),
+        Some(&Value::Instant(NOW + 1_000))
+    );
+}
+
+#[tokio::test]
+async fn current_mcp_token_is_nil_without_an_mcp_key() {
+    let (router, store) = app();
+    {
+        let mut rows = store.rows.lock().expect("rows");
+        rows.retain(|row| row.token_type.is_none());
+    }
+
+    let response = send(
+        &router,
+        get("/api/main/methods/get-current-mcp-token", Some(&cookie())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Nil);
 }
