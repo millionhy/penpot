@@ -172,7 +172,7 @@ pub(crate) fn row_to_profile(row: sqlx::postgres::PgRow) -> Result<AuthProfile, 
 
 /// `props` is a Transit JSON document in JSONB; an unreadable value becomes an
 /// empty map so a malformed preference cannot block login.
-fn decode_props(text: Option<String>) -> Value {
+pub(crate) fn decode_props(text: Option<String>) -> Value {
     let Some(text) = text else {
         return Value::map(Vec::<(Value, Value)>::new());
     };

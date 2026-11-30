@@ -33,9 +33,9 @@ use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
     PgEmailChangeStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgInvitationStore,
-    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore,
-    PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore,
-    PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgPluginRegistryStore, PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore,
+    PgRegistrationStore, PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository,
+    PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -52,6 +52,7 @@ use rpc::commands::files::{
 };
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
+use rpc::commands::plugins::PluginCommands;
 use rpc::commands::profile::{ProfileCommands, ProfileMediaStore, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::{ProjectCommands, ProjectStore};
 use rpc::commands::recovery::{RecoveryCommands, RecoveryOptions};
@@ -502,6 +503,11 @@ fn register_profile_commands(
     )
     .with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE)
     .register(registry);
+    PluginCommands::new(
+        Arc::new(PgPluginRegistryStore::new(database.clone())),
+        max_size,
+    )
+    .register(registry);
 }
 
 fn register_email_change_commands(
@@ -884,6 +890,8 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-profile-password");
     println!("  POST /api/main/methods/update-profile-notifications");
     println!("  POST /api/main/methods/update-profile-props");
+    println!("  POST /api/main/methods/add-profile-plugin");
+    println!("  POST /api/main/methods/remove-profile-plugin");
     println!("  POST /api/main/methods/send-user-feedback");
     println!("  POST /api/main/methods/request-email-change");
     println!("  GET  /api/main/methods/get-access-tokens");

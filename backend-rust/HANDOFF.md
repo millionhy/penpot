@@ -144,6 +144,8 @@
 
 | 阶段 B（M97） | **M97 ✅（2026-12-01）**：`send-user-feedback`。mailer 内嵌 `feedback` 模板并支持 `profile.*` 扁平键与 `{% endif -%}`；`FeedbackCommands` 按 `user-feedback` flag、`user-feedback-destination` 与 schema 上限校验后渲染邮件，`reply-to` 为报告人，`error-report.txt` 作附件；`PgFeedbackMailQueue` 单事务插 `sendmail` 任务。mailer 2 条 + rpc 6 条新测试；workspace 1010 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.195。已知偏差：legacy `feedback-destination`、`linebreaks-br`、限流未接，未跑 SMTP/PG live |
 
+| 阶段 B（M98） | **M98 ✅（2026-12-01）**：`add-profile-plugin`/`remove-profile-plugin`。新增 `PluginCommands`/`PluginRegistryStore` 与 registry 纯函数；校验 11 个权限、字段长度与最多 50 条，已有 id 可覆盖，remove 同时删 ids/data，不存在不写；`PgPluginRegistryStore` 单事务锁 profile 并检查完整 props 上限。rpc 路由 7 条 + 单元 2 条；workspace 1019 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.196。已知偏差：特征开关、审计、限流与读取裁剪未接，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

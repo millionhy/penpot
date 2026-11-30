@@ -225,6 +225,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   改密 204 且旧密码错回 400）。M32 起改密会在同一事务里排队
   `password-changed` 邮件。已知偏差：命令未接 `:auth/global` 限流、
   `update-profile-photo`（multipart）未承接。
+- M98 已有：profile 插件注册表。`add-profile-plugin` 校验 11 个
+  权限、registry entry 字段上限与最多 50 条，已有 id 可覆盖；
+  `remove-profile-plugin` 同时删 `ids` 与 `data`，不存在时不写库。
+  PostgreSQL 在一个事务里锁 profile 并按完整 props 检查 2 MiB 上限。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

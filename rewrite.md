@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.196 本轮（2026-12-01，第一百九十五批：backend-rust M98 插件注册）
+
+- 目标：补 `add-profile-plugin` 与 `remove-profile-plugin`，让 profile
+  的插件注册表可以写入和删除。
+- rpc：新增 `PluginCommands` 与 `PluginRegistryStore`。命令要求会话；
+  add 校验 `plugin-id`、可选 `version`、`name`、`description`、`host`、
+  `code`、`icon` 与 `permissions`，字符串上限按 UTF-16 计为
+  500/4096/500/500/500；权限只接受 11 个已知值，非法值回
+  `validation/invalid-plugin-permissions` 并带 `invalid-permissions`
+  集合。一个 profile 最多 50 条，已有 id 可覆盖；返回提交的 registry
+  entry。remove 只收 UUID，删 `ids` 与 `data` 两处；不存在时回 204
+  且不写库。
+- 数据：registry 纯函数保留 profile 其余 props，默认
+  `{:ids [] :data {}}`，去重 ids、覆盖 data，写前按 verbose transit
+  检查完整 props 的 `profile-props-max-size`，超限回
+  `validation/props-too-large`。
+- pg：`PgPluginRegistryStore` 单事务锁 profile、读写 `props::jsonb`；
+  复用 profile 的 Transit 解码器。server 与资料命令共用同一 props
+  上限装配，启动横幅补两条端点。
+- 测试：rpc 路由 7 条（添加与返回、非法权限、第 51 条拒绝但覆盖已有
+  id 允许、删除两处、删除不存在不写、props 超限、未登录）与 registry
+  单元 2 条；`cargo test -p rpc --test plugins` 与 plugins 单元测试
+  通过；workspace 1019 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：未接特征开关、审计、限流与 profile 读取时的 registry
+  裁剪；未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.195 本轮（2026-12-01，第一百九十四批：backend-rust M97 send-user-feedback）
 
 - 目标：补反馈表单的后端，让 `user-feedback` flag 下的“发送反馈”可用。
