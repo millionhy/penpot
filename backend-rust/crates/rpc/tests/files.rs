@@ -119,6 +119,20 @@ enum Call {
         team_id: Uuid,
         ids: Vec<Uuid>,
     },
+    Link {
+        file_id: Uuid,
+        library_id: Uuid,
+        now_ms: i64,
+    },
+    Unlink {
+        file_id: Uuid,
+        library_id: Uuid,
+    },
+    Sync {
+        file_id: Uuid,
+        library_id: Uuid,
+        now_ms: i64,
+    },
 }
 
 fn editor() -> RoleFlags {
@@ -142,6 +156,8 @@ struct Files {
     library_references: Vec<LibraryReferenceRow>,
     library_usage: i64,
     has_libraries: bool,
+    dependencies: Vec<Uuid>,
+    file_teams: Vec<(Uuid, Uuid)>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -195,6 +211,8 @@ impl Files {
             library_references: Vec::new(),
             library_usage: 0,
             has_libraries: false,
+            dependencies: Vec::new(),
+            file_teams: Vec::new(),
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -390,6 +408,54 @@ impl LibraryStore for Files {
     async fn has_file_libraries(&self, _file_id: Uuid) -> Result<bool, Cause> {
         Ok(self.has_libraries)
     }
+
+    async fn library_dependencies(&self, _ids: &[Uuid]) -> Result<Vec<Uuid>, Cause> {
+        Ok(self.dependencies.clone())
+    }
+
+    async fn file_team(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        Ok(self
+            .file_teams
+            .iter()
+            .find(|(id, _)| *id == file_id)
+            .map(|(_, team)| *team))
+    }
+
+    async fn link_file_to_library(
+        &self,
+        file_id: Uuid,
+        library_id: Uuid,
+        now_ms: i64,
+    ) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Link {
+            file_id,
+            library_id,
+            now_ms,
+        });
+        Ok(())
+    }
+
+    async fn unlink_file_from_library(&self, file_id: Uuid, library_id: Uuid) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Unlink {
+            file_id,
+            library_id,
+        });
+        Ok(())
+    }
+
+    async fn upsert_file_library_sync(
+        &self,
+        file_id: Uuid,
+        library_id: Uuid,
+        synced_at_ms: i64,
+    ) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(Call::Sync {
+            file_id,
+            library_id,
+            now_ms: synced_at_ms,
+        });
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -567,7 +633,9 @@ fn app_with_features(
         files = files.with_blob_store(blobs);
     }
     files.register(&mut registry);
-    LibraryCommands::new(library_store).register(&mut registry);
+    LibraryCommands::new(library_store)
+        .with_clock(Arc::new(|| NOW))
+        .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -2393,4 +2461,153 @@ async fn has_file_libraries_answers_a_bare_boolean() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await, Value::Bool(true));
+}
+
+const LIBRARY: Uuid = Uuid::from_u128(260);
+
+fn link_params(library_id: Uuid) -> Value {
+    Value::map([
+        (Value::kw("file-id"), Value::Uuid(FILE_A)),
+        (Value::kw("library-id"), Value::Uuid(library_id)),
+    ])
+}
+
+#[tokio::test]
+async fn link_file_to_library_answers_the_dependencies_and_records_the_write() {
+    let mut files = Files::editor();
+    files.file_teams = vec![(FILE_A, TEAM), (LIBRARY, TEAM)];
+    files.dependencies = vec![LIBRARY];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/link-file-to-library",
+            Some(&cookie),
+            link_params(LIBRARY),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let dependencies = body(response).await;
+    assert!(dependencies
+        .items()
+        .is_some_and(|items| items.iter().any(|item| item.as_uuid() == Some(LIBRARY))));
+    assert_eq!(
+        files.calls(),
+        vec![Call::Link {
+            file_id: FILE_A,
+            library_id: LIBRARY,
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn link_file_to_library_rejects_self_links_and_cycles() {
+    let router = app(Files::editor(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/link-file-to-library",
+            Some(&cookie),
+            link_params(FILE_A),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("invalid-library"));
+
+    let mut files = Files::editor();
+    files.file_teams = vec![(FILE_A, TEAM), (LIBRARY, TEAM)];
+    files.dependencies = vec![FILE_A];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/link-file-to-library",
+            Some(&cookie),
+            link_params(LIBRARY),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("circular-library-reference")
+    );
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn link_file_to_library_rejects_a_cross_team_library() {
+    let mut files = Files::editor();
+    files.file_teams = vec![(FILE_A, TEAM), (LIBRARY, OTHER_TEAM)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/link-file-to-library",
+            Some(&cookie),
+            link_params(LIBRARY),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn unlink_file_from_library_answers_empty() {
+    let mut files = Files::editor();
+    files.file_teams = vec![(FILE_A, TEAM), (LIBRARY, TEAM)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/unlink-file-from-library",
+            Some(&cookie),
+            link_params(LIBRARY),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.calls(),
+        vec![Call::Unlink {
+            file_id: FILE_A,
+            library_id: LIBRARY,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn update_file_library_sync_status_records_now() {
+    let mut files = Files::editor();
+    files.file_teams = vec![(FILE_A, TEAM), (LIBRARY, TEAM)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file-library-sync-status",
+            Some(&cookie),
+            link_params(LIBRARY),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.calls(),
+        vec![Call::Sync {
+            file_id: FILE_A,
+            library_id: LIBRARY,
+            now_ms: NOW,
+        }]
+    );
 }

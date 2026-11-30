@@ -5008,6 +5008,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.143 本轮（2026-11-30，第一百四十二批：backend-rust M45 文件库关联写操作）
+
+- 目标：把库解析向导的确认动作落地：`link-file-to-library`、
+  `unlink-file-from-library` 与 `update-file-library-sync-status`。
+- 三条命令共用 `check-edition-permissions!` 与
+  `check-library-team-ownership!`：文件和库都要编辑权限，且必须同团队，
+  否则回 `object-not-found`。
+- `link-file-to-library`：自链回 `validation/invalid-library`；先算目标库
+  的递归依赖，若包含当前文件回 `validation/circular-library-reference`；
+  插入 `file_library_rel` 与 upsert `file_library_sync` 在同一事务；成功后
+  再取一次递归依赖回集合（对齐 Clojure 的 `bfc/get-libraries`）。
+- `unlink-file-from-library`：删关系行后回 204；
+  `update-file-library-sync-status`：upsert `synced_at` 后回 204。
+- PG：`library_dependencies`（`get-libraries` 递归 SQL）、`file_team`、
+  `link_file_to_library`（事务）、`unlink_file_from_library`、
+  `upsert_file_library_sync` 五条新查询/写入。
+- 测试：rpc 5 条（成功回依赖并记录写入、自链、环依赖、跨团队、取消与
+  同步 204）；`libraries_live` 扩展（`#[ignore]`）覆盖递归依赖、文件团队、
+  同步时间回读与取消后的 usage 归零；backend-rust workspace
+  794 passed + 47 ignored；fmt 与 clippy（all targets, `-D warnings`）
+  通过。
+- 已知偏差：审计/webhook 与 broadcast、`set-file-shared` 的
+  absorb-library 迁移、`ignore-file-library-sync-status` 未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

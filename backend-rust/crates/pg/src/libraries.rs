@@ -32,6 +32,40 @@ const SQL_HAS_FILE_LIBRARIES: &str = "SELECT COUNT(*) > 0 AS has_libraries \
   WHERE flr.file_id = $1 \
     AND (fl.deleted_at IS NULL OR fl.deleted_at > now())";
 
+const SQL_LIBRARY_DEPENDENCIES: &str = "WITH RECURSIVE libs AS ( \
+        SELECT fl.id \
+          FROM file AS fl \
+          JOIN file_library_rel AS flr ON (flr.library_file_id = fl.id) \
+         WHERE flr.file_id = ANY($1) \
+        UNION \
+        SELECT fl.id \
+          FROM file AS fl \
+          JOIN file_library_rel AS flr ON (flr.library_file_id = fl.id) \
+          JOIN libs AS l ON (flr.file_id = l.id) \
+    ) \
+    SELECT DISTINCT l.id FROM libs AS l";
+
+const SQL_FILE_TEAM: &str = "SELECT p.team_id \
+   FROM file AS f \
+   JOIN project AS p ON (p.id = f.project_id) \
+  WHERE f.id = $1 \
+    AND f.deleted_at IS NULL";
+
+const SQL_LINK_FILE_LIBRARY: &str = "INSERT INTO file_library_rel \
+        (file_id, library_file_id) \
+   VALUES ($1, $2) \
+   ON CONFLICT DO NOTHING";
+
+const SQL_UNLINK_FILE_LIBRARY: &str = "DELETE FROM file_library_rel \
+  WHERE file_id = $1 \
+    AND library_file_id = $2";
+
+const SQL_UPSERT_FILE_LIBRARY_SYNC: &str = "INSERT INTO file_library_sync \
+        (file_id, library_file_id, synced_at) \
+   VALUES ($1, $2, to_timestamp($3::bigint::double precision / 1000.0)) \
+   ON CONFLICT (file_id, library_file_id) \
+   DO UPDATE SET synced_at = EXCLUDED.synced_at";
+
 #[async_trait]
 impl LibraryStore for PgFileStore {
     async fn file_libraries(&self, file_id: Uuid) -> Result<Vec<LibraryRow>, Cause> {
@@ -72,5 +106,73 @@ impl LibraryStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?;
         row.try_get("has_libraries").map_err(db::map_sqlx)
+    }
+
+    async fn library_dependencies(&self, ids: &[Uuid]) -> Result<Vec<Uuid>, Cause> {
+        let rows = sqlx::query(SQL_LIBRARY_DEPENDENCIES)
+            .bind(ids)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(rows.into_iter().map(|row| row.get("id")).collect())
+    }
+
+    async fn file_team(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        let row = sqlx::query(SQL_FILE_TEAM)
+            .bind(file_id)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(row.map(|row| row.get("team_id")))
+    }
+
+    async fn link_file_to_library(
+        &self,
+        file_id: Uuid,
+        library_id: Uuid,
+        now_ms: i64,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database().begin().await?;
+        sqlx::query(SQL_LINK_FILE_LIBRARY)
+            .bind(file_id)
+            .bind(library_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_UPSERT_FILE_LIBRARY_SYNC)
+            .bind(file_id)
+            .bind(library_id)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn unlink_file_from_library(&self, file_id: Uuid, library_id: Uuid) -> Result<(), Cause> {
+        sqlx::query(SQL_UNLINK_FILE_LIBRARY)
+            .bind(file_id)
+            .bind(library_id)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn upsert_file_library_sync(
+        &self,
+        file_id: Uuid,
+        library_id: Uuid,
+        synced_at_ms: i64,
+    ) -> Result<(), Cause> {
+        sqlx::query(SQL_UPSERT_FILE_LIBRARY_SYNC)
+            .bind(file_id)
+            .bind(library_id)
+            .bind(synced_at_ms)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
     }
 }

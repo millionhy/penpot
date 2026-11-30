@@ -22,6 +22,7 @@ fn database() -> db::Database {
 
 #[tokio::test]
 #[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end library round trip")]
 async fn library_reads_round_trip() {
     let database = database();
     let profile = Uuid::new_v4();
@@ -91,4 +92,57 @@ async fn library_reads_round_trip() {
     assert_eq!(libraries[0].name, "Library");
     assert!(!libraries[0].is_indirect);
     assert_eq!(libraries[0].synced_at_ms, None);
+
+    let other_library = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, features, is_shared, revn, vern) \
+         VALUES ($1, $2, 'Nested', ARRAY['components/v2'], true, 4, 2)",
+    )
+    .bind(other_library)
+    .bind(project)
+    .execute(database.pool())
+    .await
+    .expect("insert nested library");
+
+    let now_ms = 1_700_000_001_000;
+    store
+        .link_file_to_library(library, other_library, now_ms)
+        .await
+        .expect("link nested library");
+    let nested = store
+        .library_dependencies(&[library])
+        .await
+        .expect("dependencies");
+    assert!(nested.contains(&other_library));
+    let transitive = store
+        .library_dependencies(&[user])
+        .await
+        .expect("transitive dependencies");
+    assert!(transitive.contains(&library));
+    assert!(transitive.contains(&other_library));
+
+    assert_eq!(store.file_team(user).await.expect("file team"), Some(team));
+    assert!(store
+        .file_team(Uuid::new_v4())
+        .await
+        .expect("missing file")
+        .is_none());
+
+    store
+        .upsert_file_library_sync(user, library, now_ms + 1_000)
+        .await
+        .expect("sync status");
+    let synced = store.file_libraries(user).await.expect("libraries");
+    let direct = synced
+        .iter()
+        .find(|row| row.id == library)
+        .expect("direct library");
+    assert_eq!(direct.synced_at_ms, Some(now_ms + 1_000));
+
+    store
+        .unlink_file_from_library(user, library)
+        .await
+        .expect("unlink library");
+    assert!(!store.has_file_libraries(user).await.expect("has libraries"));
+    assert_eq!(store.library_usage(library).await.expect("usage"), 0);
 }
