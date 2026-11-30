@@ -8,10 +8,11 @@ use chrono::{TimeZone, Utc};
 use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{
-    penpot_registry, DeleteObject, HandlerResult, Mailer, ObjectsGc, PenpotTaskServices,
-    ServiceError, SessionGc, StorageGcTasks, SubmitOptions, Task, TasksGc, WebhookRunner,
-    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
-    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    penpot_registry, AuditArchiveSink, AuditLogEvent, AuditLogTasks, DeleteObject, HandlerResult,
+    Mailer, ObjectsGc, PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks, SubmitOptions,
+    Task, TasksGc, WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT,
+    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
 };
 
 #[derive(Default)]
@@ -152,6 +153,71 @@ impl WebhookRunner for FakeWebhookRunner {
     }
 }
 
+#[derive(Default)]
+struct FakeAuditLog {
+    archived: Mutex<Vec<usize>>,
+    gc: Mutex<usize>,
+}
+
+#[async_trait]
+impl AuditLogTasks for FakeAuditLog {
+    async fn archive_chunk(
+        &self,
+        sink: &dyn AuditArchiveSink,
+    ) -> std::result::Result<u64, ServiceError> {
+        if !self
+            .archived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return Ok(0);
+        }
+        let events = vec![AuditLogEvent {
+            id: Uuid::from_u128(11),
+            name: "create-file".into(),
+            source: "frontend".into(),
+            kind: "action".into(),
+            tracked_at_ms: 1,
+            created_at_ms: 2,
+            profile_id: None,
+            ip_addr: "0.0.0.0".into(),
+            props: Value::Map(Map::new()),
+            context: Value::Map(Map::new()),
+        }];
+        let accepted = sink.send(&events).await?;
+        self.archived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(events.len());
+        Ok(u64::from(accepted))
+    }
+
+    async fn gc(&self) -> std::result::Result<u64, ServiceError> {
+        *self
+            .gc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        Ok(2)
+    }
+}
+
+#[derive(Default)]
+struct FakeAuditArchive {
+    sent: Mutex<usize>,
+}
+
+#[async_trait]
+impl AuditArchiveSink for FakeAuditArchive {
+    async fn send(&self, events: &[AuditLogEvent]) -> std::result::Result<bool, ServiceError> {
+        *self
+            .sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += events.len();
+        Ok(true)
+    }
+}
+
 struct Services {
     mailer: Arc<FakeMailer>,
     delete_object: Arc<FakeDeleteObject>,
@@ -160,6 +226,8 @@ struct Services {
     session_gc: Arc<FakeSessionGc>,
     webhook: Arc<FakeWebhookRunner>,
     storage_gc: Arc<FakeStorageGc>,
+    audit_log: Arc<FakeAuditLog>,
+    audit_archive: Arc<FakeAuditArchive>,
 }
 
 impl Services {
@@ -172,6 +240,8 @@ impl Services {
             session_gc: Arc::new(FakeSessionGc::default()),
             webhook: Arc::new(FakeWebhookRunner::default()),
             storage_gc: Arc::new(FakeStorageGc::default()),
+            audit_log: Arc::new(FakeAuditLog::default()),
+            audit_archive: Arc::new(FakeAuditArchive::default()),
         }
     }
 
@@ -184,6 +254,8 @@ impl Services {
             session_gc: self.session_gc.clone(),
             webhook: self.webhook.clone(),
             storage_gc: self.storage_gc.clone(),
+            audit_log: self.audit_log.clone(),
+            audit_archive: self.audit_archive.clone(),
         }
     }
 }
@@ -230,6 +302,8 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
     assert_eq!(
         registry.names(),
         [
+            TASK_AUDIT_LOG_ARCHIVE,
+            TASK_AUDIT_LOG_GC,
             TASK_DELETE_OBJECT,
             TASK_OBJECTS_GC,
             TASK_RUN_WEBHOOK,
@@ -398,6 +472,8 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         session_gc: Arc::new(FailingSessionGc),
         webhook: Arc::new(FakeWebhookRunner::default()),
         storage_gc: Arc::new(FakeStorageGc::default()),
+        audit_log: Arc::new(FakeAuditLog::default()),
+        audit_archive: Arc::new(FakeAuditArchive::default()),
     };
     let registry = penpot_registry(services);
 
@@ -481,4 +557,36 @@ async fn storage_gc_deleted_runs_the_delete_phase() {
     .expect("handler");
 
     assert_eq!(*services.storage_gc.deleted.lock().expect("lock"), 1);
+}
+
+#[tokio::test]
+async fn audit_archive_passes_a_chunk_to_the_sink() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+
+    invoke(
+        &registry,
+        TASK_AUDIT_LOG_ARCHIVE,
+        &task(TASK_AUDIT_LOG_ARCHIVE, Map::new()),
+    )
+    .await
+    .expect("handler");
+
+    assert_eq!(*services.audit_archive.sent.lock().expect("lock"), 1);
+}
+
+#[tokio::test]
+async fn audit_log_gc_runs_once() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+
+    invoke(
+        &registry,
+        TASK_AUDIT_LOG_GC,
+        &task(TASK_AUDIT_LOG_GC, Map::new()),
+    )
+    .await
+    .expect("handler");
+
+    assert_eq!(*services.audit_log.gc.lock().expect("lock"), 1);
 }

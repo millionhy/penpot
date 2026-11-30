@@ -14,17 +14,20 @@ use db::Database;
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
 use pg::{
-    PgCronLock, PgDeleteObject, PgObjectsGc, PgSessionGc, PgStorageGcRepository, PgStorageGcTasks,
-    PgTaskRepository, PgTasksGc, PgWebhookRunner,
+    PgAuditTasks, PgCronLock, PgDeleteObject, PgObjectsGc, PgSessionGc, PgStorageGcRepository,
+    PgStorageGcTasks, PgTaskRepository, PgTasksGc, PgWebhookRunner,
 };
 use session::CookiePolicy;
 use storage::{FsStore, S3Config, S3Store, StorageGc};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use worker::{
-    penpot_cron_entries, penpot_registry, task_queue, CronScheduleConfig, CronScheduler,
-    Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue, Runner, RunnerConfig,
+    penpot_cron_entries, penpot_registry, task_queue, AuditArchiveSink, CronScheduleConfig,
+    CronScheduler, Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue, Runner,
+    RunnerConfig,
 };
+
+use crate::audit_archive::{DisabledAuditArchiveSink, NexusAuditArchiveSink};
 
 /// Queue name used by the general runner pool.
 const DEFAULT_QUEUE: &str = "default";
@@ -89,6 +92,17 @@ impl WorkerRuntime {
         let repository = Arc::new(PgTaskRepository::new(database.clone()));
         let queue = Arc::new(RedisTaskQueue::connect(config.redis_uri()).await?);
         let storage_gc = storage_gc_runner(config, database).await?;
+        let audit_enabled = audit_archive_enabled(config);
+        let audit_archive: Arc<dyn AuditArchiveSink> = if audit_enabled {
+            Arc::new(NexusAuditArchiveSink::new(
+                Arc::new(NexusAuditArchiveSink::transport()),
+                config.audit_log_archive_uri().unwrap_or_default(),
+                config.nexus_shared_key().unwrap_or_default(),
+                config.public_uri(),
+            ))
+        } else {
+            Arc::new(DisabledAuditArchiveSink)
+        };
         let registry = penpot_registry(PenpotTaskServices {
             sendmail: Arc::new(SmtpMailer::from_config(config)),
             delete_object: Arc::new(PgDeleteObject::new(database.clone())),
@@ -104,12 +118,14 @@ impl WorkerRuntime {
                 Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(config))),
             )),
             storage_gc: Arc::new(PgStorageGcTasks::new(storage_gc)),
+            audit_log: Arc::new(PgAuditTasks::new(database.clone())),
+            audit_archive,
         });
 
         let cron = CronScheduler::new(
             Arc::new(PgCronLock::new(database.clone())),
             registry.clone(),
-            penpot_cron_entries()?,
+            penpot_cron_entries(audit_enabled)?,
             CronScheduleConfig {
                 tenant: settings.tenant.clone(),
                 ..CronScheduleConfig::default()
@@ -185,6 +201,28 @@ impl WorkerRuntime {
     }
 }
 
+/// Whether the Nexus archive path has everything it needs.
+///
+/// The Clojure system registers both audit entries when `nexus` or
+/// `admin-console` is active. The nitrate branch is not ported yet, so this
+/// server enables the entries only for `nexus` with both a URI and a shared
+/// key. `admin-console` alone leaves them off instead of marking rows without
+/// shipping them.
+fn audit_archive_enabled(config: &Config) -> bool {
+    let nexus = config.flags().contains("nexus");
+    let admin = config.flags().contains("admin-console");
+    if admin && !nexus {
+        tracing::warn!("audit archive is disabled: the admin-console nitrate sink is not ported");
+    }
+    if nexus && (config.audit_log_archive_uri().is_none() || config.nexus_shared_key().is_none()) {
+        tracing::error!(
+            "audit archive is disabled: `nexus` needs both `audit-log-archive-uri` and \
+             `nexus-shared-key`"
+        );
+    }
+    nexus && config.audit_log_archive_uri().is_some() && config.nexus_shared_key().is_some()
+}
+
 /// Storage GC executor with the same file and S3 stores the HTTP side uses.
 async fn storage_gc_runner(
     config: &Config,
@@ -228,5 +266,24 @@ mod tests {
         assert_eq!(settings.queue(WEBHOOK_QUEUE), "acme:webhooks");
         assert_eq!(settings.default_parallelism, 4);
         assert_eq!(settings.webhook_parallelism, 1);
+    }
+
+    #[test]
+    fn audit_archive_requires_nexus_uri_and_shared_key() {
+        let complete = config(&[
+            ("PENPOT_FLAGS", "enable-nexus"),
+            ("PENPOT_AUDIT_LOG_ARCHIVE_URI", "https://nexus.test/audit"),
+            ("PENPOT_NEXUS_SHARED_KEY", "secret"),
+        ]);
+        assert!(audit_archive_enabled(&complete));
+
+        let missing_key = config(&[
+            ("PENPOT_FLAGS", "enable-nexus"),
+            ("PENPOT_AUDIT_LOG_ARCHIVE_URI", "https://nexus.test/audit"),
+        ]);
+        assert!(!audit_archive_enabled(&missing_key));
+
+        let admin_only = config(&[("PENPOT_FLAGS", "enable-admin-console")]);
+        assert!(!audit_archive_enabled(&admin_only));
     }
 }

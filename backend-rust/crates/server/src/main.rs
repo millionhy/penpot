@@ -13,6 +13,7 @@
 //! and cookie settings as the Clojure backend, and serves on port 6061 by
 //! default.
 
+mod audit_archive;
 mod worker_runtime;
 mod ws_runtime;
 

@@ -16,8 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     CronEntry, HandlerFailure, Result, SubmitOptions, Task, TaskRegistry, DEFAULT_MAX_RETRIES,
-    DEFAULT_PRIORITY, DEFAULT_QUEUE, TASK_OBJECTS_GC, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
-    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    DEFAULT_PRIORITY, DEFAULT_QUEUE, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_OBJECTS_GC,
+    TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC,
+    TASK_TASKS_GC,
 };
 
 /// Durable cron rows used to serialise one entry across nodes.
@@ -220,17 +221,19 @@ fn log_failure(entry: &str, failure: &HandlerFailure) {
     tracing::error!(entry, error = %failure.message(), "cron entry handler failed");
 }
 
-/// The six daily entries whose handlers exist in this workspace.
+/// The Penpot cron entries whose handlers exist in this workspace.
 ///
-/// `file-gc-scheduler`, `telemetry` and the two audit-log entries are left out
+/// The two audit entries run every five minutes, offset from each other, and
+/// are opt-in because the Clojure system only registers them when `nexus` or
+/// `admin-console` is active. `file-gc-scheduler` and `telemetry` are left out
 /// until their handlers are ported.
 ///
 /// # Errors
 ///
 /// Returns [`crate::WorkerError::InvalidCron`] if a literal fails to parse.
-pub fn penpot_cron_entries() -> Result<Vec<CronEntry>> {
+pub fn penpot_cron_entries(include_audit: bool) -> Result<Vec<CronEntry>> {
     const DAILY: &str = "0 0 0 * * ?";
-    [
+    let mut entries: Vec<CronEntry> = [
         TASK_SESSION_GC,
         TASK_OBJECTS_GC,
         TASK_STORAGE_GC_DELETED,
@@ -240,7 +243,20 @@ pub fn penpot_cron_entries() -> Result<Vec<CronEntry>> {
     ]
     .into_iter()
     .map(|task| CronEntry::new(task, DAILY, Map::new()))
-    .collect()
+    .collect::<Result<_>>()?;
+    if include_audit {
+        entries.push(CronEntry::new(
+            TASK_AUDIT_LOG_ARCHIVE,
+            "0 */5 * * * ?",
+            Map::new(),
+        )?);
+        entries.push(CronEntry::new(
+            TASK_AUDIT_LOG_GC,
+            "30 */5 * * * ?",
+            Map::new(),
+        )?);
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -416,7 +432,7 @@ mod tests {
 
     #[test]
     fn penpot_entries_cover_the_six_daily_tasks() {
-        let entries = penpot_cron_entries().unwrap();
+        let entries = penpot_cron_entries(false).unwrap();
         let names: Vec<_> = entries.iter().map(|entry| entry.task.as_str()).collect();
         assert_eq!(
             names,
@@ -432,5 +448,22 @@ mod tests {
         assert!(entries
             .iter()
             .all(|entry| entry.cron.as_str() == "0 0 0 * * ?"));
+    }
+
+    #[test]
+    fn audit_entries_are_opt_in_and_offset() {
+        let entries = penpot_cron_entries(true).unwrap();
+        let audit: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.task.as_str(),
+                    TASK_AUDIT_LOG_ARCHIVE | TASK_AUDIT_LOG_GC
+                )
+            })
+            .collect();
+        assert_eq!(audit.len(), 2);
+        assert_eq!(audit[0].cron.as_str(), "0 */5 * * * ?");
+        assert_eq!(audit[1].cron.as_str(), "30 */5 * * * ?");
     }
 }

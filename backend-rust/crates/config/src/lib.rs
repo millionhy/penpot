@@ -165,6 +165,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "audit-log-archive-uri",
+        kind: ValueKind::Str,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "auth-token-cookie-name",
         kind: ValueKind::Str,
         default: Some("auth-token"),
@@ -249,6 +255,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "nexus-shared-key",
+        kind: ValueKind::Str,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "profile-bounce-max-age",
         kind: ValueKind::Duration,
         default: Some("7d"),
@@ -300,6 +312,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         name: "secret-key",
         kind: ValueKind::Str,
         default: None,
+        required: false,
+    },
+    KeySpec {
+        name: "telemetry-uri",
+        kind: ValueKind::Str,
+        default: Some("https://telemetry.penpot.app/"),
         required: false,
     },
     KeySpec {
@@ -571,6 +589,22 @@ impl Config {
     #[must_use]
     pub fn telemetry_enabled(&self) -> bool {
         self.bool("telemetry-enabled").unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn telemetry_uri(&self) -> &str {
+        self.str("telemetry-uri")
+            .unwrap_or("https://telemetry.penpot.app/")
+    }
+
+    #[must_use]
+    pub fn audit_log_archive_uri(&self) -> Option<&str> {
+        self.str("audit-log-archive-uri")
+    }
+
+    #[must_use]
+    pub fn nexus_shared_key(&self) -> Option<&str> {
+        self.str("nexus-shared-key")
     }
 
     #[must_use]

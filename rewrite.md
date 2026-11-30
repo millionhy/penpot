@@ -5835,6 +5835,41 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.174 本轮（2026-12-01，第一百七十三批：backend-rust M76 审计归档与清理）
+
+- 目标：补上 M75 之后的两个维护任务，让 `audit_log` 不再只进不出。
+- 归档：`worker::audit` 新增 `AuditLogEvent`、`AuditArchiveSink` 与
+  `AuditLogTasks`。归档处理器按 128 行一批循环，发送成功才继续，
+  批间停 100ms；目标拒绝时立即停，行保持未归档。
+- 存储：`pg::PgAuditTasks` 在事务里用
+  `FOR UPDATE SKIP LOCKED` 取最老的未归档行，解码 props/context 后交给
+  sink，收到成功再写 `archived_at=now()`；发送失败回滚，不标行。
+  `audit-log-gc` 删除所有已归档行，与 Clojure 的
+  `DELETE ... WHERE archived_at IS NOT NULL` 一致。旧行的
+  `tracked_at`、`ip_addr`、props/context 为空时有回退值。
+- 发送端：`server::audit_archive::NexusAuditArchiveSink` 发
+  `application/transit+json`，带 `origin` 与
+  `x-shared-key: nexus <key>`，只有 204 才算成功；非 204 或网络错误
+  记日志并保留分块。配置侧新增 `audit-log-archive-uri`、
+  `nexus-shared-key`、`telemetry-uri` 三个键。
+- 安全边界：新增 `SsrfPolicy::unrestricted()`，只给部署配置的归档 URI
+  使用，对应 Clojure 的 `:skip-ssrf-check? true`；用户输入的 webhook
+  仍走原策略。
+- 排期：`penpot_cron_entries(include_audit)` 增加两条五分钟任务，
+  `audit-log-archive` 在 `0 */5`、`audit-log-gc` 在 `30 */5`。
+  只有 `nexus` flag 同时具备 URI 与共享 key 时才注册；仅
+  `admin-console` 时打警告并保持关闭，因为 nitrate 分支尚未移植。
+- 测试：worker 归档/GC 3 条、任务注册 2 条、cron 1 条；server
+  发送端 2 条与开关判定 1 条；pg 1 条 `#[ignore]` live（拒绝不标行、
+  接受后标行、GC 删除）。workspace 922 passed + 63 ignored；
+  fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：`admin-console`/nitrate 归档未实现；归档 HTTP 未对真实
+  Nexus 实跑；事务在 HTTP 调用期间持有行锁，行为与 Clojure 相同；
+  `file-gc-scheduler` 与 `telemetry` 仍无处理器。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

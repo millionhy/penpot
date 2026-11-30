@@ -12,6 +12,7 @@
 //! `task.props` is Transit JSON stored as JSONB. The worker does not touch
 //! Fressian file data (`PLAN.md` section 6).
 
+pub mod audit;
 pub mod cron;
 pub mod cron_runner;
 pub mod dispatcher;
@@ -23,6 +24,9 @@ pub mod runner;
 pub mod task;
 pub mod tasks;
 
+pub use audit::{
+    AuditArchiveSink, AuditLogEvent, AuditLogTasks, AUDIT_ARCHIVE_BATCH, AUDIT_ARCHIVE_PAUSE_MS,
+};
 pub use cron::{
     validate_penpot_entries, CronEntry, CronExpression, PENPOT_CRON_EXPRESSIONS,
     SQL_LOCK_SCHEDULED_TASK, SQL_UPSERT_CRON_TASK,
@@ -52,6 +56,7 @@ pub use task::{
 pub use tasks::{
     PENPOT_TASK_NAMES, SQL_OBJECTS_GC_DELETE_CHUNKS, SQL_OBJECTS_GC_UPLOAD_SESSIONS,
     SQL_SESSION_GC, SQL_TASKS_GC, SQL_WEBHOOK_DELIVERY, SQL_WEBHOOK_ERROR, SQL_WEBHOOK_SUCCESS,
-    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
-    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
+    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
 };

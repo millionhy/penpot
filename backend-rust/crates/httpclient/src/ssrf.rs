@@ -52,6 +52,7 @@ impl std::error::Error for SsrfBlocked {}
 pub struct SsrfPolicy {
     allowed_hosts: BTreeSet<String>,
     extra_blocked_cidrs: Vec<Cidr4>,
+    unrestricted: bool,
 }
 
 impl SsrfPolicy {
@@ -70,6 +71,20 @@ impl SsrfPolicy {
                 .iter()
                 .filter_map(|cidr| Cidr4::parse(cidr))
                 .collect(),
+            unrestricted: false,
+        }
+    }
+
+    /// A policy for operator-owned endpoints such as the audit archive.
+    ///
+    /// The Clojure archive task sends with `:skip-ssrf-check? true` because
+    /// the URI comes from deployment configuration, not from a request. This
+    /// policy keeps that behaviour explicit; never use it for user input.
+    #[must_use]
+    pub fn unrestricted() -> Self {
+        Self {
+            unrestricted: true,
+            ..Self::default()
         }
     }
 
@@ -113,6 +128,9 @@ impl SsrfPolicy {
             .host_str()
             .ok_or_else(|| SsrfBlocked::new("url host is missing"))?;
         if self.allows_host(host_text) {
+            return Ok(Vec::new());
+        }
+        if self.allowed_hosts.is_empty() && self.unrestricted {
             return Ok(Vec::new());
         }
 

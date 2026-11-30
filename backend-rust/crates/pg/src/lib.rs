@@ -51,6 +51,7 @@ use uuid::Uuid;
 
 mod access_token;
 mod audit;
+mod audit_tasks;
 mod comment;
 mod cron;
 mod dashboard;
@@ -79,6 +80,7 @@ mod webhook_store;
 
 pub use access_token::PgAccessTokenSettingsStore;
 pub use audit::PgAuditStore;
+pub use audit_tasks::PgAuditTasks;
 pub use comment::PgCommentStore;
 pub use cron::PgCronLock;
 pub use dashboard::PgDashboardStore;

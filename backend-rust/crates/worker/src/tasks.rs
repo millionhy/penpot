@@ -18,9 +18,13 @@ pub const TASK_STORAGE_PENDING_GC: &str = "storage-pending-gc";
 pub const TASK_STORAGE_GC_TOUCHED: &str = "storage-gc-touched";
 /// Delete tombstoned storage rows and their blobs.
 pub const TASK_STORAGE_GC_DELETED: &str = "storage-gc-deleted";
+/// Ship unarchived audit-log rows to the configured archive endpoint.
+pub const TASK_AUDIT_LOG_ARCHIVE: &str = "audit-log-archive";
+/// Delete audit-log rows already marked as archived.
+pub const TASK_AUDIT_LOG_GC: &str = "audit-log-gc";
 
 /// Handlers that do not require the Fressian file-data layer.
-pub const PENPOT_TASK_NAMES: [&str; 9] = [
+pub const PENPOT_TASK_NAMES: [&str; 11] = [
     TASK_SENDMAIL,
     TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
@@ -30,6 +34,8 @@ pub const PENPOT_TASK_NAMES: [&str; 9] = [
     TASK_STORAGE_PENDING_GC,
     TASK_STORAGE_GC_TOUCHED,
     TASK_STORAGE_GC_DELETED,
+    TASK_AUDIT_LOG_ARCHIVE,
+    TASK_AUDIT_LOG_GC,
 ];
 
 /// Delete old task rows. The service binds a PostgreSQL interval.

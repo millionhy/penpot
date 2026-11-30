@@ -1394,8 +1394,13 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 杀掉 pub/sub 客户端后监听会退避重连并重开主题；用例要
 `PENPOT_TEST_REDIS_KILL=1` 且串行跑。M75 补了前端事件采集命令
 `push-audit-events`：按 Clojure schema 校验后写 `audit_log`，
-`audit-log` 与 `telemetry` 两种行分开生成。下一步是浏览器两标签页联调
-（需要 PG 与前端 dev server）。
+`audit-log` 与 `telemetry` 两种行分开生成。M76 补了审计维护链路：
+`audit-log-archive` 在事务里按 128 行取未归档分块，交给 Nexus sink
+发送，204 后才写 `archived_at`；目标拒绝时保留原行。
+`audit-log-gc` 删除已归档行。两条 cron 只在 `nexus` 且 URI 与共享 key
+都齐备时注册；`admin-console` 的 nitrate 分支尚未移植。下一步可补
+`telemetry` 事件批量发送，或浏览器两标签页联调（需要 PG 与前端 dev
+server）。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
