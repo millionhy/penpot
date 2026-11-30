@@ -42,6 +42,9 @@
 //! M65 adds `create-file-media-object-from-url`, which downloads a remote
 //! image through the SSRF-checked binary transport and then stores it the
 //! same way.
+//! M66 adds the first half of the chunked upload: `create-upload-session`
+//! inserts an `upload_session` row and `upload-chunk` reserves one
+//! `(session, index)` slot, stores the chunk and links the object.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -80,6 +83,16 @@ pub const FILE_NAME_MAX: usize = 250;
 
 /// `media-max-file-size` default from `app.config` (30 MiB).
 pub const DEFAULT_MEDIA_MAX_FILE_SIZE: usize = 30 * 1024 * 1024;
+
+/// `quotes-upload-chunks-per-session` default from `app.config`.
+pub const DEFAULT_MAX_CHUNKS_PER_SESSION: i32 = 20;
+
+/// `upload-max-chunk-size` default from `app.config` (30 MiB).
+pub const DEFAULT_UPLOAD_MAX_CHUNK_SIZE: usize = 30 * 1024 * 1024;
+
+/// `ct/in-future {:hours 1}` of `upload-chunk`: the chunk object stays
+/// touched for an hour so storage GC does not race the link.
+const CHUNK_TOUCH_AHEAD_MS: i64 = 60 * 60 * 1000;
 
 /// Which `file_data.backend` column holds the main blob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +194,23 @@ pub struct FileMediaObjectRow {
     pub thumbnail_id: Option<Uuid>,
 }
 
+/// Outcome of reserving one `(session, index)` chunk slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkReservation {
+    /// The slot is reserved. `index` is the normalized chunk index.
+    Reserved { total_chunks: i32, index: i32 },
+    /// No session with that id belongs to the caller.
+    SessionNotFound,
+    /// The session was already consumed.
+    Consumed,
+    /// The index is outside `0..total_chunks`.
+    IndexOutOfRange { total_chunks: i32 },
+    /// The declared size exceeds `upload-max-chunk-size`.
+    TooLarge,
+    /// The slot already holds a chunk or an in-flight reservation.
+    AlreadyExists,
+}
+
 /// Reads one `storage_object` blob by id.
 #[async_trait::async_trait]
 pub trait FileBlobStore: Send + Sync {
@@ -213,6 +243,15 @@ pub trait FileMediaStore: Send + Sync {
         &self,
         content: Vec<u8>,
         content_type: &str,
+    ) -> Result<Uuid, String>;
+
+    /// Store one chunked-upload chunk in the `upload-session` bucket. Chunks
+    /// never deduplicate and keep an explicit touched-at.
+    async fn put_upload_chunk(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        touched_at_ms: i64,
     ) -> Result<Uuid, String>;
 }
 
@@ -449,6 +488,37 @@ pub trait FileStore: Send + Sync {
         now_ms: i64,
     ) -> Result<Option<FileMediaObjectRow>, Cause>;
 
+    /// Insert one `upload_session` row.
+    async fn create_upload_session(
+        &self,
+        id: Uuid,
+        profile_id: Uuid,
+        total_chunks: i32,
+    ) -> Result<(), Cause>;
+
+    /// Lock the session row, run the chunk validations and insert a mapping
+    /// with a NULL object id, all in one transaction.
+    async fn reserve_upload_chunk(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+        index: i64,
+        size: i64,
+        max_chunk_size: usize,
+    ) -> Result<ChunkReservation, Cause>;
+
+    /// Point a reserved slot at `object_id`. `false` when the slot vanished
+    /// because the session was consumed or purged.
+    async fn link_upload_chunk(
+        &self,
+        session_id: Uuid,
+        index: i32,
+        object_id: Uuid,
+    ) -> Result<bool, Cause>;
+
+    /// Drop one reservation after a failed chunk write.
+    async fn delete_upload_chunk(&self, session_id: Uuid, index: i32) -> Result<(), Cause>;
+
     /// One live `file_data` fragment row.
     async fn file_fragment(
         &self,
@@ -508,6 +578,8 @@ pub struct FileCommands {
     image_transport: Option<Arc<dyn BinaryTransport>>,
     public_uri: String,
     media_max_file_size: usize,
+    max_chunks_per_session: i32,
+    upload_max_chunk_size: usize,
     enabled_features: BTreeSet<String>,
     clock: Clock,
 }
@@ -530,6 +602,8 @@ impl FileCommands {
             image_transport: None,
             public_uri: "http://localhost:3449".to_owned(),
             media_max_file_size: DEFAULT_MEDIA_MAX_FILE_SIZE,
+            max_chunks_per_session: DEFAULT_MAX_CHUNKS_PER_SESSION,
+            upload_max_chunk_size: DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
             enabled_features: config::enabled_features(&config::FlagSet::default()),
             clock: Arc::new(system_now_ms),
         }
@@ -570,6 +644,15 @@ impl FileCommands {
         self
     }
 
+    /// Override `quotes-upload-chunks-per-session` and
+    /// `upload-max-chunk-size`; tests use small values.
+    #[must_use]
+    pub fn with_upload_limits(mut self, max_chunks: i32, max_chunk_size: usize) -> Self {
+        self.max_chunks_per_session = max_chunks;
+        self.upload_max_chunk_size = max_chunk_size;
+        self
+    }
+
     /// Globally enabled file features, used by `get-file` compatibility checks.
     #[must_use]
     pub fn with_enabled_features(mut self, features: BTreeSet<String>) -> Self {
@@ -588,6 +671,7 @@ impl FileCommands {
     pub fn register(&self, registry: &mut Registry) {
         self.register_thumbnail_writes(registry);
         self.register_media_writes(registry);
+        self.register_chunked_upload(registry);
 
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
@@ -863,6 +947,42 @@ impl FileCommands {
                 ParamSpec::required("is-local", ParamKind::Bool),
                 ParamSpec::required("url", ParamKind::Uri),
                 ParamSpec::optional("name", ParamKind::Str),
+            ])),
+        );
+    }
+
+    /// `create-upload-session` and `upload-chunk` (M66).
+    fn register_chunked_upload(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let max_chunks = self.max_chunks_per_session;
+        registry.register(
+            Command::new("create-upload-session", move |ctx| {
+                create_upload_session(Arc::clone(&store), max_chunks, ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "total-chunks",
+                ParamKind::Int,
+            )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let media_store = self.media_store.clone();
+        let clock = Arc::clone(&self.clock);
+        let max_chunk_size = self.upload_max_chunk_size;
+        registry.register(
+            Command::new("upload-chunk", move |ctx| {
+                upload_chunk(
+                    Arc::clone(&store),
+                    media_store.clone(),
+                    Arc::clone(&clock),
+                    max_chunk_size,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("session-id", ParamKind::Uuid),
+                ParamSpec::required("index", ParamKind::Int),
+                ParamSpec::required("content", ParamKind::Any),
             ])),
         );
     }
@@ -1997,6 +2117,187 @@ fn media_write_failed(error: String) -> Cause {
         "media-storage-write-failed",
         Some(&format!("the media object could not be stored: {error}")),
     )
+}
+
+/// One chunk part of a `multipart/form-data` request.
+struct ChunkUpload {
+    size: i64,
+    /// `:mtype` is optional in `media.v/schema:upload`.
+    mtype: Option<String>,
+    bytes: Vec<u8>,
+}
+
+fn parse_chunk_upload(value: Option<&Value>) -> Result<ChunkUpload, Cause> {
+    let Some(upload) = value.and_then(Value::as_map) else {
+        return Err(params_validation());
+    };
+    let Some(filename) = upload.get_kw("filename").and_then(Value::as_str) else {
+        return Err(params_validation());
+    };
+    if filename.is_empty() {
+        return Err(params_validation());
+    }
+    let Some(size) = upload.get_kw("size").and_then(Value::as_i64) else {
+        return Err(params_validation());
+    };
+    if size < 0 {
+        return Err(params_validation());
+    }
+    let Some(Value::Binary(bytes)) = upload.get_kw("path") else {
+        return Err(params_validation());
+    };
+    Ok(ChunkUpload {
+        size,
+        mtype: upload
+            .get_kw("mtype")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        bytes: bytes.clone(),
+    })
+}
+
+/// `::create-upload-session`: insert one ephemeral session row.
+fn create_upload_session(
+    store: Arc<dyn FileStore>,
+    max_chunks: i32,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let Some(Value::Integer(total_chunks)) = ctx.param("total-chunks") else {
+            return Err(params_validation());
+        };
+        let total_chunks = *total_chunks;
+        if total_chunks < 1 {
+            return Err(params_validation());
+        }
+        let Ok(total_chunks) = i32::try_from(total_chunks) else {
+            return Err(max_quote_reached(max_chunks));
+        };
+        if total_chunks > max_chunks {
+            return Err(max_quote_reached(max_chunks));
+        }
+        let session_id = Uuid::new_v4();
+        store
+            .create_upload_session(session_id, profile_id, total_chunks)
+            .await?;
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("session-id"),
+            Value::Uuid(session_id),
+        )])))
+    })
+}
+
+fn max_quote_reached(max_chunks: i32) -> Cause {
+    cause(
+        "restriction",
+        "max-quote-reached",
+        Some(&format!(
+            "total-chunks exceeds the limit of {max_chunks} chunks per session"
+        )),
+    )
+}
+
+/// `::upload-chunk`: reserve one slot, store the chunk and link the object.
+fn upload_chunk(
+    store: Arc<dyn FileStore>,
+    media_store: Option<Arc<dyn FileMediaStore>>,
+    clock: Clock,
+    max_chunk_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let session_id = required_uuid(&ctx, "session-id")?;
+        let Some(Value::Integer(index)) = ctx.param("index") else {
+            return Err(params_validation());
+        };
+        let upload = parse_chunk_upload(ctx.param("content"))?;
+        let Some(media_store) = media_store else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("media storage is not configured"),
+            ));
+        };
+        let index = match store
+            .reserve_upload_chunk(session_id, profile_id, *index, upload.size, max_chunk_size)
+            .await?
+        {
+            ChunkReservation::Reserved { index, .. } => index,
+            ChunkReservation::SessionNotFound => {
+                return Err(cause(
+                    "not-found",
+                    "object-not-found",
+                    Some("upload session not found"),
+                ));
+            }
+            ChunkReservation::Consumed => {
+                return Err(cause(
+                    "not-found",
+                    "object-not-found",
+                    Some("upload session already consumed"),
+                ));
+            }
+            ChunkReservation::IndexOutOfRange { total_chunks } => {
+                return Err(cause(
+                    "validation",
+                    "invalid-chunk-index",
+                    Some(&format!(
+                        "chunk index is out of range for a session with {total_chunks} chunks"
+                    )),
+                ));
+            }
+            ChunkReservation::TooLarge => {
+                return Err(cause(
+                    "validation",
+                    "chunk-too-large",
+                    Some("chunk size exceeds the maximum allowed"),
+                ));
+            }
+            ChunkReservation::AlreadyExists => {
+                return Err(cause(
+                    "validation",
+                    "chunk-already-exists",
+                    Some("chunk already uploaded for this session and index"),
+                ));
+            }
+        };
+
+        let mtype = upload
+            .mtype
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".to_owned());
+        let touched_at = clock().saturating_add(CHUNK_TOUCH_AHEAD_MS);
+        let object_id = match media_store
+            .put_upload_chunk(upload.bytes, &mtype, touched_at)
+            .await
+        {
+            Ok(object_id) => object_id,
+            Err(error) => {
+                store.delete_upload_chunk(session_id, index).await?;
+                return Err(cause(
+                    "internal",
+                    "media-storage-write-failed",
+                    Some(&format!("the chunk could not be stored: {error}")),
+                ));
+            }
+        };
+        if !store
+            .link_upload_chunk(session_id, index, object_id)
+            .await?
+        {
+            return Err(cause(
+                "not-found",
+                "object-not-found",
+                Some("upload session no longer available"),
+            ));
+        }
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("session-id"), Value::Uuid(session_id)),
+            (Value::kw("index"), Value::Integer(i64::from(index))),
+        ])))
+    })
 }
 
 /// `::clone-file-media-object`: copy one media row into the target file.

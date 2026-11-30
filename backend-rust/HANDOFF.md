@@ -79,6 +79,8 @@
 
 | 阶段 B（M65） | **M65 ✅（2026-11-30）**：媒体 URL 导入。`create-file-media-object-from-url` 参数 `file-id`/`is-local`/`url`/可选 `name`（缺省 `unknown`，≤250）；先验编辑关系与未软删文件，再下载并复用 M64 的图片处理与落库。`httpclient` 新增 `BinaryTransport`/`FetchRequest`/`FetchResponse`：GET 跟随最多 3 跳，每跳重走 `SsrfPolicy` 并钉住地址，body 按上限流式截断。下载校验 2xx、`content-length`（缺回 `unknown-size`）、`content-type`（仅五种图片）与大小上限，实收字节少于声明回 `mismatch-write-size`，多出按声明丢弃；`truncate-after-eof` 覆盖 PNG/JPEG/GIF/WebP，缺标记回 `invalid-image`。M64 的写桶+插行提成 `persist_file_media_object` 供两条命令共用。`httpclient` 4 条 + rpc 3 条 + `media` 3 条；workspace 876 passed + 56 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.163。已知偏差：单跳 30 秒超时、climit/重试/审计/webhook 与 quotes 配额未接，`content-type` 精确匹配 |
 
+| 阶段 B（M66） | **M66 ✅（2026-11-30）**：分块上传前半段。`create-upload-session` 收 `total-chunks`（≥1，超过 `quotes-upload-chunks-per-session` 回 `max-quote-reached`）并插入 `upload_session`；`upload-chunk` 收 `session-id`/`index`/multipart `content`，`reserve_upload_chunk` 单事务 `FOR UPDATE` 锁会话后判归属、消费状态、索引范围、`upload-max-chunk-size` 与槽位占用，插入 `object_id = NULL` 占位行；随后 `put_upload_chunk` 写 `upload-session` 桶（不去重、`touched_at` +1h），`link_upload_chunk` 绑定对象，写入失败或绑定抛错删占位，绑定 0 行回 `object-not-found`。`FileCommands::with_upload_limits` 注入 20 / 30 MiB 缺省值；无新迁移。rpc 5 条 + pg live 1 条 `#[ignore]`；workspace 881 passed + 57 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.164。已知偏差：`upload-sessions-per-profile` 配额、climit/审计/webhook 未接，`assemble-file-media-object` 待下一批 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

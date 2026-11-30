@@ -21,7 +21,7 @@ use pg::{
     PgStorageGcRepository, PgStorageRepository, PgTaskRepository, PgTasksGc, PgWebhookRunner,
 };
 use rpc::auth::{AccessTokenStore, SessionStore};
-use rpc::commands::files::FileStore;
+use rpc::commands::files::{ChunkReservation, FileStore};
 use rpc::commands::projects::ProjectStore;
 use rpc::commands::viewer::{ViewerGrant, ViewerStore};
 use sqlx::Row;
@@ -2266,6 +2266,90 @@ async fn upload_media_insert_touches_file_metadata_and_rejects_deleted_files() {
         .await
         .expect("deleted file")
         .is_none());
+
+    cleanup_clone_media_fixture(&database, &fixture).await;
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn upload_session_reserves_links_and_guards_every_slot() {
+    let database = database();
+    let fixture = seed_clone_media_fixture(&database).await;
+    let store = PgFileStore::new(database.clone());
+    let session = Uuid::new_v4();
+
+    store
+        .create_upload_session(session, fixture.profile, 2)
+        .await
+        .expect("insert session");
+    assert_eq!(
+        store
+            .reserve_upload_chunk(session, fixture.profile, 0, 10, 1024)
+            .await
+            .expect("reserve"),
+        ChunkReservation::Reserved {
+            total_chunks: 2,
+            index: 0
+        }
+    );
+    assert!(store
+        .link_upload_chunk(session, 0, fixture.storage)
+        .await
+        .expect("link"));
+
+    assert_eq!(
+        store
+            .reserve_upload_chunk(session, fixture.profile, 0, 10, 1024)
+            .await
+            .expect("duplicate"),
+        ChunkReservation::AlreadyExists
+    );
+    assert_eq!(
+        store
+            .reserve_upload_chunk(session, fixture.profile, 2, 10, 1024)
+            .await
+            .expect("out of range"),
+        ChunkReservation::IndexOutOfRange { total_chunks: 2 }
+    );
+    assert_eq!(
+        store
+            .reserve_upload_chunk(session, fixture.profile, 1, 4096, 1024)
+            .await
+            .expect("too large"),
+        ChunkReservation::TooLarge
+    );
+    assert_eq!(
+        store
+            .reserve_upload_chunk(session, Uuid::new_v4(), 1, 10, 1024)
+            .await
+            .expect("other profile"),
+        ChunkReservation::SessionNotFound
+    );
+
+    sqlx::query("UPDATE upload_session SET deleted_at = now() WHERE id = $1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("consume session");
+    assert_eq!(
+        store
+            .reserve_upload_chunk(session, fixture.profile, 1, 10, 1024)
+            .await
+            .expect("consumed"),
+        ChunkReservation::Consumed
+    );
+
+    sqlx::query("DELETE FROM upload_session_chunk WHERE session_id = $1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("cleanup chunks");
+    sqlx::query("DELETE FROM upload_session WHERE id = $1")
+        .bind(session)
+        .execute(database.pool())
+        .await
+        .expect("cleanup session");
 
     cleanup_clone_media_fixture(&database, &fixture).await;
     database.close().await;

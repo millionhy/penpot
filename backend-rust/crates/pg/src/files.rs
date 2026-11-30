@@ -23,8 +23,8 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
-    DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow,
-    FileLibraryCounts, FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore,
+    ChunkReservation, DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow,
+    FileInfoRow, FileLibraryCounts, FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore,
     ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome,
 };
 use rpc::commands::projects::RoleFlags;
@@ -253,6 +253,34 @@ const SQL_TOUCH_FILE_METADATA: &str = "UPDATE file \
         SET modified_at = to_timestamp($2::bigint::double precision / 1000.0), \
             has_media_trimmed = false \
       WHERE id = $1";
+
+/// `db/insert! :upload-session` of `create-upload-session` (M66).
+const SQL_INSERT_UPLOAD_SESSION: &str =
+    "INSERT INTO upload_session (id, profile_id, total_chunks) VALUES ($1, $2, $3)";
+
+/// `db/get ... :for-update true` of `check-upload-chunk-slot`.
+const SQL_LOCK_UPLOAD_SESSION: &str = "SELECT total_chunks, \
+            (deleted_at IS NOT NULL) AS consumed \
+       FROM upload_session \
+      WHERE id = $1 AND profile_id = $2 \
+        FOR UPDATE";
+
+const SQL_UPLOAD_CHUNK_SLOT: &str =
+    "SELECT 1 FROM upload_session_chunk WHERE session_id = $1 AND chunk_index = $2";
+
+const SQL_INSERT_UPLOAD_CHUNK_SLOT: &str =
+    "INSERT INTO upload_session_chunk (session_id, object_id, chunk_index) VALUES ($1, NULL, $2)";
+
+/// `sql:link-upload-session-chunk`.
+const SQL_LINK_UPLOAD_CHUNK: &str = "UPDATE upload_session_chunk \
+        SET object_id = $1 \
+      WHERE session_id = $2 \
+        AND chunk_index = $3 \
+        AND object_id IS NULL";
+
+/// Drop one reservation after a failed chunk write.
+const SQL_DELETE_UPLOAD_CHUNK: &str =
+    "DELETE FROM upload_session_chunk WHERE session_id = $1 AND chunk_index = $2";
 
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
@@ -985,6 +1013,108 @@ impl FileStore for PgFileStore {
             .map_err(db::map_sqlx)?;
         tx.commit().await.map_err(db::map_sqlx)?;
         media_object_from_row(row).map(Some)
+    }
+
+    async fn create_upload_session(
+        &self,
+        id: Uuid,
+        profile_id: Uuid,
+        total_chunks: i32,
+    ) -> Result<(), Cause> {
+        sqlx::query(SQL_INSERT_UPLOAD_SESSION)
+            .bind(id)
+            .bind(profile_id)
+            .bind(total_chunks)
+            .execute(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn reserve_upload_chunk(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+        index: i64,
+        size: i64,
+        max_chunk_size: usize,
+    ) -> Result<ChunkReservation, Cause> {
+        let mut tx = self.database.begin().await?;
+        let Some(row) = sqlx::query(SQL_LOCK_UPLOAD_SESSION)
+            .bind(session_id)
+            .bind(profile_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?
+        else {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(ChunkReservation::SessionNotFound);
+        };
+        let total_chunks: i32 = row.try_get("total_chunks").map_err(db::map_sqlx)?;
+        let consumed: bool = row.try_get("consumed").map_err(db::map_sqlx)?;
+        if consumed {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(ChunkReservation::Consumed);
+        }
+        let Some(index) = i32::try_from(index)
+            .ok()
+            .filter(|index| (0..total_chunks).contains(index))
+        else {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(ChunkReservation::IndexOutOfRange { total_chunks });
+        };
+        let max_size = i64::try_from(max_chunk_size).unwrap_or(i64::MAX);
+        if size > max_size {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(ChunkReservation::TooLarge);
+        }
+        let occupied = sqlx::query(SQL_UPLOAD_CHUNK_SLOT)
+            .bind(session_id)
+            .bind(index)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if occupied.is_some() {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(ChunkReservation::AlreadyExists);
+        }
+        sqlx::query(SQL_INSERT_UPLOAD_CHUNK_SLOT)
+            .bind(session_id)
+            .bind(index)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(ChunkReservation::Reserved {
+            total_chunks,
+            index,
+        })
+    }
+
+    async fn link_upload_chunk(
+        &self,
+        session_id: Uuid,
+        index: i32,
+        object_id: Uuid,
+    ) -> Result<bool, Cause> {
+        let result = sqlx::query(SQL_LINK_UPLOAD_CHUNK)
+            .bind(object_id)
+            .bind(session_id)
+            .bind(index)
+            .execute(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn delete_upload_chunk(&self, session_id: Uuid, index: i32) -> Result<(), Cause> {
+        sqlx::query(SQL_DELETE_UPLOAD_CHUNK)
+            .bind(session_id)
+            .bind(index)
+            .execute(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
     }
 
     async fn file_fragment(

@@ -5552,6 +5552,45 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.164 本轮（2026-11-30，第一百六十三批：backend-rust M66 分块上传会话）
+
+- 目标：补 `create-upload-session` 与 `upload-chunk`，建立分块上传的前
+  半段（会话、分片落桶与槽位绑定）；`assemble-file-media-object` 留到
+  下一批。
+- 参数：`create-upload-session` 只要 `total-chunks`（≥1，超过
+  `quotes-upload-chunks-per-session`（默认 20）回
+  `restriction/max-quote-reached`）；`upload-chunk` 要 `session-id`、
+  `index`（整数，负数也接受，随后判越界）与 multipart `content`
+  （`filename`、`size`、可选 `mtype`、`path`）。
+- 槽位：`reserve_upload_chunk` 单事务 `FOR UPDATE` 锁会话行，依次判
+  会话存在且属于当前 profile、未被消费、索引在 `0..total_chunks`、声明
+  大小不超过 `upload-max-chunk-size`（默认 30 MiB）、槽位未被占用，再插
+  入 `object_id = NULL` 的占位行。错误码沿用参考实现：
+  `invalid-chunk-index`、`chunk-too-large`、`chunk-already-exists`；
+  未知会话与已消费会话回 `not-found/object-not-found`（参考实现对未知
+  会话会因空指针回 500，这里改成显式 404）。
+- 落桶：`FileMediaStore::put_upload_chunk` 写 `upload-session` 桶，不
+  参与去重，`touched_at` 取命令时钟 +1 小时
+  （`ct/in-future {:hours 1}`）。写入失败或绑定抛错时删掉占位行，客户端
+  可在同一会话重试该索引；绑定影响 0 行（会话被并发消费或清理）回
+  `object-not-found`，对象留给 touched-gc。
+- 数据库：`FileStore` 新增 `create_upload_session`、
+  `reserve_upload_chunk`、`link_upload_chunk`、`delete_upload_chunk`；
+  `upload_session` 与 `upload_session_chunk` 沿用既有 DDL，没有新迁移。
+- 配置：`FileCommands::with_upload_limits` 读
+  `quotes-upload-chunks-per-session` 与 `upload-max-chunk-size`；
+  `server` 从 `Config` 注入，缺省 20 与 30 MiB。
+- 测试：rpc 5 条（会话上限与插入、分片落桶与绑定、五种槽位错误、存储
+  失败删占位、绑定丢失回 404）；`pg/tests/live.rs` 新增 1 条
+  `#[ignore]`（预留、绑定、重复、越界、超限、他人会话、已消费）；
+  workspace 881 passed + 57 ignored；fmt 与 clippy 通过。
+- 已知偏差：`quotes/upload-sessions-per-profile` 配额、climit、审计/
+  webhook 未接；`assemble-file-media-object` 与对象 GC 的端到端仍未接；
+  `upload-chunk` 不要求 `content-type` 是图片（参考实现也不要求）。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

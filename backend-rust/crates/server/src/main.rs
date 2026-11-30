@@ -19,6 +19,7 @@ use std::io::{Error as IoError, ErrorKind};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use config::Config;
 use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
@@ -34,7 +35,10 @@ use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::environment::EnvironmentCommands;
-use rpc::commands::files::{FileBlobStore, FileCommands, FileMediaStore};
+use rpc::commands::files::{
+    FileBlobStore, FileCommands, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
+    DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
+};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
 use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
@@ -529,6 +533,16 @@ fn register_file_commands(
     .with_image_transport(Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(
         config,
     ))))
+    .with_upload_limits(
+        config
+            .i64("quotes-upload-chunks-per-session")
+            .and_then(|value| i32::try_from(value).ok())
+            .unwrap_or(DEFAULT_MAX_CHUNKS_PER_SESSION),
+        config
+            .i64("upload-max-chunk-size")
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(DEFAULT_UPLOAD_MAX_CHUNK_SIZE),
+    )
     .with_public_uri(config.public_uri())
     .with_enabled_features(config::enabled_features(config.flags()))
     .register(registry);
@@ -620,6 +634,29 @@ impl FileMediaStore for StorageFileBlobs {
     ) -> Result<Uuid, String> {
         self.put_media(Bucket::FileMediaObject, content, content_type)
             .await
+    }
+
+    async fn put_upload_chunk(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        touched_at_ms: i64,
+    ) -> Result<Uuid, String> {
+        let touched_at = DateTime::<Utc>::from_timestamp_millis(touched_at_ms)
+            .ok_or_else(|| format!("invalid chunk touched-at {touched_at_ms}"))?;
+        let content = Content::bytes(content);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::UploadSession, content_type).with_hash(hash);
+        let params = PutParams::new(content, metadata)
+            .touched_at(Some(touched_at))
+            .deduplicate(false);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
     }
 }
 

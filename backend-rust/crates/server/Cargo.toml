@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+chrono.workspace = true
 config = { path = "../config" }
 db = { path = "../db" }
 httpclient = { path = "../httpclient" }
