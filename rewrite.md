@@ -5682,6 +5682,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.168 本轮（2026-11-30，第一百六十七批：backend-rust M70 cron 排期与存储 GC 任务）
+
+- 目标：补齐 worker 运行时的另一半：按 Quartz 表排期，并让
+  `storage-gc-deleted` / `storage-gc-touched` / `storage-pending-gc`
+  三类维护任务真正有处理器。
+- 排期：新增 `worker::CronScheduler`。启动时把六条日任务写进
+  `scheduled_task`（`on conflict do nothing`，与 Clojure 一致），
+  之后按 `next_after_local` 计算下一次触发；每个到期项在
+  `SELECT ... FOR UPDATE SKIP LOCKED` 的行锁下直接调用已注册
+  处理器，跑完提交并推进下一次。多副本只有一个节点能拿到行。
+- 处理器：`worker::StorageGcTasks` 一个 trait 三个方法，注册
+  `storage-pending-gc`、`storage-gc-touched`（读 `skip-delay`
+  prop）、`storage-gc-deleted`；`penpot_registry` 从 6 条扩到
+  9 条，`PENPOT_TASK_NAMES` 与 Clojure registry 契约测试同步。
+- 适配：`pg` 新增 `PgCronLock`（行锁事务、把 `statement_timeout`
+  与 `idle_in_transaction_session_timeout` 置 0）与
+  `PgStorageGcTasks`（复用 `storage::StorageGc` 的三阶段执行器）。
+  `server` 按 HTTP 同样的 FS/S3 存储装配 GC 执行器，并把 cron
+  循环放进同一个关闭信号。
+- 测试：worker 6 条 cron 单测（正常执行并释放、别处持锁跳过、
+  处理器失败仍释放、无处理器报告、ensure 写行、六条日任务表）；
+  handler 单测扩到 14 条；pg 新增 1 条 `#[ignore]` live 用例，
+  验证同一行在第一个节点持锁时第二个节点拿不到。workspace
+  900 passed + 61 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：`file-gc-scheduler`、`telemetry` 与两条 audit-log
+  任务没有处理器，未进排期表；cron 任务在线程里运行，Ctrl-C
+  只停循环，不打断已在跑的那一次。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

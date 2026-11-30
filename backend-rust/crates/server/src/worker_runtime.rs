@@ -13,13 +13,17 @@ use config::Config;
 use db::Database;
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
-use pg::{PgDeleteObject, PgObjectsGc, PgSessionGc, PgTaskRepository, PgTasksGc, PgWebhookRunner};
+use pg::{
+    PgCronLock, PgDeleteObject, PgObjectsGc, PgSessionGc, PgStorageGcRepository, PgStorageGcTasks,
+    PgTaskRepository, PgTasksGc, PgWebhookRunner,
+};
 use session::CookiePolicy;
+use storage::{FsStore, S3Config, S3Store, StorageGc};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use worker::{
-    penpot_registry, task_queue, Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue,
-    Runner, RunnerConfig,
+    penpot_cron_entries, penpot_registry, task_queue, CronScheduleConfig, CronScheduler,
+    Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue, Runner, RunnerConfig,
 };
 
 /// Queue name used by the general runner pool.
@@ -84,6 +88,7 @@ impl WorkerRuntime {
         let settings = RuntimeSettings::from_config(config);
         let repository = Arc::new(PgTaskRepository::new(database.clone()));
         let queue = Arc::new(RedisTaskQueue::connect(config.redis_uri()).await?);
+        let storage_gc = storage_gc_runner(config, database).await?;
         let registry = penpot_registry(PenpotTaskServices {
             sendmail: Arc::new(SmtpMailer::from_config(config)),
             delete_object: Arc::new(PgDeleteObject::new(database.clone())),
@@ -98,7 +103,18 @@ impl WorkerRuntime {
                 database.clone(),
                 Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(config))),
             )),
+            storage_gc: Arc::new(PgStorageGcTasks::new(storage_gc)),
         });
+
+        let cron = CronScheduler::new(
+            Arc::new(PgCronLock::new(database.clone())),
+            registry.clone(),
+            penpot_cron_entries()?,
+            CronScheduleConfig {
+                tenant: settings.tenant.clone(),
+                ..CronScheduleConfig::default()
+            },
+        );
 
         let dispatcher = Dispatcher::new(
             Arc::clone(&repository),
@@ -110,7 +126,14 @@ impl WorkerRuntime {
         );
 
         let mut handles =
-            Vec::with_capacity(2 + settings.default_parallelism + settings.webhook_parallelism);
+            Vec::with_capacity(3 + settings.default_parallelism + settings.webhook_parallelism);
+        let cron_shutdown = shutdown.clone();
+        handles.push(tokio::spawn(async move {
+            if let Err(error) = cron.run_loop(cron_shutdown).await {
+                tracing::error!(%error, "cron scheduler stopped");
+            }
+        }));
+
         let dispatcher_shutdown = shutdown.clone();
         handles.push(tokio::spawn(async move {
             if let Err(error) = dispatcher.run_loop(dispatcher_shutdown).await {
@@ -160,6 +183,21 @@ impl WorkerRuntime {
             }
         }
     }
+}
+
+/// Storage GC executor with the same file and S3 stores the HTTP side uses.
+async fn storage_gc_runner(
+    config: &Config,
+    database: &Database,
+) -> Result<Arc<StorageGc<PgStorageGcRepository>>, Box<dyn std::error::Error>> {
+    let mut gc = StorageGc::new(
+        PgStorageGcRepository::new(database.clone()),
+        Arc::new(FsStore::new(config.objects_storage_fs_directory())),
+    );
+    if let Some(s3) = S3Config::from_environment()? {
+        gc = gc.with_store(Arc::new(S3Store::new(s3).await?));
+    }
+    Ok(Arc::new(gc))
 }
 
 #[cfg(test)]

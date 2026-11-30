@@ -592,10 +592,12 @@ M5 起依赖 `aws-sdk-s3 1.123` / `aws-config 1.8`，二者声明 Rust 1.91，�
 
 `backend-worker` 是默认 flag。开着它时 `server` 启动会连 `PENPOT_REDIS_URI`
 （缺省 `redis://redis/0`），注册 `sendmail`、`delete-object`、`objects-gc`、
-`tasks-gc`、`session-gc`、`run-webhook` 六条处理器，并起 1 个 dispatcher 与
-`default`/`webhooks` 两条 runner。Redis 不可达时打印错误但保留 HTTP 服务；
-`disable-backend-worker` 可显式关掉运行时。Quartz 定时排期与
-`storage-gc-*` 三类处理器尚未接。
+`tasks-gc`、`session-gc`、`run-webhook`、`storage-gc-deleted`、
+`storage-gc-touched`、`storage-pending-gc` 九条处理器，并起 1 个 dispatcher、
+`default`/`webhooks` 两条 runner 与 cron 排期。Redis 不可达时打印错误但保留 HTTP 服务；
+`disable-backend-worker` 可显式关掉运行时。六条日任务写进 `scheduled_task`
+后按 Quartz 触发，`storage-gc-*` 三类维护任务已有处理器；
+`file-gc-scheduler`、`telemetry` 与 audit-log 任务仍缺处理器。
 
 ## 不在范围内
 

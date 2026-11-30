@@ -12,15 +12,24 @@ pub const TASK_TASKS_GC: &str = "tasks-gc";
 pub const TASK_SESSION_GC: &str = "session-gc";
 /// Outbound webhook delivery.
 pub const TASK_RUN_WEBHOOK: &str = "run-webhook";
+/// Reclaim `storage_object` rows whose blob write never finished.
+pub const TASK_STORAGE_PENDING_GC: &str = "storage-pending-gc";
+/// Inspect touched storage rows and freeze or tombstone them.
+pub const TASK_STORAGE_GC_TOUCHED: &str = "storage-gc-touched";
+/// Delete tombstoned storage rows and their blobs.
+pub const TASK_STORAGE_GC_DELETED: &str = "storage-gc-deleted";
 
 /// Handlers that do not require the Fressian file-data layer.
-pub const PENPOT_TASK_NAMES: [&str; 6] = [
+pub const PENPOT_TASK_NAMES: [&str; 9] = [
     TASK_SENDMAIL,
     TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
     TASK_TASKS_GC,
     TASK_SESSION_GC,
     TASK_RUN_WEBHOOK,
+    TASK_STORAGE_PENDING_GC,
+    TASK_STORAGE_GC_TOUCHED,
+    TASK_STORAGE_GC_DELETED,
 ];
 
 /// Delete old task rows. The service binds a PostgreSQL interval.

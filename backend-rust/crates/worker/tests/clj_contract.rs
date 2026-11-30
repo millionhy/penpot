@@ -3,7 +3,8 @@ use std::{fs, path::PathBuf};
 use worker::{
     validate_penpot_entries, PENPOT_TASK_NAMES, SQL_CLEAN_ORPHAN, SQL_OBJECTS_GC_UPLOAD_SESSIONS,
     SQL_RESCHEDULE_LOST, SQL_SELECT_NEXT_TASKS, SQL_WEBHOOK_ERROR, TASK_DELETE_OBJECT,
-    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_TASKS_GC,
+    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
 };
 
 fn main_source() -> String {
@@ -42,7 +43,10 @@ fn the_offline_task_names_match_the_backend_registry() {
             TASK_OBJECTS_GC,
             TASK_TASKS_GC,
             TASK_SESSION_GC,
-            TASK_RUN_WEBHOOK
+            TASK_RUN_WEBHOOK,
+            TASK_STORAGE_PENDING_GC,
+            TASK_STORAGE_GC_TOUCHED,
+            TASK_STORAGE_GC_DELETED
         ]
     );
 }

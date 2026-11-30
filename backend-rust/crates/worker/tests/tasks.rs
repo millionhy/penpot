@@ -9,8 +9,9 @@ use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{
     penpot_registry, DeleteObject, HandlerResult, Mailer, ObjectsGc, PenpotTaskServices,
-    ServiceError, SessionGc, SubmitOptions, Task, TasksGc, WebhookRunner, TASK_DELETE_OBJECT,
-    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_TASKS_GC,
+    ServiceError, SessionGc, StorageGcTasks, SubmitOptions, Task, TasksGc, WebhookRunner,
+    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
+    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
 };
 
 #[derive(Default)]
@@ -106,6 +107,40 @@ struct FakeWebhookRunner {
     calls: Mutex<Vec<(Map, Map)>>,
 }
 
+#[derive(Default)]
+struct FakeStorageGc {
+    pending: Mutex<usize>,
+    touched: Mutex<Vec<bool>>,
+    deleted: Mutex<usize>,
+}
+
+#[async_trait]
+impl StorageGcTasks for FakeStorageGc {
+    async fn pending(&self) -> std::result::Result<u64, ServiceError> {
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        Ok(1)
+    }
+
+    async fn touched(&self, skip_delay: bool) -> std::result::Result<u64, ServiceError> {
+        self.touched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(skip_delay);
+        Ok(2)
+    }
+
+    async fn deleted(&self) -> std::result::Result<u64, ServiceError> {
+        *self
+            .deleted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        Ok(3)
+    }
+}
+
 #[async_trait]
 impl WebhookRunner for FakeWebhookRunner {
     async fn run(&self, event: &Map, config: &Map) -> std::result::Result<(), ServiceError> {
@@ -124,6 +159,7 @@ struct Services {
     tasks_gc: Arc<FakeTasksGc>,
     session_gc: Arc<FakeSessionGc>,
     webhook: Arc<FakeWebhookRunner>,
+    storage_gc: Arc<FakeStorageGc>,
 }
 
 impl Services {
@@ -135,6 +171,7 @@ impl Services {
             tasks_gc: Arc::new(FakeTasksGc::default()),
             session_gc: Arc::new(FakeSessionGc::default()),
             webhook: Arc::new(FakeWebhookRunner::default()),
+            storage_gc: Arc::new(FakeStorageGc::default()),
         }
     }
 
@@ -146,6 +183,7 @@ impl Services {
             tasks_gc: self.tasks_gc.clone(),
             session_gc: self.session_gc.clone(),
             webhook: self.webhook.clone(),
+            storage_gc: self.storage_gc.clone(),
         }
     }
 }
@@ -197,6 +235,9 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
             TASK_RUN_WEBHOOK,
             TASK_SENDMAIL,
             TASK_SESSION_GC,
+            TASK_STORAGE_GC_DELETED,
+            TASK_STORAGE_GC_TOUCHED,
+            TASK_STORAGE_PENDING_GC,
             TASK_TASKS_GC
         ]
     );
@@ -356,6 +397,7 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         tasks_gc: Arc::new(FakeTasksGc::default()),
         session_gc: Arc::new(FailingSessionGc),
         webhook: Arc::new(FakeWebhookRunner::default()),
+        storage_gc: Arc::new(FakeStorageGc::default()),
     };
     let registry = penpot_registry(services);
 
@@ -368,4 +410,75 @@ async fn service_error_becomes_a_retryable_handler_failure() {
     .expect_err("service failure");
 
     assert_eq!(error.message(), "database unavailable");
+}
+
+#[tokio::test]
+async fn storage_pending_gc_runs_the_pending_phase() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+
+    invoke(
+        &registry,
+        TASK_STORAGE_PENDING_GC,
+        &task(TASK_STORAGE_PENDING_GC, Map::new()),
+    )
+    .await
+    .expect("handler");
+
+    assert_eq!(*services.storage_gc.pending.lock().expect("lock"), 1);
+}
+
+#[tokio::test]
+async fn storage_gc_touched_reads_the_skip_delay_flag() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+    let props = map([("skip-delay", Value::Bool(true))]);
+
+    invoke(
+        &registry,
+        TASK_STORAGE_GC_TOUCHED,
+        &task(TASK_STORAGE_GC_TOUCHED, props),
+    )
+    .await
+    .expect("handler");
+
+    assert_eq!(
+        *services.storage_gc.touched.lock().expect("lock"),
+        vec![true]
+    );
+}
+
+#[tokio::test]
+async fn storage_gc_touched_defaults_to_the_two_hour_guard() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+
+    invoke(
+        &registry,
+        TASK_STORAGE_GC_TOUCHED,
+        &task(TASK_STORAGE_GC_TOUCHED, Map::new()),
+    )
+    .await
+    .expect("handler");
+
+    assert_eq!(
+        *services.storage_gc.touched.lock().expect("lock"),
+        vec![false]
+    );
+}
+
+#[tokio::test]
+async fn storage_gc_deleted_runs_the_delete_phase() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+
+    invoke(
+        &registry,
+        TASK_STORAGE_GC_DELETED,
+        &task(TASK_STORAGE_GC_DELETED, Map::new()),
+    )
+    .await
+    .expect("handler");
+
+    assert_eq!(*services.storage_gc.deleted.lock().expect("lock"), 1);
 }

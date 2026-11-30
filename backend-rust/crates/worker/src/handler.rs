@@ -1,4 +1,4 @@
-//! Task handler registry and the five Penpot task adapters.
+//! Task handler registry and the nine Penpot task adapters.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -7,7 +7,8 @@ use transit::{Map, Value};
 
 use crate::{
     HandlerFailure, HandlerResult, ServiceError, Task, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
-    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_TASKS_GC,
+    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
 };
 
 /// One executable task handler.
@@ -119,7 +120,21 @@ pub trait WebhookRunner: Send + Sync {
     async fn run(&self, event: &Map, config: &Map) -> std::result::Result<(), ServiceError>;
 }
 
-/// Dependencies for the five offline Penpot tasks.
+/// Storage garbage-collection boundary, one method per scheduled task.
+#[async_trait]
+pub trait StorageGcTasks: Send + Sync {
+    /// `storage-pending-gc`: reclaim rows whose blob write never finished.
+    async fn pending(&self) -> std::result::Result<u64, ServiceError>;
+
+    /// `storage-gc-touched`: freeze or tombstone touched rows. `skip_delay`
+    /// ignores the two-hour guard, like the `:skip-delay` task prop.
+    async fn touched(&self, skip_delay: bool) -> std::result::Result<u64, ServiceError>;
+
+    /// `storage-gc-deleted`: delete tombstones and their blobs.
+    async fn deleted(&self) -> std::result::Result<u64, ServiceError>;
+}
+
+/// Dependencies for the nine offline Penpot tasks.
 #[derive(Clone)]
 pub struct PenpotTaskServices {
     /// `sendmail` handler.
@@ -134,9 +149,11 @@ pub struct PenpotTaskServices {
     pub session_gc: Arc<dyn SessionGc>,
     /// `run-webhook` handler.
     pub webhook: Arc<dyn WebhookRunner>,
+    /// `storage-gc-*` handlers.
+    pub storage_gc: Arc<dyn StorageGcTasks>,
 }
 
-/// Build the five handlers registered by the Clojure worker.
+/// Build the nine handlers registered by the Clojure worker.
 #[must_use]
 pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
     let mut registry = TaskRegistry::new();
@@ -174,6 +191,24 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         TASK_RUN_WEBHOOK,
         RunWebhookHandler {
             service: services.webhook,
+        },
+    );
+    registry.register(
+        TASK_STORAGE_PENDING_GC,
+        StoragePendingGcHandler {
+            service: Arc::clone(&services.storage_gc),
+        },
+    );
+    registry.register(
+        TASK_STORAGE_GC_TOUCHED,
+        StorageGcTouchedHandler {
+            service: Arc::clone(&services.storage_gc),
+        },
+    );
+    registry.register(
+        TASK_STORAGE_GC_DELETED,
+        StorageGcDeletedHandler {
+            service: services.storage_gc,
         },
     );
     registry
@@ -274,6 +309,52 @@ impl TaskHandler for RunWebhookHandler {
             .run(event, config)
             .await
             .map(|()| HandlerResult::Completed)
+            .map_err(service_failure)
+    }
+}
+
+struct StoragePendingGcHandler {
+    service: Arc<dyn StorageGcTasks>,
+}
+
+#[async_trait]
+impl TaskHandler for StoragePendingGcHandler {
+    async fn handle(&self, _task: &Task) -> std::result::Result<HandlerResult, HandlerFailure> {
+        self.service
+            .pending()
+            .await
+            .map(|_| HandlerResult::Completed)
+            .map_err(service_failure)
+    }
+}
+
+struct StorageGcTouchedHandler {
+    service: Arc<dyn StorageGcTasks>,
+}
+
+#[async_trait]
+impl TaskHandler for StorageGcTouchedHandler {
+    async fn handle(&self, task: &Task) -> std::result::Result<HandlerResult, HandlerFailure> {
+        let skip_delay = bool_value(task.props.get_kw("skip-delay")).unwrap_or(false);
+        self.service
+            .touched(skip_delay)
+            .await
+            .map(|_| HandlerResult::Completed)
+            .map_err(service_failure)
+    }
+}
+
+struct StorageGcDeletedHandler {
+    service: Arc<dyn StorageGcTasks>,
+}
+
+#[async_trait]
+impl TaskHandler for StorageGcDeletedHandler {
+    async fn handle(&self, _task: &Task) -> std::result::Result<HandlerResult, HandlerFailure> {
+        self.service
+            .deleted()
+            .await
+            .map(|_| HandlerResult::Completed)
             .map_err(service_failure)
     }
 }

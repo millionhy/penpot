@@ -88,6 +88,8 @@
 
 | 阶段 B（M69） | **M69 ✅（2026-11-30）**：worker 运行时。`server` 新增 `worker_runtime` 模块：`backend-worker` 开启时连 `redis-uri`，注册六条任务处理器，起 dispatcher 加 `default`/`webhooks` 两组 runner pool；并行度读 `worker-{default,webhook}-parallelism`，队列名用 `worker::task_queue` 拼 `<tenant>:<queue>`。服务装配 `PgTaskRepository`、`RedisTaskQueue`、`PgDeleteObject`、`PgObjectsGc`、`PgTasksGc`（`deletion-delay`）、`PgSessionGc`（cookie idle/absolute）与 `PgWebhookRunner`。HTTP 与 worker 共用一个 `watch` 关闭信号，Ctrl-C 后等所有句柄退出再关池；Redis 不可达时打印错误并继续服务 HTTP。server 2 条单测；workspace 890 passed + 60 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.167。已知偏差：Quartz 定时执行器与 `storage-gc-*` 三类处理器未接 |
 
+| 阶段 B（M70） | **M70 ✅（2026-11-30）**：cron 排期与存储 GC 任务。新增 `worker::CronScheduler`：启动时把六条日任务 upsert 进 `scheduled_task`，按 Quartz 计算下一次触发，每个到期项在 `SELECT ... FOR UPDATE SKIP LOCKED` 行锁下直接调用处理器，跑完提交再推进；多副本只有一个节点能执行。新增 `worker::StorageGcTasks`（pending/touched/deleted 三方法）并注册 `storage-pending-gc`、`storage-gc-touched`（读 `skip-delay`）、`storage-gc-deleted`，registry 从 6 条扩到 9 条。适配层：`pg::PgCronLock`（行锁事务、关闭两种超时）与 `pg::PgStorageGcTasks`（复用 `storage::StorageGc`）；`server` 用与 HTTP 相同的 FS/S3 存储装配 GC 执行器，cron 循环共用关闭信号。worker 6 条 cron 单测 + handler 14 条 + pg 1 条 `#[ignore]` live（第二个节点拿不到同一行）；workspace 900 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.168。已知偏差：`file-gc-scheduler`、`telemetry`、audit-log 任务无处理器；Ctrl-C 不打断已在跑的 cron 那一次 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

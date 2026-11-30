@@ -1378,8 +1378,12 @@ flag 下实际执行。M69 补了 `server` 内的 worker 运行时：`backend-wo
 开启时连接 Redis，装配六条处理器，起 dispatcher 加 `default`/`webhooks`
 两组 runner pool，并把并行度、租户队列名和 cookie 会话年龄接到同一份
 配置上；HTTP 与 worker 共用一个 `watch` 关闭信号。Redis 不可达时打印
-错误并保留 HTTP 服务。下一步接 Quartz 定时执行器与 `storage-gc-*`
-三位处理器，让每日清理真正排期。
+错误并保留 HTTP 服务。M70 补了另半边：`worker::CronScheduler` 把六条
+日任务写进 `scheduled_task`，按 Quartz 触发并在行锁下直接调用处理器；
+`worker::StorageGcTasks` 注册 `storage-pending-gc`、`storage-gc-touched`
+与 `storage-gc-deleted`，`pg::PgCronLock` 与 `pg::PgStorageGcTasks` 提供
+适配，`server` 用与 HTTP 相同的 FS/S3 存储装配 GC 执行器。下一步转向
+前端未完成的纵切与联调测试。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
