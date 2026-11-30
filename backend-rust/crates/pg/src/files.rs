@@ -22,7 +22,7 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
     DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow,
-    FileLibraryCounts, FileProjectRow, FileStore, RenamedFile,
+    FileLibraryCounts, FileProjectRow, FileSharedRow, FileStore, RenamedFile, SetFileSharedOutcome,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::shares::ShareStore;
@@ -151,6 +151,31 @@ const SQL_FILE_STATS_LIBRARY_COUNTS: &str = "SELECT \
 
 /// `sql:move-files`.
 const SQL_MOVE_FILES: &str = "UPDATE file SET project_id = $1 WHERE id = ANY($2)";
+
+/// Row lock used by `set-file-shared`.
+const SQL_FILE_SHARED_STATE: &str = "SELECT id, name, is_shared \
+   FROM file \
+  WHERE id = $1 \
+    AND deleted_at IS NULL \
+    FOR UPDATE";
+
+/// `sql:get-referenced-files`, reduced to an existence check.
+const SQL_FILE_LIBRARY_HAS_DEPENDENTS: &str = "SELECT EXISTS ( \
+        SELECT 1 \
+          FROM file_library_rel AS flr \
+          JOIN file AS f ON (f.id = flr.file_id) \
+         WHERE flr.library_file_id = $1 \
+           AND (f.deleted_at IS NULL OR f.deleted_at > now()) \
+    ) AS has_dependents";
+
+const SQL_FILE_MARK_SHARED: &str = "UPDATE file \
+        SET is_shared = $2, \
+            modified_at = to_timestamp($3::bigint::double precision / 1000.0) \
+      WHERE id = $1 \
+        AND deleted_at IS NULL";
+
+const SQL_FILE_DROP_LIBRARY_LINKS: &str = "DELETE FROM file_library_rel \
+  WHERE library_file_id = $1";
 
 /// `sql:delete-broken-relations`.
 const SQL_DELETE_BROKEN_RELATIONS: &str = "WITH broken AS ( \
@@ -301,6 +326,69 @@ impl FileStore for PgFileStore {
             })
         })
         .transpose()
+    }
+
+    async fn set_file_shared(
+        &self,
+        file_id: Uuid,
+        is_shared: bool,
+        now_ms: i64,
+    ) -> Result<Option<SetFileSharedOutcome>, Cause> {
+        let mut tx = self.database.begin().await?;
+        let Some(row) = sqlx::query(SQL_FILE_SHARED_STATE)
+            .bind(file_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?
+        else {
+            return Ok(None);
+        };
+        let id: Uuid = row.try_get("id").map_err(db::map_sqlx)?;
+        let name: String = row.try_get("name").map_err(db::map_sqlx)?;
+        let current: bool = row.try_get("is_shared").map_err(db::map_sqlx)?;
+
+        if current == is_shared {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(Some(SetFileSharedOutcome::Unchanged(FileSharedRow {
+                id,
+                name,
+                is_shared: current,
+            })));
+        }
+
+        if current {
+            let has_dependents: bool = sqlx::query(SQL_FILE_LIBRARY_HAS_DEPENDENTS)
+                .bind(file_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?
+                .try_get("has_dependents")
+                .map_err(db::map_sqlx)?;
+            if has_dependents {
+                tx.rollback().await.map_err(db::map_sqlx)?;
+                return Ok(Some(SetFileSharedOutcome::NeedsAbsorb));
+            }
+            sqlx::query(SQL_FILE_DROP_LIBRARY_LINKS)
+                .bind(file_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+
+        sqlx::query(SQL_FILE_MARK_SHARED)
+            .bind(file_id)
+            .bind(is_shared)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(Some(SetFileSharedOutcome::Updated(FileSharedRow {
+            id,
+            name,
+            is_shared,
+        })))
     }
 
     async fn delete_file(

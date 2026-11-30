@@ -19,7 +19,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize、M41
 主模块环境与 `logout` 探针、M42 分享链接写操作、M43 页面读取与分享
 链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
-文件统计、M47 文件摘要完成（2026-11-30）。**
+文件统计、M47 文件摘要、M48 文件共享开关完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -425,7 +425,14 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   以及 token/set/theme 计数；纯函数在 `commands/summary.rs`。summary
   2 条 + rpc 2 条。fmt/clippy 全绿。已知偏差：Redis 摘要缓存未接，
   每次现算；文件迁移与审计/webhook 未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M47、已核对的契约事实、风险、红线）
+- M48 完成：文件共享开关。`set-file-shared` 需登录与文件编辑权限，
+  单事务锁行后幂等回行、false→true 改 `is_shared`、true→false 清
+  `file_library_rel` 入边；有消费方时回
+  `restriction/library-absorb-unsupported`，因为 `absorb-library` 的
+  blob 重写未移植。rpc 5 条 + `libraries_live` 1 条（`#[ignore]`）。
+  fmt/clippy 全绿。已知偏差：`absorb-library`、版本与 feature 检查、
+  审计/webhook 未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M48、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

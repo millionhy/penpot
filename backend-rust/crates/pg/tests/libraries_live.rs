@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use pg::PgFileStore;
+use rpc::commands::files::{FileStore, SetFileSharedOutcome};
 use rpc::commands::libraries::LibraryStore;
 use uuid::Uuid;
 
@@ -145,4 +146,120 @@ async fn library_reads_round_trip() {
         .expect("unlink library");
     assert!(!store.has_file_libraries(user).await.expect("has libraries"));
     assert_eq!(store.library_usage(library).await.expect("usage"), 0);
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end shared flag round trip")]
+async fn set_file_shared_round_trip() {
+    let database = database();
+    let profile = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let user = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Shared Owner', '!', true)",
+    )
+    .bind(profile)
+    .bind(format!("rust-shared-{profile}@example.com"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-shared')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'Drafts')")
+        .bind(project)
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+    for (id, name) in [(library, "Library"), (user, "User")] {
+        sqlx::query(
+            "INSERT INTO file (id, project_id, name, features, is_shared, revn, vern) \
+             VALUES ($1, $2, $3, ARRAY['components/v2'], true, 4, 2)",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .execute(database.pool())
+        .await
+        .expect("insert file");
+    }
+    sqlx::query("INSERT INTO file_library_rel (file_id, library_file_id) VALUES ($1, $2)")
+        .bind(user)
+        .bind(library)
+        .execute(database.pool())
+        .await
+        .expect("link library");
+
+    let store = PgFileStore::new(database.clone());
+    let now_ms = 1_700_000_002_000;
+
+    let blocked = store
+        .set_file_shared(library, false, now_ms)
+        .await
+        .expect("dependent library");
+    assert_eq!(blocked, Some(SetFileSharedOutcome::NeedsAbsorb));
+    assert_eq!(store.library_usage(library).await.expect("usage"), 1);
+
+    let unchanged = store
+        .set_file_shared(library, true, now_ms)
+        .await
+        .expect("already shared");
+    assert!(matches!(
+        unchanged,
+        Some(SetFileSharedOutcome::Unchanged(_))
+    ));
+
+    store
+        .unlink_file_from_library(user, library)
+        .await
+        .expect("unlink library");
+    let unshared = store
+        .set_file_shared(library, false, now_ms)
+        .await
+        .expect("unshare library");
+    match unshared {
+        Some(SetFileSharedOutcome::Updated(row)) => {
+            assert_eq!(row.id, library);
+            assert_eq!(row.name, "Library");
+            assert!(!row.is_shared);
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    assert_eq!(store.library_usage(library).await.expect("usage"), 0);
+
+    sqlx::query("UPDATE file SET is_shared = false WHERE id = $1")
+        .bind(user)
+        .execute(database.pool())
+        .await
+        .expect("reset shared flag");
+    let shared = store
+        .set_file_shared(user, true, now_ms)
+        .await
+        .expect("share file");
+    assert_eq!(
+        shared,
+        Some(SetFileSharedOutcome::Updated(
+            rpc::commands::files::FileSharedRow {
+                id: user,
+                name: "User".to_owned(),
+                is_shared: true,
+            }
+        ))
+    );
+
+    assert_eq!(
+        store
+            .set_file_shared(Uuid::new_v4(), true, now_ms)
+            .await
+            .expect("missing file"),
+        None
+    );
 }

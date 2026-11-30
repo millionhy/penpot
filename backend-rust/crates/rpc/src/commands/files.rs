@@ -152,6 +152,27 @@ pub struct RenamedFile {
     pub modified_at_ms: i64,
 }
 
+/// The projection `set-file-shared` returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSharedRow {
+    pub id: Uuid,
+    pub name: String,
+    pub is_shared: bool,
+}
+
+/// Result of the `set-file-shared` row lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetFileSharedOutcome {
+    /// The flag changed and the row now has the requested value.
+    Updated(FileSharedRow),
+    /// The row already had the requested value; nothing was written.
+    Unchanged(FileSharedRow),
+    /// Turning sharing off would orphan assets in dependent files. The
+    /// `absorb-library` blob rewrite is not ported, so the adapter aborts
+    /// before deleting any relation.
+    NeedsAbsorb,
+}
+
 /// The row `get-file-info` exposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileInfoRow {
@@ -248,6 +269,16 @@ pub trait FileStore: Send + Sync {
         source_projects: &[Uuid],
         now_ms: i64,
     ) -> Result<(), Cause>;
+
+    /// Lock the live file row, set `is-shared` and, when unsharing, drop
+    /// inbound library relations in the same transaction. `None` means the
+    /// row vanished; `NeedsAbsorb` aborts before any write.
+    async fn set_file_shared(
+        &self,
+        file_id: Uuid,
+        is_shared: bool,
+        now_ms: i64,
+    ) -> Result<Option<SetFileSharedOutcome>, Cause>;
 
     /// `None` for a missing or logically deleted file.
     async fn file_info(&self, file_id: Uuid) -> Result<Option<FileInfoRow>, Cause>;
@@ -543,6 +574,18 @@ impl FileCommands {
                 ParamKind::Uuid,
             )])),
         );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("set-file-shared", move |ctx| {
+                set_file_shared(Arc::clone(&store), Arc::clone(&clock), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::required("is-shared", ParamKind::Bool),
+            ])),
+        );
     }
 }
 
@@ -598,6 +641,33 @@ fn delete_file(
             return Err(not_found());
         }
         Ok(CommandResult::empty())
+    })
+}
+
+fn set_file_shared(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "id")?;
+        let is_shared = match ctx.param("is-shared") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(params_validation()),
+        };
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            Some(_) | None => return Err(not_found()),
+        }
+        let Some(outcome) = store.set_file_shared(file_id, is_shared, clock()).await? else {
+            return Err(not_found());
+        };
+        let row = match outcome {
+            SetFileSharedOutcome::Updated(row) | SetFileSharedOutcome::Unchanged(row) => row,
+            SetFileSharedOutcome::NeedsAbsorb => return Err(library_absorb_unsupported()),
+        };
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(row.id)),
+            (Value::kw("name"), Value::str(row.name)),
+            (Value::kw("is-shared"), Value::Bool(row.is_shared)),
+        ])))
     })
 }
 
@@ -1517,6 +1587,17 @@ pub fn cross_team_move_unsupported() -> Cause {
         "restriction",
         "cross-team-move-unsupported",
         Some("cross-team file moves need feature compatibility checks"),
+    )
+}
+
+/// Unsharing a library with dependent files needs `absorb-library`, which
+/// rewrites every consumer's blob. That write path stays out of scope.
+#[must_use]
+pub fn library_absorb_unsupported() -> Cause {
+    cause(
+        "restriction",
+        "library-absorb-unsupported",
+        Some("unsharing a library with dependent files needs absorb-library"),
     )
 }
 

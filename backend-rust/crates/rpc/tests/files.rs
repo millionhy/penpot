@@ -14,8 +14,8 @@ use rpc::commands::auth::{
 };
 use rpc::commands::files::{
     DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileEtagRow,
-    FileFragmentRow, FileInfoRow, FileLibraryCounts, FileProjectRow, FileStore, LibraryRow,
-    RenamedFile, FILE_NAME_MAX,
+    FileFragmentRow, FileInfoRow, FileLibraryCounts, FileProjectRow, FileSharedRow, FileStore,
+    LibraryRow, RenamedFile, SetFileSharedOutcome, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{LibraryCommands, LibraryReferenceRow, LibraryStore};
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
@@ -133,6 +133,11 @@ enum Call {
         library_id: Uuid,
         now_ms: i64,
     },
+    SetShared {
+        file_id: Uuid,
+        is_shared: bool,
+        now_ms: i64,
+    },
 }
 
 fn editor() -> RoleFlags {
@@ -143,6 +148,7 @@ fn editor() -> RoleFlags {
 }
 
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools, reason = "router test fixture")]
 struct Files {
     permissions: Option<RoleFlags>,
     rows: Vec<FileProjectRow>,
@@ -159,6 +165,8 @@ struct Files {
     has_libraries: bool,
     dependencies: Vec<Uuid>,
     file_teams: Vec<(Uuid, Uuid)>,
+    shared_state: bool,
+    shared_dependents: bool,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -215,6 +223,8 @@ impl Files {
             has_libraries: false,
             dependencies: Vec::new(),
             file_teams: Vec::new(),
+            shared_state: false,
+            shared_dependents: false,
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -297,6 +307,35 @@ impl FileStore for Files {
             now_ms,
         });
         Ok(())
+    }
+
+    async fn set_file_shared(
+        &self,
+        file_id: Uuid,
+        is_shared: bool,
+        now_ms: i64,
+    ) -> Result<Option<SetFileSharedOutcome>, Cause> {
+        self.calls.lock().expect("calls").push(Call::SetShared {
+            file_id,
+            is_shared,
+            now_ms,
+        });
+        if !self.file_alive {
+            return Ok(None);
+        }
+        if self.shared_state && !is_shared && self.shared_dependents {
+            return Ok(Some(SetFileSharedOutcome::NeedsAbsorb));
+        }
+        let row = FileSharedRow {
+            id: file_id,
+            name: "Board".to_owned(),
+            is_shared,
+        };
+        if self.shared_state == is_shared {
+            Ok(Some(SetFileSharedOutcome::Unchanged(row)))
+        } else {
+            Ok(Some(SetFileSharedOutcome::Updated(row)))
+        }
     }
 
     async fn file_info(&self, file_id: Uuid) -> Result<Option<FileInfoRow>, Cause> {
@@ -2956,4 +2995,133 @@ async fn update_file_library_sync_status_records_now() {
             now_ms: NOW,
         }]
     );
+}
+
+fn shared_params(is_shared: bool) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (Value::kw("is-shared"), Value::Bool(is_shared)),
+    ])
+}
+
+#[tokio::test]
+async fn set_file_shared_toggles_the_flag_and_answers_the_row() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/set-file-shared",
+            Some(&cookie),
+            shared_params(true),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body(response).await;
+    assert_eq!(file.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(file.get_kw("name").and_then(Value::as_str), Some("Board"));
+    assert!(matches!(file.get_kw("is-shared"), Some(Value::Bool(true))));
+    assert_eq!(
+        files.calls(),
+        vec![Call::SetShared {
+            file_id: FILE_A,
+            is_shared: true,
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn set_file_shared_is_idempotent() {
+    let mut files = Files::editor();
+    files.shared_state = true;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/set-file-shared",
+            Some(&cookie),
+            shared_params(true),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(
+        body(response).await.get_kw("is-shared"),
+        Some(Value::Bool(true))
+    ));
+}
+
+#[tokio::test]
+async fn set_file_shared_refuses_to_absorb_dependents() {
+    let mut files = Files::editor();
+    files.shared_state = true;
+    files.shared_dependents = true;
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/set-file-shared",
+            Some(&cookie),
+            shared_params(false),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("library-absorb-unsupported")
+    );
+    assert_eq!(
+        files.calls(),
+        vec![Call::SetShared {
+            file_id: FILE_A,
+            is_shared: false,
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn set_file_shared_hides_the_file_from_a_read_only_member() {
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/set-file-shared",
+            Some(&cookie),
+            shared_params(true),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn set_file_shared_requires_a_boolean() {
+    let router = app(Files::editor(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/set-file-shared",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(FILE_A)),
+                (Value::kw("is-shared"), Value::str("yes")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
 }

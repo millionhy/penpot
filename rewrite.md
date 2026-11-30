@@ -5081,6 +5081,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.146 本轮（2026-11-30，第一百四十五批：backend-rust M48 文件共享开关）
+
+- 目标：承接 `set-file-shared`，给共享库开关补上真实 PG 写路径。
+- 命令：参数 `id` 与布尔 `is-shared`，需登录与文件编辑权限。
+  `PgFileStore::set_file_shared` 在单事务里锁 `file` 行：请求值与现值相同
+  回原行且不写；false→true 只改 `is_shared` 与 `modified_at`；true→false
+  先用 `sql:get-referenced-files` 的消费方检查，再删 `file_library_rel`
+  的入边并落盘。回 `{id,name,is-shared}`。
+- 保守偏差：Clojure 关闭共享前会对每个消费方跑 `absorb-library`（重写
+  blob 并升 revn）。Rust 写路径不含 Fressian，所以有消费方时回
+  `restriction/library-absorb-unsupported`，事务回滚且不删任何关系；无
+  消费方时与 Clojure 同结果。`check-version!`、团队 feature 检查与
+  审计/webhook 未接。
+- 测试：rpc 5 条（开共享回行、幂等、消费方拒 absorb、只读成员隐藏、
+  非布尔参数）；`libraries_live` 增 1 条 `#[ignore]`，覆盖依赖拒写、幂等、
+  解链后关闭共享与重新开启；backend-rust workspace 807 passed +
+  48 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |
