@@ -5929,6 +5929,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.177 本轮（2026-12-01，第一百七十六批：backend-rust M79 legacy 遥测报告）
+
+- 目标：补上 `app.tasks.telemetry` 的旧版聚合报告与订阅邮箱兜底，
+  让 `telemetry` 任务与 Clojure 的主分支顺序一致。
+- worker：新增 `LegacyStats`、`TelemetryLegacyTasks` 与
+  `TelemetryLegacySink`。启用 telemetry 时先清理旧行，随机等 0–10 秒，
+  发送完整报告，再按 `audit-log` 开关决定是否发送事件批次。发送失败
+  只记日志，不阻塞事件批次。
+- 关闭 telemetry 时：公开 URI 不是官方实例且存在 newsletter 订阅，
+  就只发送版本、实例 id 与邮箱列表。
+- PG：一条 CTE 取团队、项目、文件、用户、字体、评论数量，当日
+  file-change 与 touched-file 数量，四组平均值/最大值与邮箱域；
+  另查认证后端计数与当日 `telemetry:*` 事件计数。
+- server：`TelemetryLegacyHttpSink` 组 `telemetry-legacy-report`
+  JSON，status ≤206 算成功。保留 Clojure 的键名与
+  `total-accomulated-events` 拼写；OS 信息取编译常量与 CPU 数，
+  堆内存与系统版本不提供。
+- 配置：`telemetry-with-taiga` 进入已知键，`Config::telemetry_excluded`
+  按 `public-uri` 主机排除 `penpot.dev`/`penpot.app` 及其子域。
+- 测试：worker 新增订阅兜底与官方实例跳过 2 条，config 新增主机
+  判定 1 条，server 新增完整报告与 newsletter 报告 2 条，pg 新增
+  1 条 `#[ignore]` live。workspace 938 passed + 65 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：没有 JVM 堆内存与 OS 版本；`user-tz` 只读 `TZ`；真实
+  telemetry 端点未实跑；随机延迟在测试中固定为 0。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

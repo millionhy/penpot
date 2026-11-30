@@ -1405,7 +1405,11 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `admin-console` 配置完整时，归档分块先发过滤后的 camelCase JSON 到
 `/api/audit-log`，失败则不标行；随后再发 Nexus。只有 nitrate 时成功
 即可标记。下一步补 Clojure 的 legacy 聚合报告，再考虑浏览器两标签页
-联调（需要 PG 与前端 dev server）。
+联调（需要 PG 与前端 dev server）。M79 补了 legacy 聚合报告：
+`telemetry` 先清理 7 天前事件，随机等待后发送团队/项目/文件/用户等
+聚合计数、当日变化、均值/最大值、邮箱域、认证后端与当日事件计数；
+关闭 telemetry 时只在非官方主机发送 newsletter 订阅邮箱。下一步补
+`file-gc-scheduler` 链路，再做浏览器两标签页联调。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

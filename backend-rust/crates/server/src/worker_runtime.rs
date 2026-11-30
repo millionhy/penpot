@@ -24,14 +24,14 @@ use tokio::task::JoinHandle;
 use worker::{
     penpot_cron_entries, penpot_registry, task_queue, AuditArchiveSink, CronScheduleConfig,
     CronScheduler, Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue, Runner,
-    RunnerConfig, TelemetryEventSink,
+    RunnerConfig, TelemetryEventSink, TelemetryLegacySink,
 };
 
 use crate::audit_archive::{
     CompositeAuditArchiveSink, DisabledAuditArchiveSink, NexusAuditArchiveSink,
     NitrateAuditArchiveSink,
 };
-use crate::telemetry::TelemetryHttpSink;
+use crate::telemetry::{TelemetryHttpSink, TelemetryLegacyHttpSink};
 
 /// Queue name used by the general runner pool.
 const DEFAULT_QUEUE: &str = "default";
@@ -98,7 +98,8 @@ impl WorkerRuntime {
         let storage_gc = storage_gc_runner(config, database).await?;
         let audit_enabled = audit_archive_enabled(config);
         let audit_archive = audit_archive_sink(config);
-        let (telemetry_tasks, telemetry_sink) = telemetry_services(config, database).await;
+        let (telemetry_tasks, telemetry_sink, telemetry_legacy_sink) =
+            telemetry_services(config, database).await;
         let telemetry_enabled = config.flags().contains("telemetry");
         let audit_log_enabled = config.flags().contains("audit-log");
         let registry = penpot_registry(PenpotTaskServices {
@@ -120,8 +121,11 @@ impl WorkerRuntime {
             audit_archive,
             telemetry: telemetry_tasks,
             telemetry_sink,
+            telemetry_legacy: Arc::new(PgTelemetryTasks::new(database.clone())),
+            telemetry_legacy_sink,
             telemetry_enabled,
             audit_log_enabled,
+            telemetry_excluded: config.telemetry_excluded(),
         });
 
         let cron = CronScheduler::new(
@@ -249,7 +253,11 @@ fn admin_console_ready(config: &Config) -> bool {
 async fn telemetry_services(
     config: &Config,
     database: &Database,
-) -> (Arc<PgTelemetryTasks>, Arc<dyn TelemetryEventSink>) {
+) -> (
+    Arc<PgTelemetryTasks>,
+    Arc<dyn TelemetryEventSink>,
+    Arc<dyn TelemetryLegacySink>,
+) {
     let tasks = Arc::new(PgTelemetryTasks::new(database.clone()));
     let instance_id = match tasks.instance_id().await {
         Ok(instance_id) => instance_id,
@@ -264,7 +272,15 @@ async fn telemetry_services(
         env!("CARGO_PKG_VERSION"),
         instance_id,
     ));
-    (tasks, sink)
+    let legacy_sink: Arc<dyn TelemetryLegacySink> = Arc::new(TelemetryLegacyHttpSink::new(
+        Arc::new(TelemetryHttpSink::transport()),
+        config.telemetry_uri(),
+        env!("CARGO_PKG_VERSION"),
+        instance_id,
+        config.public_uri(),
+        config.telemetry_with_taiga().then(|| "taiga".to_owned()),
+    ));
+    (tasks, sink, legacy_sink)
 }
 
 fn audit_archive_enabled(config: &Config) -> bool {

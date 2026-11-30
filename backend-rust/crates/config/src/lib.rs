@@ -333,6 +333,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "telemetry-with-taiga",
+        kind: ValueKind::Bool,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "smtp-default-from",
         kind: ValueKind::Str,
         default: Some("Penpot <no-reply@example.com>"),
@@ -620,6 +626,19 @@ impl Config {
     }
 
     #[must_use]
+    pub fn telemetry_with_taiga(&self) -> bool {
+        self.bool("telemetry-with-taiga").unwrap_or(false)
+    }
+
+    /// Official `SaaS` hosts must never send telemetry, not even the
+    /// newsletter-only fallback.
+    #[must_use]
+    pub fn telemetry_excluded(&self) -> bool {
+        let host = uri_scheme_host(self.public_uri()).map(|(_, host)| host);
+        telemetry_excluded_host(host.as_deref())
+    }
+
+    #[must_use]
     pub fn audit_log_archive_uri(&self) -> Option<&str> {
         self.str("audit-log-archive-uri")
     }
@@ -785,6 +804,18 @@ fn uri_scheme_host(uri: &str) -> Option<(String, String)> {
     Some((scheme.to_ascii_lowercase(), host.to_ascii_lowercase()))
 }
 
+fn telemetry_excluded_host(host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    let host = host.trim().to_ascii_lowercase();
+    !host.is_empty()
+        && (host == "penpot.dev"
+            || host == "penpot.app"
+            || host.ends_with(".penpot.dev")
+            || host.ends_with(".penpot.app"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,6 +947,23 @@ mod tests {
         let config = config(&[("PENPOT_TELEMETRY_ENABLED", "true")]);
         assert!(config.telemetry_enabled());
         assert!(config.flags().contains("telemetry"));
+    }
+
+    #[test]
+    fn official_hosts_are_telemetry_excluded() {
+        for host in [
+            "penpot.app",
+            "PENPOT.DEV",
+            "eu.penpot.app",
+            "sub.penpot.dev",
+        ] {
+            let config = config(&[("PENPOT_PUBLIC_URI", &format!("https://{host}/"))]);
+            assert!(config.telemetry_excluded(), "{host}");
+        }
+        for host in ["localhost", "penpot.example.com", "notpenpot.app"] {
+            let config = config(&[("PENPOT_PUBLIC_URI", &format!("https://{host}/"))]);
+            assert!(!config.telemetry_excluded(), "{host}");
+        }
     }
 
     #[test]

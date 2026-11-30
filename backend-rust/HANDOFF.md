@@ -106,6 +106,8 @@
 
 | 阶段 B（M78） | **M78 ✅（2026-12-01）**：nitrate 审计镜像。新增 `NitrateAuditArchiveSink`：按 Clojure 的 41 个事件名过滤，POST camelCase JSON 到 `<admin-console-uri>/api/audit-log`，带 `x-shared-key`，传输异常重试 3 次。新增 `CompositeAuditArchiveSink`：先 nitrate，失败即停止；再 Nexus，只有 Nexus 未启用时 nitrate 成功即可标记。`admin-console-uri`/`admin-console-shared-key` 进入配置；审计 cron 在 `nexus` 或 `admin-console` 任一完整时注册。server 4 条新测试；workspace 933 passed + 64 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.176。已知偏差：真实 Admin Console 未实跑、无 `x-profile-id`、组合失败不细分来源 |
 
+| 阶段 B（M79） | **M79 ✅（2026-12-01）**：legacy 遥测报告。`LegacyStats`/`TelemetryLegacyTasks`/`TelemetryLegacySink` 落地；启用 telemetry 时先 GC、随机等 0–10 秒、发完整聚合报告，再按 `audit-log` 开关发事件批次。关闭 telemetry 但存在 newsletter 订阅且公开主机非官方时只发版本、实例 id 与邮箱。PG 用 CTE 汇总团队/项目/文件/用户/字体/评论、当日 file-change 与 touched-file、四组均值/最大值、邮箱域、认证后端与当日事件计数。`telemetry-with-taiga` 进入已知键，`Config::telemetry_excluded` 排除 `penpot.dev`/`penpot.app` 及子域。worker/config/server 共 5 条新测试，pg 1 条 `#[ignore]` live；workspace 938 passed + 65 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.177。已知偏差：无 JVM 堆内存与 OS 版本，`user-tz` 只读 `TZ`，真实端点未验 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

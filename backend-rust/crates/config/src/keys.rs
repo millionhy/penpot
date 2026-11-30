@@ -123,7 +123,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "storage-assets-s3-endpoint",
     "storage-assets-s3-region",
     "storage-metadata-as-json",
-    "telemetry-with-taiga",
     "upload-max-chunk-size",
     "urepl-host",
     "urepl-port",

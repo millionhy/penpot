@@ -61,4 +61,7 @@ pub use tasks::{
     TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
     TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
 };
-pub use telemetry::{TelemetryEvent, TelemetryEventSink, TelemetryTasks, TELEMETRY_BATCH_SIZE};
+pub use telemetry::{
+    LegacyStats, TelemetryEvent, TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks,
+    TelemetryTasks, TELEMETRY_BATCH_SIZE, TELEMETRY_START_DELAY_MS,
+};

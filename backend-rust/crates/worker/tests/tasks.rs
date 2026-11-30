@@ -9,11 +9,12 @@ use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{
     penpot_registry, AuditArchiveSink, AuditLogEvent, AuditLogTasks, DeleteObject, HandlerResult,
-    Mailer, ObjectsGc, PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks, SubmitOptions,
-    Task, TasksGc, TelemetryEvent, TelemetryEventSink, TelemetryTasks, WebhookRunner,
-    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
-    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
-    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
+    LegacyStats, Mailer, ObjectsGc, PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks,
+    SubmitOptions, Task, TasksGc, TelemetryEvent, TelemetryEventSink, TelemetryLegacySink,
+    TelemetryLegacyTasks, TelemetryTasks, WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC,
+    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
+    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
+    TASK_TELEMETRY,
 };
 
 #[derive(Default)]
@@ -258,6 +259,34 @@ impl TelemetryEventSink for FakeTelemetrySink {
     }
 }
 
+#[derive(Default)]
+struct FakeTelemetryLegacy;
+
+#[async_trait]
+impl TelemetryLegacyTasks for FakeTelemetryLegacy {
+    async fn legacy_stats(&self) -> std::result::Result<LegacyStats, ServiceError> {
+        Ok(LegacyStats::default())
+    }
+
+    async fn subscriptions(&self) -> std::result::Result<Vec<String>, ServiceError> {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Default)]
+struct FakeTelemetryLegacySink;
+
+#[async_trait]
+impl TelemetryLegacySink for FakeTelemetryLegacySink {
+    async fn send(
+        &self,
+        _stats: Option<&LegacyStats>,
+        _subscriptions: &[String],
+    ) -> std::result::Result<bool, ServiceError> {
+        Ok(true)
+    }
+}
+
 struct Services {
     mailer: Arc<FakeMailer>,
     delete_object: Arc<FakeDeleteObject>,
@@ -300,8 +329,11 @@ impl Services {
             audit_archive: self.audit_archive.clone(),
             telemetry: self.telemetry.clone(),
             telemetry_sink: Arc::new(FakeTelemetrySink),
+            telemetry_legacy: Arc::new(FakeTelemetryLegacy),
+            telemetry_legacy_sink: Arc::new(FakeTelemetryLegacySink),
             telemetry_enabled: true,
             audit_log_enabled: false,
+            telemetry_excluded: false,
         }
     }
 }
@@ -523,8 +555,11 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         audit_archive: Arc::new(FakeAuditArchive::default()),
         telemetry: Arc::new(FakeTelemetry::default()),
         telemetry_sink: Arc::new(FakeTelemetrySink),
+        telemetry_legacy: Arc::new(FakeTelemetryLegacy),
+        telemetry_legacy_sink: Arc::new(FakeTelemetryLegacySink),
         telemetry_enabled: true,
         audit_log_enabled: false,
+        telemetry_excluded: false,
     };
     let registry = penpot_registry(services);
 

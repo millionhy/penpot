@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use pg::PgTelemetryTasks;
 use uuid::Uuid;
-use worker::TelemetryTasks;
+use worker::{TelemetryLegacyTasks, TelemetryTasks};
 
 fn test_url() -> String {
     std::env::var("PENPOT_TEST_DATABASE_URL")
@@ -66,4 +66,32 @@ async fn old_rows_are_pruned_and_recent_rows_round_trip() {
         .await
         .expect("count");
     assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable migrated PostgreSQL database"]
+async fn legacy_aggregates_and_subscriptions_run_against_the_schema() {
+    let database = database();
+    let tasks = PgTelemetryTasks::new(database);
+
+    let stats = tasks.legacy_stats().await.expect("legacy stats");
+    assert!(stats.total_teams >= 0);
+    assert!(stats.total_projects >= 0);
+    assert!(stats.total_files >= 0);
+    assert!(stats.total_users >= 0);
+    assert!(stats
+        .email_domains
+        .windows(2)
+        .all(|pair| pair[0] <= pair[1]));
+    assert_eq!(
+        stats.total_events,
+        stats
+            .event_counters
+            .iter()
+            .map(|(_, count)| count)
+            .sum::<i64>()
+    );
+
+    let subscriptions = tasks.subscriptions().await.expect("subscriptions");
+    assert!(subscriptions.iter().all(|email| email.contains('@')));
 }

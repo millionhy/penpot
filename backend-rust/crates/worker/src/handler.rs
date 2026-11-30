@@ -9,10 +9,11 @@ use crate::{
     audit::{AuditLogArchiveHandler, AuditLogGcHandler},
     telemetry::TelemetryHandler,
     AuditArchiveSink, AuditLogTasks, HandlerFailure, HandlerResult, ServiceError, Task,
-    TelemetryEventSink, TelemetryTasks, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC,
-    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
-    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
-    TASK_TELEMETRY,
+    TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
+    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
+    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
+    TELEMETRY_START_DELAY_MS,
 };
 
 /// One executable task handler.
@@ -163,10 +164,16 @@ pub struct PenpotTaskServices {
     pub telemetry: Arc<dyn TelemetryTasks>,
     /// Outbound destination used by `telemetry`.
     pub telemetry_sink: Arc<dyn TelemetryEventSink>,
+    /// Legacy aggregate queries used by `telemetry`.
+    pub telemetry_legacy: Arc<dyn TelemetryLegacyTasks>,
+    /// Outbound destination for the legacy aggregate report.
+    pub telemetry_legacy_sink: Arc<dyn TelemetryLegacySink>,
     /// Whether the `telemetry` flag is active.
     pub telemetry_enabled: bool,
     /// Whether the `audit-log` flag is active.
     pub audit_log_enabled: bool,
+    /// Whether the public URI is an official `SaaS` host.
+    pub telemetry_excluded: bool,
 }
 
 /// Build the twelve handlers registered by the Clojure worker.
@@ -245,8 +252,12 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         TelemetryHandler {
             service: services.telemetry,
             sink: services.telemetry_sink,
+            legacy: services.telemetry_legacy,
+            legacy_sink: services.telemetry_legacy_sink,
             enabled: services.telemetry_enabled,
             audit_log_enabled: services.audit_log_enabled,
+            telemetry_excluded: services.telemetry_excluded,
+            startup_delay_ms: TELEMETRY_START_DELAY_MS,
         },
     );
     registry
