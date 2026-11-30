@@ -5124,6 +5124,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.148 本轮（2026-11-30，第一百四十七批：backend-rust M50 库同步静默期）
+
+- 目标：承接 `ignore-file-library-sync-status`，补齐 M45 遗留的最后一条
+  库关联写命令。
+- 参数：`file-id` 与 `date`（transit inst）。`ParamKind` 新增 `Instant`，
+  只接受 `Value::Instant`，不把毫秒整数当成日期。
+- 命令：需登录与文件编辑权限；`PgFileStore::ignore_file_library_sync`
+  用一条 UPDATE 写 `ignore_sync_until = date` 与 `modified_at = now`，
+  只命中活文件，随后复用 `file_bundle` 回整行。
+- 响应：对齐 `db/update!` 加 `::db/return-keys true` 的 `file` 行，但去掉
+  legacy `data` 列（Clojure 的 `RETURNING *` 会连旧 blob 一起回）；
+  `features` 解成集合并去掉前后端独占项。
+- 测试：rpc 2 条（写入回行、只读成员隐藏）；`libraries_live` 扩展静默期
+  断言（`#[ignore]`）；backend-rust workspace 811 passed + 48 ignored；
+  fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：`data` 列不回、审计/webhook 未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

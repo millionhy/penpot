@@ -6,7 +6,7 @@
 
 use async_trait::async_trait;
 use errors::Cause;
-use rpc::commands::files::LibraryRow;
+use rpc::commands::files::{FileBundleRow, FileStore, LibraryRow};
 use rpc::commands::libraries::{LibraryReferenceRow, LibraryStore, TeamSharedFileRow};
 use rpc::commands::viewer::ViewerStore;
 use sqlx::Row;
@@ -50,6 +50,16 @@ const SQL_FILE_TEAM: &str = "SELECT p.team_id \
    JOIN project AS p ON (p.id = f.project_id) \
   WHERE f.id = $1 \
     AND f.deleted_at IS NULL";
+
+/// `ignore-sync`: `db/update! file` with `::db/return-keys true`.
+const SQL_IGNORE_SYNC: &str = "UPDATE file \
+        SET ignore_sync_until = \
+                to_timestamp($2::bigint::double precision / 1000.0), \
+            modified_at = \
+                to_timestamp($3::bigint::double precision / 1000.0) \
+      WHERE id = $1 \
+        AND deleted_at IS NULL \
+  RETURNING id";
 
 /// `sql:team-shared-files`, without the thumbnail join `get-team-shared-files`
 /// drops from its answer.
@@ -210,5 +220,24 @@ impl LibraryStore for PgFileStore {
             });
         }
         Ok(files)
+    }
+
+    async fn ignore_file_library_sync(
+        &self,
+        file_id: Uuid,
+        until_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<FileBundleRow>, Cause> {
+        let updated = sqlx::query(SQL_IGNORE_SYNC)
+            .bind(file_id)
+            .bind(until_ms)
+            .bind(now_ms)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        if updated.is_none() {
+            return Ok(None);
+        }
+        <Self as FileStore>::file_bundle(self, file_id).await
     }
 }

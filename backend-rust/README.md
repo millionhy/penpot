@@ -20,7 +20,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 主模块环境与 `logout` 探针、M42 分享链接写操作、M43 页面读取与分享
 链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
 文件统计、M47 文件摘要、M48 文件共享开关、M49 团队共享文件完成
-（2026-11-30）。**
+（2026-11-30），M50 库同步静默期完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -439,7 +439,12 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `features` 去掉前后端独占项。rpc 2 条 + `libraries_live` 扩展
   （`#[ignore]`）。fmt/clippy 全绿。已知偏差：Redis 摘要缓存、缩略图
   id、逐文件 N+1 读取与审计/webhook 未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M49、已核对的契约事实、风险、红线）
+- M50 完成：库同步静默期。`ignore-file-library-sync-status` 需登录与
+  文件编辑权限，`date` 走新增的 `ParamKind::Instant`；一条 UPDATE 写
+  `ignore_sync_until` 与 `modified_at` 后回元数据行，去掉 legacy `data`。
+  rpc 2 条 + `libraries_live` 扩展（`#[ignore]`）。fmt/clippy 全绿。
+  已知偏差：`data` 列不回、审计/webhook 未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M50、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

@@ -87,6 +87,15 @@ pub trait LibraryStore: FileStore {
     /// `sql:team-shared-files`: the published files of one team, ordered by
     /// `modified_at` descending, with the libraries each one links.
     async fn team_shared_files(&self, team_id: Uuid) -> Result<Vec<TeamSharedFileRow>, Cause>;
+
+    /// `ignore-sync`: stamp `ignore_sync_until` and `modified_at`, then return
+    /// the fresh row bundle. `None` when the live file vanished.
+    async fn ignore_file_library_sync(
+        &self,
+        file_id: Uuid,
+        until_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<FileBundleRow>, Cause>;
 }
 
 /// Registers the M44 library reads.
@@ -199,6 +208,18 @@ impl LibraryCommands {
                 "team-id",
                 ParamKind::Uuid,
             )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("ignore-file-library-sync-status", move |ctx| {
+                ignore_file_library_sync_status(Arc::clone(&store), Arc::clone(&clock), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("date", ParamKind::Instant),
+            ])),
         );
     }
 }
@@ -407,10 +428,49 @@ fn get_team_shared_files(
     })
 }
 
+fn ignore_file_library_sync_status(
+    store: Arc<dyn LibraryStore>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = ctx
+            .param("file-id")
+            .and_then(Value::as_uuid)
+            .ok_or_else(params_validation)?;
+        let until_ms = match ctx.param("date") {
+            Some(Value::Instant(milliseconds)) => *milliseconds,
+            _ => return Err(params_validation()),
+        };
+        require_edition(store.as_ref(), profile_id, file_id).await?;
+        let Some(row) = store
+            .ignore_file_library_sync(file_id, until_ms, clock())
+            .await?
+        else {
+            return Err(not_found());
+        };
+        Ok(CommandResult::ok(Value::Map(
+            file_row_entries(&row).into_iter().collect(),
+        )))
+    })
+}
+
 /// `get-file-with-summary` row: the file columns without data, plus the
-/// library summary and inbound library ids. `clean-file-features` drops the
-/// frontend-only and backend-only entries.
+/// library summary and inbound library ids.
 fn shared_file_map(row: &FileBundleRow, summary: Map, library_file_ids: &[Uuid]) -> Value {
+    let mut entries = file_row_entries(row);
+    entries.push((Value::kw("library-summary"), Value::Map(summary)));
+    entries.push((
+        Value::kw("library-file-ids"),
+        Value::Set(library_file_ids.iter().copied().map(Value::Uuid).collect()),
+    ));
+    Value::Map(entries.into_iter().collect())
+}
+
+/// The `file` columns `ignore-sync` returns, without the legacy blob.
+/// `clean-file-features` drops the frontend-only and backend-only entries.
+fn file_row_entries(row: &FileBundleRow) -> Vec<(Value, Value)> {
     let features: BTreeSet<String> = row
         .features
         .iter()
@@ -420,7 +480,7 @@ fn shared_file_map(row: &FileBundleRow, summary: Map, library_file_ids: &[Uuid])
         })
         .cloned()
         .collect();
-    let entries = vec![
+    vec![
         (Value::kw("id"), Value::Uuid(row.id)),
         (Value::kw("project-id"), Value::Uuid(row.project_id)),
         (Value::kw("team-id"), Value::Uuid(row.team_id)),
@@ -452,13 +512,7 @@ fn shared_file_map(row: &FileBundleRow, summary: Map, library_file_ids: &[Uuid])
             Value::kw("features"),
             Value::Set(features.into_iter().map(Value::str).collect()),
         ),
-        (Value::kw("library-summary"), Value::Map(summary)),
-        (
-            Value::kw("library-file-ids"),
-            Value::Set(library_file_ids.iter().copied().map(Value::Uuid).collect()),
-        ),
-    ];
-    Value::Map(entries.into_iter().collect())
+    ]
 }
 
 fn link_ids(ctx: &CommandContext) -> Result<(Uuid, Uuid), Cause> {

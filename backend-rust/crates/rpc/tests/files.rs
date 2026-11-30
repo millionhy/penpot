@@ -140,6 +140,11 @@ enum Call {
         is_shared: bool,
         now_ms: i64,
     },
+    IgnoreSync {
+        file_id: Uuid,
+        until_ms: i64,
+        now_ms: i64,
+    },
 }
 
 fn editor() -> RoleFlags {
@@ -508,6 +513,28 @@ impl LibraryStore for Files {
 
     async fn team_shared_files(&self, _team_id: Uuid) -> Result<Vec<TeamSharedFileRow>, Cause> {
         Ok(self.team_shared_rows.clone())
+    }
+
+    async fn ignore_file_library_sync(
+        &self,
+        file_id: Uuid,
+        until_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<FileBundleRow>, Cause> {
+        self.calls.lock().expect("calls").push(Call::IgnoreSync {
+            file_id,
+            until_ms,
+            now_ms,
+        });
+        Ok(self
+            .bundle
+            .clone()
+            .filter(|row| row.id == file_id)
+            .map(|mut row| {
+                row.ignore_sync_until_ms = Some(until_ms);
+                row.modified_at_ms = now_ms;
+                row
+            }))
     }
 }
 
@@ -3205,4 +3232,68 @@ async fn get_team_shared_files_hides_a_foreign_team() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn ignore_file_library_sync_status_stamps_the_file() {
+    let files = summary_files();
+    let until = NOW + 3_600_000;
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/ignore-file-library-sync-status",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("date"), Value::Instant(until)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let file = body(response).await;
+    assert_eq!(file.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(
+        file.get_kw("ignore-sync-until").and_then(Value::as_i64),
+        Some(until)
+    );
+    assert_eq!(
+        file.get_kw("modified-at").and_then(Value::as_i64),
+        Some(NOW)
+    );
+    assert!(file.get_kw("features").and_then(Value::items).is_some());
+    assert_eq!(
+        files.calls(),
+        vec![Call::IgnoreSync {
+            file_id: FILE_A,
+            until_ms: until,
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn ignore_file_library_sync_status_needs_edition_rights() {
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/ignore-file-library-sync-status",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("date"), Value::Instant(NOW)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
 }

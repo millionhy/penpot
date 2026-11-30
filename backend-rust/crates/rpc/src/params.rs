@@ -28,6 +28,8 @@ pub enum ParamKind {
     Uri,
     Uuid,
     Int,
+    /// `::ct/inst`: a transit instant, kept as epoch milliseconds.
+    Instant,
     Bool,
     Keyword,
     Set(Box<ParamKind>),
@@ -220,6 +222,7 @@ pub(crate) fn is_email(text: &str) -> bool {
     !local.is_empty() && !domain.is_empty()
 }
 
+#[allow(clippy::too_many_lines, reason = "one coercion arm per param kind")]
 fn coerce(kind: &ParamKind, value: &Value) -> Result<Value, String> {
     match kind {
         ParamKind::Any => Ok(value.clone()),
@@ -272,6 +275,10 @@ fn coerce(kind: &ParamKind, value: &Value) -> Result<Value, String> {
                 .map(Value::Integer)
                 .map_err(|error| format!("expected an integer: {error}")),
             _ => Err("expected an integer".to_owned()),
+        },
+        ParamKind::Instant => match value {
+            Value::Instant(milliseconds) => Ok(Value::Instant(*milliseconds)),
+            _ => Err("expected an instant".to_owned()),
         },
         ParamKind::Bool => match value {
             Value::Bool(flag) => Ok(Value::Bool(*flag)),

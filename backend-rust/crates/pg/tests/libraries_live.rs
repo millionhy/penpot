@@ -271,6 +271,16 @@ async fn set_file_shared_round_trip() {
         ))
     );
 
+    let until = now_ms + 3_600_000;
+    let ignored = store
+        .ignore_file_library_sync(user, until, now_ms)
+        .await
+        .expect("ignore sync")
+        .expect("row");
+    assert_eq!(ignored.id, user);
+    assert_eq!(ignored.ignore_sync_until_ms, Some(until));
+    assert_eq!(ignored.modified_at_ms, now_ms);
+
     assert_eq!(
         store
             .set_file_shared(Uuid::new_v4(), true, now_ms)
