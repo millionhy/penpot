@@ -28,8 +28,9 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use worker::{
     penpot_cron_entries, penpot_registry, task_queue, AuditArchiveSink, CronScheduleConfig,
-    CronScheduler, Dispatcher, DispatcherConfig, FileDataBlobStore, PenpotTaskServices,
-    RedisTaskQueue, Runner, RunnerConfig, ServiceError, TelemetryEventSink, TelemetryLegacySink,
+    CronScheduler, Dispatcher, DispatcherConfig, FileDataBlobReader, FileDataBlobStore,
+    PenpotTaskServices, RedisTaskQueue, Runner, RunnerConfig, ServiceError, TelemetryEventSink,
+    TelemetryLegacySink,
 };
 
 use crate::audit_archive::{
@@ -90,6 +91,7 @@ async fn task_services(
     let storage_gc = storage_gc_runner(config, database).await?;
     let (telemetry_tasks, telemetry_sink, telemetry_legacy_sink) =
         telemetry_services(config, database).await;
+    let blobs = file_data_blobs(config, database).await?;
     Ok(PenpotTaskServices {
         sendmail: Arc::new(SmtpMailer::from_config(config)),
         delete_object: Arc::new(PgDeleteObject::new(database.clone())),
@@ -118,11 +120,12 @@ async fn task_services(
         file_gc_scheduler: Arc::new(PgFileGcScheduler::new(database.clone(), tenant.to_owned())),
         file_gc: Arc::new(
             PgFileGc::new(database.clone(), tenant.to_owned())
-                .with_offload(config.flags().contains("tiered-file-data-storage")),
+                .with_offload(config.flags().contains("tiered-file-data-storage"))
+                .with_blob_reader(Arc::clone(&blobs) as Arc<dyn FileDataBlobReader>),
         ),
         offload_file_data: Arc::new(PgFileDataOffload::new(
             database.clone(),
-            file_data_writer(config, database).await?,
+            blobs as Arc<dyn FileDataBlobStore>,
         )),
         file_clean_delay: config
             .duration("file-clean-delay")
@@ -130,13 +133,13 @@ async fn task_services(
     })
 }
 
-/// Writes encoded file-data blobs into the `file-data` bucket.
-struct StorageFileDataWriter {
+/// Reads and writes encoded file-data blobs in the `file-data` bucket.
+struct StorageFileDataBlobs {
     storage: Arc<Storage<PgStorageRepository>>,
 }
 
 #[async_trait::async_trait]
-impl FileDataBlobStore for StorageFileDataWriter {
+impl FileDataBlobStore for StorageFileDataBlobs {
     async fn put(&self, file_id: Uuid, id: Uuid, content: Vec<u8>) -> Result<Uuid, ServiceError> {
         let content = Content::bytes(content);
         let hash = content
@@ -158,10 +161,27 @@ impl FileDataBlobStore for StorageFileDataWriter {
     }
 }
 
-async fn file_data_writer(
+#[async_trait::async_trait]
+impl FileDataBlobReader for StorageFileDataBlobs {
+    async fn read(&self, id: Uuid) -> Result<Vec<u8>, ServiceError> {
+        let object = self
+            .storage
+            .get_object(id)
+            .await
+            .map_err(|error| ServiceError::new(error.to_string()))?
+            .ok_or_else(|| ServiceError::new(format!("storage object {id} was not found")))?;
+        self.storage
+            .get_data(&object)
+            .await
+            .map_err(|error| ServiceError::new(error.to_string()))?
+            .ok_or_else(|| ServiceError::new(format!("storage object {id} is not readable")))
+    }
+}
+
+async fn file_data_blobs(
     config: &Config,
     database: &Database,
-) -> Result<Arc<dyn FileDataBlobStore>, Box<dyn std::error::Error>> {
+) -> Result<Arc<StorageFileDataBlobs>, Box<dyn std::error::Error>> {
     let backend = StorageBackend::from_name(config.objects_storage_backend()).ok_or_else(|| {
         format!(
             "unknown objects storage backend: {}",
@@ -176,7 +196,7 @@ async fn file_data_writer(
     if let Some(s3) = S3Config::from_environment()? {
         storage = storage.with_store(Arc::new(S3Store::new(s3).await?));
     }
-    Ok(Arc::new(StorageFileDataWriter {
+    Ok(Arc::new(StorageFileDataBlobs {
         storage: Arc::new(storage),
     }))
 }

@@ -6005,6 +6005,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.185 本轮（2026-12-01，第一百八十四批：backend-rust M87 file-gc 读存储后端）
+
+- 目标：让 `file-gc` 处理 `offload-file-data` 搬进对象存储的
+  `file_data` 行；此前这类文件会被整次跳过。
+- worker：新增 `FileDataBlobReader` trait（按对象 id 读编码块），
+  由 `lib.rs` 导出；处理器与服务接口不变。
+- PG：`PgFileGc` 增加可选 blob reader。`sql:get-file` 与快照查询
+  多取 `fd.metadata->>'storage-ref-id'`；新增 `load_file_data`
+  统一解析三种后端：`legacy-db`/`db` 直接用行内字节，`storage`
+  解析 UUID 后交给 reader。没有 reader 时仍跳过该文件；引用缺失或
+  不是 UUID 时报错，让调度端次日重排。
+- 清理顺序未变：媒体、旧缩略图、对象缩略图、分片标记；只是数据来源
+  不再限于数据库内联块。
+- server：`StorageFileDataWriter` 改名 `StorageFileDataBlobs`，同时
+  实现 `FileDataBlobStore` 与 `FileDataBlobReader`；`task_services`
+  只建一份实例，同时装配给 `file-gc` 与 `offload-file-data`。
+- 测试：pg 新增 4 条 `load_file_data` 测试（内联、走 reader、
+  无 reader 跳过、坏引用报错）；workspace 965 passed + 66 ignored；
+  fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：未跑真实 PG + FS/S3 live 用例；storage 读失败按任务失败
+  处理，靠次日调度重试，不做单文件局部降级。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.184 本轮（2026-12-01，第一百八十三批：backend-rust M86 file-gc 分片清理）
 
 - 目标：补 `app/tasks/file_gc.clj` 的 `clean-fragments!`，标删不再被

@@ -38,6 +38,17 @@ pub trait FileGcTasks: Send + Sync {
     async fn clean(&self, file_id: Uuid, revn: Option<i64>) -> Result<bool, ServiceError>;
 }
 
+/// Reads one encoded blob from object storage.
+///
+/// `file_data` rows with `backend = 'storage'` keep only a
+/// `storage-ref-id` in their metadata, so the cleaner needs the blob
+/// service to see what they reference.
+#[async_trait]
+pub trait FileDataBlobReader: Send + Sync {
+    /// Return the encoded bytes of one storage object.
+    async fn read(&self, id: Uuid) -> Result<Vec<u8>, ServiceError>;
+}
+
 pub(crate) struct FileGcHandler {
     pub service: Arc<dyn FileGcTasks>,
 }

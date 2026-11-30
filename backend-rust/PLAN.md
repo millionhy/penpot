@@ -1433,6 +1433,10 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 M86 补了分片清理：`file-gc` 事务内按指针集合标删 `type='fragment'`
 的 `file_data` 行，指针集合口径与 Clojure `get-used-pointer-ids`
 一致。下一步补存储后端文件的读取路径与列清理。
+M87 补了读取路径：`file-gc` 通过 `FileDataBlobReader` 读
+`storage` 后端的文件与快照块，`legacy-db`/`db` 仍用行内字节；
+server 用同一个 `StorageFileDataBlobs` 装配读写。下一步补
+binfile 清理与已删组件（两者都要重写 blob，待编码器）。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

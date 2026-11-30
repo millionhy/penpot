@@ -122,6 +122,8 @@
 
 | 阶段 B（M86） | **M86 ✅（2026-12-01）**：`file-gc` 分片清理。`PgFileGc` 在清理事务里追加 `sql:mark-deleted-data-fragments`：`type='fragment'` 且 id 不在指针集合内的行写 `deleted_at`。指针集合只看顶层 data map 与 `pages-index` 的值，取 `penpot/pointer-map/v1` 指针的 UUID，与 Clojure `get-used-pointer-ids` 一致；快照不参与。pg 2 条纯函数测试；记录见 `rewrite.md` §7.184。已知偏差：行清除仍由 `objects-gc` 负责，未跑 PG live |
 
+| 阶段 B（M87） | **M87 ✅（2026-12-01）**：`file-gc` 读存储后端。新增 `worker::FileDataBlobReader`；`PgFileGc` 可注入 blob reader，文件与快照查询多取 `storage-ref-id`，`load_file_data` 统一解析 `legacy-db`/`db`/`storage` 三种后端。无 reader 时仍跳过，坏引用报错交给次日调度重试。server 的 `StorageFileDataBlobs` 同时实现读写，一份实例装配给 `file-gc` 与 `offload-file-data`。pg 4 条测试；workspace 965 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.185。已知偏差：未跑真实 PG + FS/S3 live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

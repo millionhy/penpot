@@ -1,13 +1,13 @@
 //! PostgreSQL adapters for `file-gc-scheduler` and `file-gc`.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
-use worker::{task_queue, FileGcSchedulerTasks, FileGcTasks, ServiceError};
+use worker::{task_queue, FileDataBlobReader, FileGcSchedulerTasks, FileGcTasks, ServiceError};
 
 use crate::task;
 
@@ -119,6 +119,7 @@ const SQL_LOCK_FILE: &str = "SELECT f.id, \
         COALESCE(fd.backend, 'legacy-db') AS backend, \
         CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
              THEN f.data ELSE fd.data END AS data \
+        , fd.metadata->>'storage-ref-id' AS storage_ref_id \
    FROM file AS f \
    LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id) \
   WHERE f.id = $1 \
@@ -130,16 +131,18 @@ const SQL_LOCK_FILE: &str = "SELECT f.id, \
 const SQL_SNAPSHOT_DATA: &str = "SELECT COALESCE(fd.backend, 'legacy-db') AS backend, \
         CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
              THEN c.data ELSE fd.data END AS data \
+        , fd.metadata->>'storage-ref-id' AS storage_ref_id \
    FROM file_change AS c \
    LEFT JOIN file_data AS fd ON (fd.file_id = c.file_id AND fd.id = c.id) \
   WHERE c.file_id = $1";
 
 /// Trims unused media and thumbnails of one file.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgFileGc {
     database: db::Database,
     tenant: String,
     offload: bool,
+    blobs: Option<Arc<dyn FileDataBlobReader>>,
 }
 
 impl PgFileGc {
@@ -150,6 +153,7 @@ impl PgFileGc {
             database,
             tenant: tenant.into(),
             offload: false,
+            blobs: None,
         }
     }
 
@@ -158,6 +162,14 @@ impl PgFileGc {
     #[must_use]
     pub fn with_offload(mut self, enabled: bool) -> Self {
         self.offload = enabled;
+        self
+    }
+
+    /// Read `storage`-backed file data through this blob reader. Without it
+    /// those files are skipped, as they were before M87.
+    #[must_use]
+    pub fn with_blob_reader(mut self, blobs: Arc<dyn FileDataBlobReader>) -> Self {
+        self.blobs = Some(blobs);
         self
     }
 }
@@ -197,10 +209,12 @@ impl FileGcTasks for PgFileGc {
         let data: Option<Vec<u8>> = row
             .try_get("data")
             .map_err(|error| ServiceError::new(error.to_string()))?;
-        let Some(data) = data else {
-            // Storage-backed file data needs the blob store; this adapter
-            // leaves those files untouched instead of trimming blind.
-            tracing::debug!(%file_id, %backend, "file-gc skipped: no inline data");
+        let storage_ref: Option<String> = row
+            .try_get("storage_ref_id")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let Some(data) =
+            load_file_data(self.blobs.as_ref(), file_id, &backend, data, storage_ref).await?
+        else {
             tx.commit()
                 .await
                 .map_err(|error| ServiceError::new(error.to_string()))?;
@@ -211,7 +225,7 @@ impl FileGcTasks for PgFileGc {
         })?;
 
         let mut used_media = collect_used_media(&data);
-        if !collect_snapshot_media(&mut tx, file_id, &mut used_media).await? {
+        if !collect_snapshot_media(self.blobs.as_ref(), &mut tx, file_id, &mut used_media).await? {
             tx.commit()
                 .await
                 .map_err(|error| ServiceError::new(error.to_string()))?;
@@ -219,34 +233,16 @@ impl FileGcTasks for PgFileGc {
         }
         let used_objects = collect_frame_object_ids(&data, file_id);
         let now_ms = Utc::now().timestamp_millis();
-        sqlx::query(SQL_MARK_FILE_MEDIA_OBJECTS_DELETED)
-            .bind(file_id)
-            .bind(now_ms)
-            .bind(used_media.iter().copied().collect::<Vec<_>>())
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| ServiceError::new(error.to_string()))?;
-        sqlx::query(SQL_MARK_FILE_THUMBNAILS_DELETED)
-            .bind(file_id)
-            .bind(now_ms)
-            .bind(current)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| ServiceError::new(error.to_string()))?;
-        sqlx::query(SQL_MARK_OBJECT_THUMBNAILS_DELETED)
-            .bind(file_id)
-            .bind(now_ms)
-            .bind(used_objects)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| ServiceError::new(error.to_string()))?;
-        sqlx::query(SQL_MARK_FRAGMENTS_DELETED)
-            .bind(file_id)
-            .bind(now_ms)
-            .bind(collect_used_pointer_ids(&data))
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| ServiceError::new(error.to_string()))?;
+        mark_unused_rows(
+            &mut tx,
+            file_id,
+            current,
+            now_ms,
+            &data,
+            &used_media,
+            used_objects,
+        )
+        .await?;
         sqlx::query(SQL_MARK_FILE_TRIMMED)
             .bind(file_id)
             .bind(now_ms)
@@ -271,11 +267,53 @@ impl FileGcTasks for PgFileGc {
     }
 }
 
+/// Mark every row of the file that the decoded data no longer references.
+async fn mark_unused_rows(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    file_id: Uuid,
+    revn: i64,
+    now_ms: i64,
+    data: &Value,
+    used_media: &BTreeSet<Uuid>,
+    used_objects: Vec<String>,
+) -> Result<(), ServiceError> {
+    sqlx::query(SQL_MARK_FILE_MEDIA_OBJECTS_DELETED)
+        .bind(file_id)
+        .bind(now_ms)
+        .bind(used_media.iter().copied().collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    sqlx::query(SQL_MARK_FILE_THUMBNAILS_DELETED)
+        .bind(file_id)
+        .bind(now_ms)
+        .bind(revn)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    sqlx::query(SQL_MARK_OBJECT_THUMBNAILS_DELETED)
+        .bind(file_id)
+        .bind(now_ms)
+        .bind(used_objects)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    sqlx::query(SQL_MARK_FRAGMENTS_DELETED)
+        .bind(file_id)
+        .bind(now_ms)
+        .bind(collect_used_pointer_ids(data))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    Ok(())
+}
+
 /// Extend `used` with the media referenced by every snapshot of the file.
 ///
 /// Returns `false` when a snapshot needs the blob store, in which case the
 /// caller must skip the whole file.
 async fn collect_snapshot_media(
+    blobs: Option<&Arc<dyn FileDataBlobReader>>,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     file_id: Uuid,
     used: &mut BTreeSet<Uuid>,
@@ -286,13 +324,18 @@ async fn collect_snapshot_media(
         .await
         .map_err(|error| ServiceError::new(error.to_string()))?
     {
+        let backend: String = snapshot
+            .try_get("backend")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
         let snapshot_data: Option<Vec<u8>> = snapshot
             .try_get("data")
             .map_err(|error| ServiceError::new(error.to_string()))?;
-        let Some(snapshot_data) = snapshot_data else {
-            // A storage-backed snapshot needs the blob store; keep every
-            // media row instead of guessing what it references.
-            tracing::debug!(%file_id, "file-gc skipped: snapshot data is not inline");
+        let storage_ref: Option<String> = snapshot
+            .try_get("storage_ref_id")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let Some(snapshot_data) =
+            load_file_data(blobs, file_id, &backend, snapshot_data, storage_ref).await?
+        else {
             return Ok(false);
         };
         let snapshot_data = fdata::decode(&snapshot_data, &fdata::Limits::default())
@@ -300,6 +343,38 @@ async fn collect_snapshot_media(
         used.extend(collect_used_media(&snapshot_data));
     }
     Ok(true)
+}
+
+/// Resolve one `file_data` blob from its row: inline bytes when the backend
+/// keeps them in the database, object storage otherwise.
+///
+/// Returns `None` when the row is storage-backed and no reader is wired, so
+/// the caller can skip the file instead of trimming blind.
+async fn load_file_data(
+    blobs: Option<&Arc<dyn FileDataBlobReader>>,
+    file_id: Uuid,
+    backend: &str,
+    inline: Option<Vec<u8>>,
+    storage_ref: Option<String>,
+) -> Result<Option<Vec<u8>>, ServiceError> {
+    if backend != "storage" {
+        return Ok(inline);
+    }
+    let Some(blobs) = blobs else {
+        tracing::debug!(%file_id, "file-gc skipped: no blob reader for storage data");
+        return Ok(None);
+    };
+    let Some(storage_ref) = storage_ref else {
+        return Err(ServiceError::new(format!(
+            "file {file_id}: storage-backed data has no storage-ref-id"
+        )));
+    };
+    let object_id = Uuid::parse_str(&storage_ref).map_err(|error| {
+        ServiceError::new(format!(
+            "file {file_id}: storage-ref-id is not a UUID ({storage_ref}): {error}"
+        ))
+    })?;
+    blobs.read(object_id).await.map(Some)
 }
 
 /// Ids referenced by `fill-image`, `metadata`, `fills`, `strokes` and the
@@ -450,6 +525,8 @@ pub fn collect_frame_object_ids(data: &Value, file_id: Uuid) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     fn media(id: u128) -> Value {
@@ -571,5 +648,76 @@ mod tests {
             id: Box::new(Value::Uuid(Uuid::from_u128(id))),
             meta: None,
         }
+    }
+
+    #[derive(Default)]
+    struct FakeBlobs {
+        content: Vec<u8>,
+        reads: Mutex<Vec<Uuid>>,
+    }
+
+    #[async_trait]
+    impl FileDataBlobReader for FakeBlobs {
+        async fn read(&self, id: Uuid) -> Result<Vec<u8>, ServiceError> {
+            self.reads.lock().expect("lock").push(id);
+            Ok(self.content.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_data_needs_no_reader() {
+        let data = load_file_data(None, Uuid::from_u128(1), "db", Some(vec![1, 2]), None)
+            .await
+            .expect("inline");
+        assert_eq!(data, Some(vec![1, 2]));
+    }
+
+    #[tokio::test]
+    async fn storage_data_goes_through_the_reader() {
+        let blobs = Arc::new(FakeBlobs {
+            content: vec![3, 4],
+            ..FakeBlobs::default()
+        });
+        let object_id = Uuid::from_u128(20);
+        let data = load_file_data(
+            Some(&(Arc::clone(&blobs) as Arc<dyn FileDataBlobReader>)),
+            Uuid::from_u128(1),
+            "storage",
+            None,
+            Some(object_id.to_string()),
+        )
+        .await
+        .expect("storage");
+        assert_eq!(data, Some(vec![3, 4]));
+        assert_eq!(*blobs.reads.lock().expect("lock"), vec![object_id]);
+    }
+
+    #[tokio::test]
+    async fn storage_data_without_a_reader_is_skipped() {
+        let data = load_file_data(
+            None,
+            Uuid::from_u128(1),
+            "storage",
+            None,
+            Some(Uuid::from_u128(20).to_string()),
+        )
+        .await
+        .expect("skip");
+        assert_eq!(data, None);
+    }
+
+    #[tokio::test]
+    async fn a_broken_storage_ref_is_an_error() {
+        let blobs = Arc::new(FakeBlobs::default());
+        let error = load_file_data(
+            Some(&(blobs as Arc<dyn FileDataBlobReader>)),
+            Uuid::from_u128(1),
+            "storage",
+            None,
+            Some("not-a-uuid".to_owned()),
+        )
+        .await
+        .expect_err("broken ref");
+        assert!(error.message().contains("storage-ref-id"));
     }
 }

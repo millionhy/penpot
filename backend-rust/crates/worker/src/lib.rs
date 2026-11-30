@@ -46,7 +46,10 @@ pub use dispatcher::{
     WAIT_DURATION,
 };
 pub use error::{Result, ServiceError, WorkerError};
-pub use file_gc::{FileGcSchedulerTasks, FileGcTasks, FILE_GC_TASK_DELAY, FILE_GC_TASK_PRIORITY};
+pub use file_gc::{
+    FileDataBlobReader, FileGcSchedulerTasks, FileGcTasks, FILE_GC_TASK_DELAY,
+    FILE_GC_TASK_PRIORITY,
+};
 pub use handler::{
     penpot_registry, DeleteObject, Mailer, ObjectsGc, PenpotTaskServices, SessionGc,
     StorageGcTasks, TaskHandler, TaskRegistry, TasksGc, WebhookRunner,
