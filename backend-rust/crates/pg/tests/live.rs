@@ -1496,3 +1496,152 @@ async fn trash_round_trip_lists_deletes_and_restores_files() {
     delete_file_rows(&database, team, &[profile]).await;
     database.close().await;
 }
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end bundle read")]
+async fn file_bundle_and_fragment_select_the_stored_backend() {
+    let database = database();
+    let profile = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let db_file = Uuid::new_v4();
+    let legacy_file = Uuid::new_v4();
+    let fragment = Uuid::new_v4();
+    let now_ms = Utc::now().timestamp_millis();
+    let db_blob = vec![0u8, 5, 0, 0, 0, 0, 1];
+    let legacy_blob = vec![0u8, 5, 0, 0, 0, 0, 2];
+    let fragment_blob = vec![0u8, 5, 0, 0, 0, 0, 3];
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, password, fullname) \
+         VALUES ($1, $2, '!', 'bundle-owner')",
+    )
+    .bind(profile)
+    .bind(format!("rust-live-{profile}@example.invalid"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-bundle')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query(
+        "INSERT INTO project (id, team_id, name, created_at, modified_at) \
+         VALUES ($1, $2, 'Bundle', to_timestamp($3::bigint / 1000.0), \
+                 to_timestamp($3::bigint / 1000.0))",
+    )
+    .bind(project)
+    .bind(team)
+    .bind(now_ms)
+    .execute(database.pool())
+    .await
+    .expect("insert project");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, features, data, comment_thread_seqn) \
+         VALUES ($1, $2, 'Database', ARRAY['components/v2'], $3, 4)",
+    )
+    .bind(db_file)
+    .bind(project)
+    .bind(legacy_blob.clone())
+    .execute(database.pool())
+    .await
+    .expect("insert db file");
+    sqlx::query(
+        "INSERT INTO file_data (file_id, id, backend, type, data) \
+         VALUES ($1, $1, 'db', 'main', $2)",
+    )
+    .bind(db_file)
+    .bind(db_blob.clone())
+    .execute(database.pool())
+    .await
+    .expect("insert main blob");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, data) \
+         VALUES ($1, $2, 'Legacy', $3)",
+    )
+    .bind(legacy_file)
+    .bind(project)
+    .bind(legacy_blob.clone())
+    .execute(database.pool())
+    .await
+    .expect("insert legacy file");
+    sqlx::query(
+        "INSERT INTO file_data (file_id, id, backend, type, data) \
+         VALUES ($1, $2, 'db', 'fragment', $3)",
+    )
+    .bind(db_file)
+    .bind(fragment)
+    .bind(fragment_blob.clone())
+    .execute(database.pool())
+    .await
+    .expect("insert fragment");
+
+    let store = PgFileStore::new(database.clone());
+    let bundle = store
+        .file_bundle(db_file)
+        .await
+        .expect("db bundle")
+        .expect("db row");
+    assert_eq!(bundle.backend, rpc::commands::files::FileDataBackend::Db);
+    assert_eq!(bundle.data.as_deref(), Some(db_blob.as_slice()));
+    assert_eq!(bundle.features, vec!["components/v2".to_owned()]);
+    assert_eq!(bundle.comment_thread_seqn, 4);
+
+    let legacy = store
+        .file_bundle(legacy_file)
+        .await
+        .expect("legacy bundle")
+        .expect("legacy row");
+    assert_eq!(
+        legacy.backend,
+        rpc::commands::files::FileDataBackend::LegacyDb
+    );
+    assert_eq!(legacy.data.as_deref(), Some(legacy_blob.as_slice()));
+    assert!(legacy.features.is_empty());
+
+    let row = store
+        .file_fragment(db_file, fragment)
+        .await
+        .expect("fragment")
+        .expect("fragment row");
+    assert_eq!(row.data.as_deref(), Some(fragment_blob.as_slice()));
+    assert!(store
+        .file_fragment(db_file, Uuid::new_v4())
+        .await
+        .expect("missing fragment")
+        .is_none());
+    assert!(store
+        .file_bundle(Uuid::new_v4())
+        .await
+        .expect("missing bundle")
+        .is_none());
+
+    sqlx::query("DELETE FROM file_data WHERE file_id = ANY($1)")
+        .bind(vec![db_file, legacy_file])
+        .execute(database.pool())
+        .await
+        .expect("delete file data");
+    sqlx::query("DELETE FROM file WHERE id = ANY($1)")
+        .bind(vec![db_file, legacy_file])
+        .execute(database.pool())
+        .await
+        .expect("delete files");
+    sqlx::query("DELETE FROM project WHERE id = $1")
+        .bind(project)
+        .execute(database.pool())
+        .await
+        .expect("delete project");
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("delete team");
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(profile)
+        .execute(database.pool())
+        .await
+        .expect("delete profile");
+    database.close().await;
+}

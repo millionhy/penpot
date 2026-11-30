@@ -20,7 +20,10 @@
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
-use rpc::commands::files::{DeletedFileRow, FileInfoRow, FileProjectRow, FileStore, RenamedFile};
+use rpc::commands::files::{
+    DeletedFileRow, FileBundleRow, FileDataBackend, FileFragmentRow, FileInfoRow, FileProjectRow,
+    FileStore, RenamedFile,
+};
 use rpc::commands::projects::RoleFlags;
 use sqlx::Row;
 use uuid::Uuid;
@@ -61,6 +64,38 @@ pub(crate) const SQL_FILE_PERMISSIONS: &str = "WITH perms AS ( \
 
 /// `sql:get-files` of `move-files`.
 const SQL_FILE_PROJECTS: &str = "SELECT id, project_id FROM file WHERE id = ANY($1)";
+
+/// `sql:files-with-data` of `app.binfile.common`, folded to one live file.
+const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
+        f.project_id, \
+        (extract(epoch FROM f.created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM f.modified_at) * 1000)::bigint AS modified_at_ms, \
+        f.name, \
+        COALESCE(f.is_shared, false) AS is_shared, \
+        COALESCE(f.has_media_trimmed, false) AS has_media_trimmed, \
+        COALESCE(f.revn, 0)::bigint AS revn, \
+        COALESCE(f.vern, 0) AS vern, \
+        COALESCE(f.comment_thread_seqn, 0)::bigint AS comment_thread_seqn, \
+        f.features, \
+        COALESCE(fd.backend, 'legacy-db') AS backend, \
+        CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
+             THEN f.data ELSE fd.data END AS data \
+   FROM file AS f \
+   LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id) \
+   JOIN project AS p ON (p.id = f.project_id) \
+  WHERE f.id = $1 \
+    AND f.deleted_at IS NULL";
+
+/// One `file_data` pointer fragment.
+const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        COALESCE(backend, 'db') AS backend, \
+        data \
+   FROM file_data \
+  WHERE file_id = $1 \
+    AND id = $2 \
+    AND type = 'fragment' \
+    AND deleted_at IS NULL";
 
 /// `sql:move-files`.
 const SQL_MOVE_FILES: &str = "UPDATE file SET project_id = $1 WHERE id = ANY($2)";
@@ -310,6 +345,58 @@ impl FileStore for PgFileStore {
         .await
         .map_err(db::map_sqlx)?;
         Ok(row.map(|row| FileInfoRow { id: row.get("id") }))
+    }
+
+    async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause> {
+        let row = sqlx::query(SQL_FILE_BUNDLE)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
+        let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        Ok(Some(FileBundleRow {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
+            created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+            name: row.try_get("name").map_err(db::map_sqlx)?,
+            is_shared: row.try_get("is_shared").map_err(db::map_sqlx)?,
+            has_media_trimmed: row.try_get("has_media_trimmed").map_err(db::map_sqlx)?,
+            revn: row.try_get("revn").map_err(db::map_sqlx)?,
+            vern: row.try_get("vern").map_err(db::map_sqlx)?,
+            comment_thread_seqn: row.try_get("comment_thread_seqn").map_err(db::map_sqlx)?,
+            features: features.unwrap_or_default(),
+            backend: FileDataBackend::parse(&backend)?,
+            data: row.try_get("data").map_err(db::map_sqlx)?,
+        }))
+    }
+
+    async fn file_fragment(
+        &self,
+        file_id: Uuid,
+        fragment_id: Uuid,
+    ) -> Result<Option<FileFragmentRow>, Cause> {
+        let row = sqlx::query(SQL_FILE_FRAGMENT)
+            .bind(file_id)
+            .bind(fragment_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
+        Ok(Some(FileFragmentRow {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            file_id: row.try_get("file_id").map_err(db::map_sqlx)?,
+            created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+            backend: FileDataBackend::parse(&backend)?,
+            data: row.try_get("data").map_err(db::map_sqlx)?,
+        }))
     }
 
     async fn team_deleted_files(

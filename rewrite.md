@@ -4707,6 +4707,45 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   workspace 703 passed + 43 ignored，fmt/clippy/build/doc 全绿。
 - 提交：未提交（等用户明确要求）。
 
+### 7.133 本轮（2026-11-30，第一百三十二批：backend-rust M35 文件打开只读纵切）
+
+- 目标：让前端 workspace 的 `get-file` + `get-file-fragment` 两条命令走
+  Rust 后端，第一次把 `file.data` / `file_data.data` 的二进制 blob 读进
+  Rust。
+- 新增 `crates/fdata`（只读）：解析六字节头 `version(i16)` +
+  `uncompressed-length(i32)`；支持 v1 Transit JSON + LZ4 block、v3
+  Transit JSON + zstd、v4 Fressian + zstd、v5 Fressian + LZ4 frame。
+  离线缓存没有 LZ4 crate，所以自写最小 LZ4 block/frame 解码器；zstd 用
+  workspace 新钉的 `zstd 0.13.3`。
+- Fressian 子集：整数 packed 编码与 priority/struct 缓存、列表、字符串、
+  bytes、UUID、instant、`clj/keyword`、`clj/symbol`、`clj/map`、
+  `linked/map`、`clj/set`、`linked/set`、`clj/vector`/`clj/list`/
+  `clj/seq`，以及 Penpot 的 `penpot/pointer-map/v1` 与
+  `penpot/objects-map/v2`；128 层读取上限与集合元素上限防解压炸弹。
+  只做读取，不实现 Fressian/blob 写入。
+- `get-file`：登录必需；先查 `sql:file-permissions` 三表并集，任一行即
+  可读，否则 404；再取 `sql:files-with-data` 的行，`db`/`legacy-db`
+  两个后端解码 blob，`storage` 后端回 `restriction/
+  file-data-storage-unsupported`；返回 id、features（去重字符串集合）、
+  has-media-trimmed、comment-thread-seqn、name、revn、vern、
+  modified-at、is-shared、project-id、created-at、data 与 permissions
+  （membership，owner/admin 折叠成 can-edit，is-logged true）。
+- `get-file-fragment`：登录必需，文件关系可读后按 `(file_id, id,
+  type='fragment')` 取 fragment 并解码，返回 id/file-id/created-at/data；
+  `share-id` 可传但不授权（分享链接另立一片）。
+- 未接：`storage` 后端（需要把对象存储服务接进进程）、apply-migrations
+  与团队/客户端 feature 交集、老客户端的 realize-pointers/realize-objects
+  （前端声明了两个 fdata feature，Pointer/ObjectsMap 原样回传）、
+  `get-file-etag` 条件缓存与 304、`get-view-only-bundle` 与匿名 share-link。
+- 测试：`fdata` 17 条（四个版本、UUID/instant、keyword、pointer、
+  objects-map、深度与大小上限、坏头/坏版本）；rpc 路由 5 条新增
+  （未登录 401、解码后的 data 与权限、无关系/缺行 404、storage 限制、
+  fragment 解码与越权 404）；rpc 单元 3 条（后端名闭集、storage 限制、
+  缺/坏 blob）；pg live 1 条覆盖 db/legacy-db 选择与 fragment（`#[ignore]`，
+  本机 PG 未起，待补跑）；backend-rust 728 passed + 44 ignored，`cargo
+  clippy --workspace --all-targets --offline -- -D warnings` 与 fmt 通过。
+- 提交：未提交（等用户明确要求）。
+
 ---
 
 ## 8. 开发环境备注（本机）

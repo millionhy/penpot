@@ -12,6 +12,7 @@ async-trait.workspace = true
 axum = { workspace = true, features = ["tokio", "http1"] }
 config = { path = "../config" }
 errors = { path = "../errors" }
+fdata = { path = "../fdata" }
 httpclient = { path = "../httpclient" }
 mailer = { path = "../mailer" }
 password = { path = "../password" }

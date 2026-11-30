@@ -1083,6 +1083,38 @@ workspace 703 passed + 43 ignored；fmt/clippy/build/doc 全绿。
 
 ---
 
+### M35 — 文件打开只读纵切（✅ 2026-11-30）
+
+前端 workspace 打开文件时先调 `get-file`，再对 pointer map 调
+`get-file-fragment`。M35 把这两条命令接到真实 PG，并新增只读的
+`crates/fdata` 解码 `file.data` / `file_data.data` 的 blob。
+
+- T35.1 ✅ `crates/fdata`：六字节头 + v1 Transit/LZ4 block、v3
+  Transit/zstd、v4 Fressian/zstd、v5 Fressian/LZ4 frame；自写最小
+  LZ4 block/frame 读取器（离线缓存没有 LZ4 crate），zstd 钉
+  `0.13.3`；Fressian 子集含 packed 整数、缓存、列表、字符串、bytes、
+  UUID、instant、keyword/symbol、map/linked-map、set/vector/list/seq、
+  `penpot/pointer-map/v1`、`penpot/objects-map/v2`；128 层深度与集合
+  上限。只读，不写。
+- T35.2 ✅ 读命令：`get-file` 登录必需，文件关系三表任一可读；取
+  `sql:files-with-data`，`db`/`legacy-db` 解码，`storage` 回
+  `restriction/file-data-storage-unsupported`；返回文件元数据、
+  features、权限与 `data`。`get-file-fragment` 登录必需，按
+  `(file_id, id, type='fragment')` 取行解码；`share-id` 可传不授权。
+- T35.3 ✅ 接线：`server` 复用 `FileCommands` 自动注册两条命令；
+  `PgFileStore` 新增 `file_bundle` / `file_fragment`。
+
+已知偏差：`storage` 数据后端未接（对象存储服务尚未进进程）；文件迁移、
+团队/客户端 feature 交集与老客户端 realize 未接（Pointer/ObjectsMap
+原样回传，前端已声明支持）；`get-file-etag` 条件缓存/304 与
+`get-view-only-bundle` 未接。
+
+DoD ✅：fdata 17 条、rpc 路由新增 5 条 + 单元 3 条、pg live 1 条
+（`#[ignore]`，待跑）；backend-rust 728 passed + 44 ignored，fmt 与
+clippy（all targets, `-D warnings`）通过。
+
+---
+
 ## 5. 顺序与总量
 
 ```
@@ -1097,7 +1129,8 @@ M0 ▓ → M1 ▓▓▓（关键路径）→ M2 ▓▓ ∥ M3 ▓▓▓ → M4 �
 ## 6. 本阶段红线（明确不做）
 
 - 不接 nginx / 反代、不加灰度开关表、不改 `docker/`、不改根 `package.json` / `pnpm-workspace.yaml` / `scripts/ci` 现有 target
-- 不读写 `file.data` / `file_data.data` blob（Fressian v4/v5）；不引入 `fressian`/`lz4`/`zstd` 依赖
+- M8 阶段不读写 `file.data` / `file_data.data` blob；M35 起由 `crates/fdata`
+  只读 Fressian v4/v5 与 LZ4，写入与写路径仍不接
 - 不改 `backend/` 与 `common/` 一行
 - 不做生产集成测试（需活 PG/Redis 的一律 `#[ignore]` + 解锁说明）
 - 不把真 token / `PENPOT_SECRET_KEY` / DB 凭据写进仓库（见 §10 采集安全规则）
@@ -1202,7 +1235,9 @@ M29 补了邀请行与 `sendmail` 任务同事务、两条邀请令牌与
 complaint 判定、密码重置事务与两条改密邮件模板，并补上设置页改密的
 `password-changed` 邮件，M33 补了邮箱变更请求、`change-email` 验证链、
 占用/静音/报告检查与确认信模板，M34 补了评论线程/评论的读写、状态与
-位置更新、删除和评论参与者查询。下一步可接文件打开、媒体上传等纵切。
+位置更新、删除和评论参与者查询，M35 补了只读 `crates/fdata` 与
+`get-file`/`get-file-fragment` 的文件打开纵切。下一步可接媒体上传、
+文件写入与 pointer/fragment 持久化等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

@@ -95,6 +95,12 @@ rustls = { version = "0.23.45", default-features = false, features = ["std", "tl
 rustls-native-certs = "0.8.4"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12", "aws_lc_rs"] }
 
+# --- M35 file data ---
+# Only the zstd decoder is needed: blob v1/v5 use LZ4, which has no crate in
+# the offline cache, so `crates/fdata` carries a reader for the block and frame
+# formats the JVM writer emits.
+zstd = "0.13.3"
+
 # --- reserved for later milestones (added when the crate that needs them exists) ---
 # tower-http = "0.6.11"
 # tracing = "0.1.44"

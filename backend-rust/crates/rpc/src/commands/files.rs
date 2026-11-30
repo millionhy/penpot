@@ -1,13 +1,18 @@
-//! File metadata writes, the public file probe and the team trash (M22/M23).
+//! File metadata writes, the public file probe, the team trash (M22/M23) and
+//! the read-only file open (M35).
 //!
 //! Ports `rename-file`, `delete-file` and `move-files` from
 //! `app.rpc.commands.files` / `app.rpc.commands.management`, plus
 //! `get-file-info`, `get-team-deleted-files`, `restore-deleted-team-files`
-//! and `permanently-delete-team-files`. The commands here touch only file,
-//! project and task
-//! metadata. Anything that decodes `file.data` (create-file, duplicate-file,
-//! file summaries and unpublishing a shared file) stays on the Clojure side
-//! until a Fressian reader exists.
+//! and `permanently-delete-team-files`. M35 adds `get-file` and
+//! `get-file-fragment`, which decode the stored blob through the `fdata`
+//! reader.
+//!
+//! `get-file` only supports the `db` and `legacy-db` data backends. The
+//! `storage` backend needs the object storage service wired into this process,
+//! so it answers a `restriction` error instead of guessing. Clojure also
+//! migrates files, intersects team and client features and realizes pointer or
+//! objects maps for old clients; M35 is read-only and leaves those steps out.
 //!
 //! `move-files` is limited to one team for now. Clojure also checks team and
 //! file feature compatibility for cross-team moves; those feature tables are
@@ -34,6 +39,69 @@ use super::{authentication_required, cause, not_found, params_validation};
 
 /// `[:string {:min 1 :max 250}]` of the rename schema.
 pub const FILE_NAME_MAX: usize = 250;
+
+/// Which `file_data.backend` column holds the main blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDataBackend {
+    /// The blob sits in the legacy `file.data` column.
+    LegacyDb,
+    /// The blob sits in `file_data.data`.
+    Db,
+    /// The blob sits in the object storage service.
+    Storage,
+}
+
+impl FileDataBackend {
+    /// Read the backend name from a row; an absent value is `legacy-db`,
+    /// matching the `coalesce(fd.backend, 'legacy-db')` fold.
+    ///
+    /// # Errors
+    ///
+    /// `restriction` for a name this reader does not know, so a future
+    /// backend does not silently fall back to the legacy column.
+    pub fn parse(name: &str) -> Result<Self, Cause> {
+        match name {
+            "legacy-db" => Ok(Self::LegacyDb),
+            "db" => Ok(Self::Db),
+            "storage" => Ok(Self::Storage),
+            other => Err(cause(
+                "restriction",
+                "file-data-backend-not-supported",
+                Some(&format!("file data backend '{other}' is not known")),
+            )),
+        }
+    }
+}
+
+/// One `sql:files-with-data` row of `app.binfile.common`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBundleRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub created_at_ms: i64,
+    pub modified_at_ms: i64,
+    pub name: String,
+    pub is_shared: bool,
+    pub has_media_trimmed: bool,
+    pub revn: i64,
+    pub vern: i32,
+    pub comment_thread_seqn: i64,
+    pub features: Vec<String>,
+    pub backend: FileDataBackend,
+    /// The raw blob for `db` (from `file_data.data`) or `legacy-db` (from
+    /// `file.data`). `storage` leaves this empty.
+    pub data: Option<Vec<u8>>,
+}
+
+/// One `file_data` row of type `fragment`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFragmentRow {
+    pub id: Uuid,
+    pub file_id: Uuid,
+    pub created_at_ms: i64,
+    pub backend: FileDataBackend,
+    pub data: Option<Vec<u8>>,
+}
 
 /// One of the requested files, before the move checks run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +184,16 @@ pub trait FileStore: Send + Sync {
 
     /// `None` for a missing or logically deleted file.
     async fn file_info(&self, file_id: Uuid) -> Result<Option<FileInfoRow>, Cause>;
+
+    /// The `sql:files-with-data` row for one live file, `None` when absent.
+    async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause>;
+
+    /// One live `file_data` fragment row.
+    async fn file_fragment(
+        &self,
+        file_id: Uuid,
+        fragment_id: Uuid,
+    ) -> Result<Option<FileFragmentRow>, Cause>;
 
     /// Soft-deleted files in a team, including files under a soft-deleted
     /// project. Rows follow `sql:team-deleted-files`.
@@ -243,6 +321,8 @@ impl FileCommands {
             )])),
         );
 
+        self.register_file_reads(registry);
+
         let store = Arc::clone(&self.store);
         let projects = Arc::clone(&self.projects);
         let clock = Arc::clone(&self.clock);
@@ -285,6 +365,30 @@ impl FileCommands {
                 restore_deleted_team_files(Arc::clone(&store), Arc::clone(&projects), ctx)
             })
             .params(trash_params()),
+        );
+    }
+
+    fn register_file_reads(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-file", move |ctx| get_file(Arc::clone(&store), ctx)).params(
+                ParamSchema::new([
+                    ParamSpec::required("id", ParamKind::Uuid),
+                    ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
+                ]),
+            ),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-file-fragment", move |ctx| {
+                get_file_fragment(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("fragment-id", ParamKind::Uuid),
+                ParamSpec::optional("share-id", ParamKind::Uuid),
+            ])),
         );
     }
 }
@@ -412,6 +516,115 @@ fn get_file_info(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFutur
             (Value::kw("deleted-at"), Value::Nil),
         ])))
     })
+}
+
+fn get_file(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "id")?;
+        // Any relation row grants read access in `get-file-permissions`.
+        let Some(flags) = store.file_permissions(profile_id, file_id).await? else {
+            return Err(not_found());
+        };
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let data = decode_file_blob(row.backend, row.data.as_deref())?;
+        let features: BTreeSet<String> = row.features.into_iter().collect();
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(row.id)),
+            (
+                Value::kw("features"),
+                Value::Set(features.into_iter().map(Value::str).collect()),
+            ),
+            (
+                Value::kw("has-media-trimmed"),
+                Value::Bool(row.has_media_trimmed),
+            ),
+            (
+                Value::kw("comment-thread-seqn"),
+                Value::Integer(row.comment_thread_seqn),
+            ),
+            (Value::kw("name"), Value::str(row.name)),
+            (Value::kw("revn"), Value::Integer(row.revn)),
+            (Value::kw("vern"), Value::Integer(i64::from(row.vern))),
+            (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+            (Value::kw("is-shared"), Value::Bool(row.is_shared)),
+            (Value::kw("project-id"), Value::Uuid(row.project_id)),
+            (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+            (Value::kw("data"), data),
+            (Value::kw("permissions"), permission_map(flags)),
+        ])))
+    })
+}
+
+fn get_file_fragment(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let fragment_id = required_uuid(&ctx, "fragment-id")?;
+        // `share-id` is accepted for wire compatibility. M35 has no
+        // share-link grant, so only a membership relation can read.
+        if store.file_permissions(profile_id, file_id).await?.is_none() {
+            return Err(not_found());
+        }
+        let Some(row) = store.file_fragment(file_id, fragment_id).await? else {
+            return Err(not_found());
+        };
+        let data = decode_file_blob(row.backend, row.data.as_deref())?;
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(row.id)),
+            (Value::kw("file-id"), Value::Uuid(row.file_id)),
+            (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+            (Value::kw("data"), data),
+        ])))
+    })
+}
+
+/// `get-file-permissions` folds owner and admin into edition, mirrors the
+/// boolean flags and always reports read access for a member.
+fn permission_map(flags: RoleFlags) -> Value {
+    Value::map([
+        (Value::kw("type"), Value::kw("membership")),
+        (Value::kw("is-owner"), Value::Bool(flags.is_owner)),
+        (
+            Value::kw("is-admin"),
+            Value::Bool(flags.is_owner || flags.is_admin),
+        ),
+        (
+            Value::kw("can-edit"),
+            Value::Bool(flags.is_owner || flags.is_admin || flags.can_edit),
+        ),
+        (Value::kw("can-read"), Value::Bool(true)),
+        (Value::kw("is-logged"), Value::Bool(true)),
+    ])
+}
+
+/// Decode one `app.util.blob` payload for the supported backends.
+fn decode_file_blob(backend: FileDataBackend, data: Option<&[u8]>) -> Result<Value, Cause> {
+    match backend {
+        FileDataBackend::LegacyDb | FileDataBackend::Db => {
+            let Some(bytes) = data else {
+                return Err(cause(
+                    "internal",
+                    "file-data-missing",
+                    Some("file data is missing"),
+                ));
+            };
+            fdata::decode(bytes, &fdata::Limits::default()).map_err(|_| {
+                cause(
+                    "internal",
+                    "file-data-corrupt",
+                    Some("file data could not be decoded"),
+                )
+            })
+        }
+        FileDataBackend::Storage => Err(cause(
+            "restriction",
+            "file-data-storage-unsupported",
+            Some("storage-backed file data is not ported yet"),
+        )),
+    }
 }
 
 fn get_team_deleted_files(
@@ -597,4 +810,50 @@ pub fn cross_team_move_unsupported() -> Cause {
         "cross-team-move-unsupported",
         Some("cross-team file moves need feature compatibility checks"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_names_map_to_the_closed_set() {
+        assert_eq!(
+            FileDataBackend::parse("legacy-db").expect("legacy"),
+            FileDataBackend::LegacyDb
+        );
+        assert_eq!(
+            FileDataBackend::parse("db").expect("db"),
+            FileDataBackend::Db
+        );
+        assert_eq!(
+            FileDataBackend::parse("storage").expect("storage"),
+            FileDataBackend::Storage
+        );
+        assert!(FileDataBackend::parse("tape").is_err());
+    }
+
+    #[test]
+    fn storage_backend_answers_a_restriction() {
+        let error = decode_file_blob(FileDataBackend::Storage, None).expect_err("unsupported");
+        assert_eq!(
+            error.data().and_then(|data| data.get_kw("code")),
+            Some(&Value::kw("file-data-storage-unsupported"))
+        );
+    }
+
+    #[test]
+    fn missing_and_corrupt_blobs_are_internal_errors() {
+        let missing = decode_file_blob(FileDataBackend::Db, None).expect_err("missing");
+        assert_eq!(
+            missing.data().and_then(|data| data.get_kw("code")),
+            Some(&Value::kw("file-data-missing"))
+        );
+        let corrupt =
+            decode_file_blob(FileDataBackend::LegacyDb, Some(b"nope")).expect_err("corrupt");
+        assert_eq!(
+            corrupt.data().and_then(|data| data.get_kw("code")),
+            Some(&Value::kw("file-data-corrupt"))
+        );
+    }
 }

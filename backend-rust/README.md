@@ -13,8 +13,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 项目写操作、M22 文件元数据写操作、M23 团队回收站、M24 文件搜索、M25
 设置页资料写操作、M26 访问令牌/MCP key、M27 团队 webhook 设置、M28
 团队/成员/邀请管理与 M29 团队邀请创建/邀请邮件、M30 团队邀请接受
-`verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环完成
-（2026-11-27）。**
+`verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环、M33 资料邮箱
+变更闭环、M34 文件评论纵切、M35 文件打开只读纵切完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -321,7 +321,21 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   1 条；workspace 703 passed + 43 ignored。已知偏差：评论邮件、配额、审计/
   webhook、share-link 与 `team-id` 变体未接；新线程 `page-name` 为
   NULL（需 Fressian）；pg live 待本机 PG 起后补跑。
-- 执行计划：`PLAN.md`（里程碑 M0–M34、已核对的契约事实、风险、红线）
+- M35 完成：文件打开只读纵切。新增 `crates/fdata`，按六字节头解
+  v1 Transit/LZ4 block、v3 Transit/zstd、v4 Fressian/zstd、v5
+  Fressian/LZ4 frame；Fressian 子集覆盖 packed 整数、缓存、列表、
+  字符串、bytes、UUID、instant、keyword/symbol、map/linked-map、
+  set/vector/list/seq 与 `penpot/pointer-map/v1`、
+  `penpot/objects-map/v2`，并带 128 层深度与集合上限；只读，不写。
+  `get-file` 登录必需、文件关系可读后返回元数据、features、权限与
+  解码后的 `data`；`db`/`legacy-db` 已接，`storage` 回
+  `restriction/file-data-storage-unsupported`。`get-file-fragment`
+  按 `(file_id, id, type='fragment')` 取行解码，`share-id` 可传不授权。
+  fdata 17 条 + rpc 路由 5 条 + 单元 3 条 + pg live 1 条（`#[ignore]`，
+  待跑）；backend-rust 728 passed + 44 ignored，fmt/clippy 全绿。
+  已知偏差：`storage` 后端、文件迁移、feature 交集、老客户端 realize、
+  ETag/304 与 `get-view-only-bundle` 未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M35、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）
@@ -359,10 +373,11 @@ backend-rust/
     ├── server/           ✅ M18 可运行服务：registry + PG + TokenResolver，登录纵切
     ├── httpclient/       ✅ SSRF 校验（地址固定）与 4s POST 传输，可替换 Transport
     ├── mailer/           ✅ SMTP/MIME、TLS/STARTTLS、AUTH PLAIN/LOGIN，可替换 Transport
+    ├── fdata/            ✅ 只读 blob 解码：v1/v3/v4/v5 + Fressian 子集 + pointer/objects map
     └── pg/               ✅ PostgreSQL 适配器：鉴权、task、storage_object、GC、objects-gc 与任务服务
 ```
 
-依赖方向：`rpc → {transit, errors, config, session, storage, worker, ws}`；
+依赖方向：`rpc → {transit, errors, config, session, storage, worker, ws, fdata}`；
 `pg → {db, errors, httpclient, rpc, storage, worker}`；
 `mailer → {config, transit, worker}`；`server → {config, db, pg, rpc, session}`；
 `rpc` 不依赖 sqlx。

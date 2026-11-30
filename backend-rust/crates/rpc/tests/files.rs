@@ -13,8 +13,8 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::files::{
-    DeletedFileRow, FileCommands, FileInfoRow, FileProjectRow, FileStore, RenamedFile,
-    FILE_NAME_MAX,
+    DeletedFileRow, FileBundleRow, FileCommands, FileDataBackend, FileFragmentRow, FileInfoRow,
+    FileProjectRow, FileStore, RenamedFile, FILE_NAME_MAX,
 };
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
 use rpc::errors::Cause;
@@ -132,6 +132,8 @@ struct Files {
     rows: Vec<FileProjectRow>,
     file_alive: bool,
     info: Option<Uuid>,
+    bundle: Option<FileBundleRow>,
+    fragment: Option<FileFragmentRow>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -154,6 +156,8 @@ impl Files {
             ],
             file_alive: true,
             info: Some(FILE_A),
+            bundle: None,
+            fragment: None,
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -243,6 +247,21 @@ impl FileStore for Files {
             .info
             .filter(|known| *known == file_id)
             .map(|id| FileInfoRow { id }))
+    }
+
+    async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause> {
+        Ok(self.bundle.clone().filter(|row| row.id == file_id))
+    }
+
+    async fn file_fragment(
+        &self,
+        file_id: Uuid,
+        fragment_id: Uuid,
+    ) -> Result<Option<FileFragmentRow>, Cause> {
+        Ok(self
+            .fragment
+            .clone()
+            .filter(|row| row.file_id == file_id && row.id == fragment_id))
     }
 
     async fn team_deleted_files(
@@ -1056,4 +1075,258 @@ async fn trash_commands_require_a_session() {
         assert_eq!(code(&body(response).await), Some("authentication-required"));
     }
     assert!(files.calls().is_empty());
+}
+
+/// A v1 blob: Transit JSON through an LZ4 block that only emits literals.
+fn blob_v1(json: &str) -> Vec<u8> {
+    let bytes = json.as_bytes();
+    let mut out = Vec::new();
+    out.extend_from_slice(&1i16.to_be_bytes());
+    out.extend_from_slice(&i32::try_from(bytes.len()).expect("len").to_be_bytes());
+    if bytes.len() < 15 {
+        out.push(u8::try_from(bytes.len()).expect("small") << 4);
+    } else {
+        out.push(0xF0);
+        let mut rest = bytes.len() - 15;
+        while rest >= 255 {
+            out.push(255);
+            rest -= 255;
+        }
+        out.push(u8::try_from(rest).expect("small"));
+    }
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow {
+    FileBundleRow {
+        id: FILE_A,
+        project_id: SOURCE_PROJECT,
+        created_at_ms: NOW - 2_000,
+        modified_at_ms: NOW - 1_000,
+        name: "Landing".to_owned(),
+        is_shared: true,
+        has_media_trimmed: false,
+        revn: 7,
+        vern: 3,
+        comment_thread_seqn: 2,
+        features: vec!["components/v2".to_owned(), "components/v2".to_owned()],
+        backend,
+        data,
+    }
+}
+
+fn get_file_params() -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (
+            Value::kw("features"),
+            Value::Set(
+                [Value::str("fdata/pointer-map"), Value::str("components/v2")]
+                    .into_iter()
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn get_file_requires_a_session() {
+    let files = Files::editor();
+    let router = app(files, Projects::same_team());
+    let response = send(
+        &router,
+        post("/api/main/methods/get-file", None, get_file_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body(response).await), Some("authentication-required"));
+}
+
+#[tokio::test]
+async fn get_file_decodes_the_blob_and_reports_permissions() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let file = body(response).await;
+    assert_eq!(file.get_kw("id").and_then(Value::as_uuid), Some(FILE_A));
+    assert_eq!(file.get_kw("name").and_then(Value::as_str), Some("Landing"));
+    assert_eq!(file.get_kw("revn").and_then(Value::as_i64), Some(7));
+    assert_eq!(file.get_kw("vern").and_then(Value::as_i64), Some(3));
+    assert_eq!(
+        file.get_kw("comment-thread-seqn").and_then(Value::as_i64),
+        Some(2)
+    );
+    assert_eq!(
+        file.get_kw("created-at").and_then(Value::as_i64),
+        Some(NOW - 2_000)
+    );
+    assert_eq!(
+        file.get_kw("modified-at").and_then(Value::as_i64),
+        Some(NOW - 1_000)
+    );
+    assert_eq!(file.get_kw("is-shared"), Some(&Value::Bool(true)));
+    assert_eq!(
+        file.get_kw("project-id").and_then(Value::as_uuid),
+        Some(SOURCE_PROJECT)
+    );
+    let features = file
+        .get_kw("features")
+        .and_then(Value::items)
+        .expect("features");
+    assert_eq!(features.len(), 1, "the set deduplicates repeated names");
+    assert!(features
+        .iter()
+        .any(|value| *value == &Value::str("components/v2")));
+
+    let data = file.get_kw("data").and_then(Value::as_map).expect("data");
+    let pages = data.get_kw("pages").and_then(Value::items).expect("pages");
+    assert!(pages.is_empty());
+
+    let permissions = file
+        .get_kw("permissions")
+        .and_then(Value::as_map)
+        .expect("permissions");
+    assert_eq!(
+        permissions.get_kw("type").and_then(Value::as_keyword),
+        Some("membership")
+    );
+    assert_eq!(permissions.get_kw("is-owner"), Some(&Value::Bool(true)));
+    assert_eq!(permissions.get_kw("is-admin"), Some(&Value::Bool(true)));
+    assert_eq!(permissions.get_kw("can-edit"), Some(&Value::Bool(true)));
+    assert_eq!(permissions.get_kw("can-read"), Some(&Value::Bool(true)));
+    assert_eq!(permissions.get_kw("is-logged"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test]
+async fn get_file_hides_a_missing_relation_or_row() {
+    let mut files = Files::editor();
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let mut files = Files::editor();
+    files.bundle = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn get_file_reports_the_storage_backend_restriction() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(FileDataBackend::Storage, None));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("file-data-storage-unsupported")
+    );
+}
+
+#[tokio::test]
+async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
+    let mut files = Files::editor();
+    files.fragment = Some(FileFragmentRow {
+        id: Uuid::from_u128(42),
+        file_id: FILE_A,
+        created_at_ms: NOW - 500,
+        backend: FileDataBackend::Db,
+        data: Some(blob_v1(r#"["^ ","~:id",1]"#)),
+    });
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let params = Value::map([
+        (Value::kw("file-id"), Value::Uuid(FILE_A)),
+        (Value::kw("fragment-id"), Value::Uuid(Uuid::from_u128(42))),
+    ]);
+    let response = send(
+        &router,
+        post("/api/main/methods/get-file-fragment", Some(&cookie), params),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let fragment = body(response).await;
+    assert_eq!(
+        fragment.get_kw("id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(42))
+    );
+    assert_eq!(
+        fragment.get_kw("file-id").and_then(Value::as_uuid),
+        Some(FILE_A)
+    );
+    assert_eq!(
+        fragment.get_kw("created-at").and_then(Value::as_i64),
+        Some(NOW - 500)
+    );
+    assert_eq!(
+        fragment
+            .get_kw("data")
+            .and_then(Value::as_map)
+            .and_then(|data| data.get_kw("id")),
+        Some(&Value::Integer(1))
+    );
+
+    let mut files = Files::editor();
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-fragment",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("fragment-id"), Value::Uuid(Uuid::from_u128(42))),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

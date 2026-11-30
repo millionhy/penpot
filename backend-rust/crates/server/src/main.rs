@@ -541,6 +541,8 @@ fn print_routes() {
     println!("  POST /api/main/methods/get-team-deleted-files");
     println!("  POST /api/main/methods/restore-deleted-team-files");
     println!("  POST /api/main/methods/permanently-delete-team-files");
+    println!("  POST /api/main/methods/get-file");
+    println!("  POST /api/main/methods/get-file-fragment");
 }
 
 fn cookie_policy(config: &Config) -> CookiePolicy {
