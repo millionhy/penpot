@@ -96,6 +96,7 @@ pub struct FileBundleRow {
     pub vern: i32,
     pub comment_thread_seqn: i64,
     pub features: Vec<String>,
+    pub team_features: Vec<String>,
     pub backend: FileDataBackend,
     /// The raw blob for `db` (from `file_data.data`) or `legacy-db` (from
     /// `file.data`). `storage` leaves this empty.
@@ -262,6 +263,7 @@ pub struct FileCommands {
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
     blob_store: Option<Arc<dyn FileBlobStore>>,
+    enabled_features: BTreeSet<String>,
     clock: Clock,
 }
 
@@ -279,6 +281,7 @@ impl FileCommands {
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             blob_store: None,
+            enabled_features: config::enabled_features(&config::FlagSet::default()),
             clock: Arc::new(system_now_ms),
         }
     }
@@ -287,6 +290,13 @@ impl FileCommands {
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
         self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// Globally enabled file features, used by `get-file` compatibility checks.
+    #[must_use]
+    pub fn with_enabled_features(mut self, features: BTreeSet<String>) -> Self {
+        self.enabled_features = features;
         self
     }
 
@@ -411,9 +421,15 @@ impl FileCommands {
     fn register_file_reads(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let blob_store = self.blob_store.clone();
+        let enabled_features = self.enabled_features.clone();
         registry.register(
             Command::new("get-file", move |ctx| {
-                get_file(Arc::clone(&store), blob_store.clone(), ctx)
+                get_file(
+                    Arc::clone(&store),
+                    blob_store.clone(),
+                    enabled_features.clone(),
+                    ctx,
+                )
             })
             .params(ParamSchema::new([
                 ParamSpec::required("id", ParamKind::Uuid),
@@ -583,9 +599,92 @@ fn if_none_match(ctx: &CommandContext, etag: &str) -> bool {
         .is_some_and(|value| value.trim() == etag)
 }
 
+fn feature_error(code: &str, feature: &str, hint: impl Into<String>) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("restriction")),
+        (Value::kw("code"), Value::kw(code)),
+        (Value::kw("feature"), Value::str(feature)),
+        (Value::kw("hint"), Value::str(hint.into())),
+    ]))
+}
+
+fn check_client_features(
+    enabled_features: &BTreeSet<String>,
+    client_features: Option<&Value>,
+) -> Result<(), Cause> {
+    let Some(client_features) = client_features else {
+        return Ok(());
+    };
+    let Some(items) = client_features.items() else {
+        return Ok(());
+    };
+    let client_features: BTreeSet<&str> = items.into_iter().filter_map(Value::as_str).collect();
+    let unsupported: Vec<&str> = enabled_features
+        .iter()
+        .filter(|feature| {
+            !client_features.contains(feature.as_str())
+                && !config::FRONTEND_ONLY_FEATURES.contains(&feature.as_str())
+                && !config::BACKEND_ONLY_FEATURES.contains(&feature.as_str())
+        })
+        .map(String::as_str)
+        .collect();
+    if let Some(feature) = unsupported.first() {
+        return Err(feature_error(
+            "feature-not-supported",
+            feature,
+            format!(
+                "client declares no support for '{}' features",
+                unsupported.join(",")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn check_file_features(
+    enabled_features: &BTreeSet<String>,
+    file_features: &[String],
+) -> Result<(), Cause> {
+    let file_features: BTreeSet<String> = file_features
+        .iter()
+        .filter(|feature| !feature.starts_with("ephimeral/"))
+        .cloned()
+        .collect();
+    let missing = enabled_features
+        .difference(&file_features)
+        .find(|feature| !config::NO_MIGRATION_FEATURES.contains(&feature.as_str()));
+    if let Some(feature) = missing {
+        return Err(feature_error(
+            "file-feature-mismatch",
+            feature,
+            format!("enabled feature '{feature}' not present in file (missing migration)"),
+        ));
+    }
+    if !file_features.contains("components/v2") {
+        return Err(cause(
+            "restriction",
+            "file-in-components-v1",
+            Some("components v1 is deprecated"),
+        ));
+    }
+    let not_enabled = file_features.difference(enabled_features).find(|feature| {
+        !config::BACKEND_ONLY_FEATURES.contains(&feature.as_str())
+            && !config::FRONTEND_ONLY_FEATURES.contains(&feature.as_str())
+    });
+    if let Some(feature) = not_enabled {
+        return Err(feature_error(
+            "file-feature-mismatch",
+            feature,
+            format!("file feature '{feature}' not enabled"),
+        ));
+    }
+    Ok(())
+}
+
 fn get_file(
     store: Arc<dyn FileStore>,
     blob_store: Option<Arc<dyn FileBlobStore>>,
+    enabled_features: BTreeSet<String>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -607,6 +706,9 @@ fn get_file(
         let Some(row) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
+        let team_features = config::team_enabled_from(&enabled_features, &row.team_features);
+        check_client_features(&team_features, ctx.param("features"))?;
+        check_file_features(&team_features, &row.features)?;
         let data = decode_file_blob(
             row.backend,
             row.data.as_deref(),

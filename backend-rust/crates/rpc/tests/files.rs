@@ -478,6 +478,15 @@ fn app_with_blobs(
     projects: Projects,
     blobs: Option<Arc<dyn FileBlobStore>>,
 ) -> Router {
+    app_with_features(files, projects, blobs, BTreeSet::new())
+}
+
+fn app_with_features(
+    files: Files,
+    projects: Projects,
+    blobs: Option<Arc<dyn FileBlobStore>>,
+    enabled_features: BTreeSet<String>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -495,6 +504,7 @@ fn app_with_blobs(
         TENANT,
         Duration::from_millis((7 * DAY_MS) as u64),
     )
+    .with_enabled_features(enabled_features)
     .with_clock(Arc::new(|| NOW));
     if let Some(blobs) = blobs {
         files = files.with_blob_store(blobs);
@@ -1157,6 +1167,7 @@ fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow 
         vern: 3,
         comment_thread_seqn: 2,
         features: vec!["components/v2".to_owned(), "components/v2".to_owned()],
+        team_features: vec!["components/v2".to_owned()],
         backend,
         data,
         storage_ref_id: None,
@@ -1164,17 +1175,24 @@ fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow 
 }
 
 fn get_file_params() -> Value {
+    get_file_params_with_features(&["fdata/pointer-map", "components/v2"])
+}
+
+fn get_file_params_with_features(features: &[&str]) -> Value {
     Value::map([
         (Value::kw("id"), Value::Uuid(FILE_A)),
         (
             Value::kw("features"),
-            Value::Set(
-                [Value::str("fdata/pointer-map"), Value::str("components/v2")]
-                    .into_iter()
-                    .collect(),
-            ),
+            Value::Set(features.iter().copied().map(Value::str).collect()),
         ),
     ])
+}
+
+fn feature_set(features: &[&str]) -> BTreeSet<String> {
+    features
+        .iter()
+        .map(|feature| (*feature).to_owned())
+        .collect()
 }
 
 #[tokio::test]
@@ -1258,6 +1276,150 @@ async fn get_file_decodes_the_blob_and_reports_permissions() {
     assert_eq!(permissions.get_kw("can-edit"), Some(&Value::Bool(true)));
     assert_eq!(permissions.get_kw("can-read"), Some(&Value::Bool(true)));
     assert_eq!(permissions.get_kw("is-logged"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test]
+async fn get_file_rejects_a_client_without_a_required_feature() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    ));
+    let router = app_with_features(
+        files,
+        Projects::same_team(),
+        None,
+        feature_set(&["layout/grid"]),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body(response).await;
+    assert_eq!(code(&error), Some("feature-not-supported"));
+    assert_eq!(
+        error.get_kw("feature").and_then(Value::as_str),
+        Some("layout/grid")
+    );
+}
+
+#[tokio::test]
+async fn get_file_allows_a_client_to_omit_frontend_and_backend_only_features() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    ));
+    let router = app_with_features(
+        files,
+        Projects::same_team(),
+        None,
+        feature_set(&["styles/v2", "fdata/pointer-map"]),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = body(response).await;
+}
+
+#[tokio::test]
+async fn get_file_rejects_a_file_missing_a_migration_feature() {
+    let mut files = Files::editor();
+    let mut row = bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    );
+    row.features.clear();
+    row.team_features = vec!["components/v2".to_owned()];
+    files.bundle = Some(row);
+    let router = app_with_features(files, Projects::same_team(), None, BTreeSet::new());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body(response).await;
+    assert_eq!(code(&error), Some("file-feature-mismatch"));
+    assert_eq!(
+        error.get_kw("feature").and_then(Value::as_str),
+        Some("components/v2")
+    );
+}
+
+#[tokio::test]
+async fn get_file_rejects_components_v1_files() {
+    let mut files = Files::editor();
+    let mut row = bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    );
+    row.features.clear();
+    row.team_features.clear();
+    files.bundle = Some(row);
+    let router = app_with_features(files, Projects::same_team(), None, BTreeSet::new());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("file-in-components-v1"));
+}
+
+#[tokio::test]
+async fn get_file_rejects_a_file_feature_that_is_not_enabled() {
+    let mut files = Files::editor();
+    let mut row = bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    );
+    row.features.push("migration/example".to_owned());
+    row.team_features = vec!["components/v2".to_owned()];
+    files.bundle = Some(row);
+    let router = app_with_features(files, Projects::same_team(), None, BTreeSet::new());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&["components/v2"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body(response).await;
+    assert_eq!(code(&error), Some("file-feature-mismatch"));
+    assert_eq!(
+        error.get_kw("feature").and_then(Value::as_str),
+        Some("migration/example")
+    );
 }
 
 #[tokio::test]

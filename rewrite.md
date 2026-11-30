@@ -4799,6 +4799,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 提交：未提交（等用户明确要求）。
 
+### 7.136 本轮（2026-11-30，第一百三十五批：backend-rust M38 文件 feature 兼容检查）
+
+- 目标：对齐 Clojure `get-file` 的团队、客户端与文件 feature 检查，
+  在读取或解码文件 blob 前挡住不兼容的老客户端与未迁移团队。
+- 配置表：`crates/config` 新增 frontend-only、backend-only、
+  no-migration 三张分区表，以及从全局 feature 集和团队 features
+  计算并集的 `team_enabled_from`/`team_enabled_features`；团队行的
+  `ephimeral/` feature 会被过滤。三张分区表与
+  `common/src/app/common/features.cljc` 做全量源码对齐，不只手写
+  抽查。
+- 读取路径：文件 bundle SQL 联表 `team` 并读取 `t.features`，
+  `FileBundleRow` 增加 `team_features`。`get-file` 取得完整 bundle
+  后、解码主 blob 前执行两组检查：先用团队启用集检查客户端声明，
+  再检查文件缺少非 no-migration feature、components v1 或含未启用
+  feature。错误码为 `feature-not-supported`、
+  `file-feature-mismatch` 与 `file-in-components-v1`，带
+  `feature` 与 Clojure 同口径的 hint。
+- 接线：`server` 从当前 flags 派生全局 feature 集并注入
+  `FileCommands`；测试夹具默认关闭全局 feature 集，新增显式注入
+  入口，避免旧路由用例受默认集影响。
+- 测试：config 单测 22 条 + CLJC 表对齐 8 条；rpc 文件路由 32 条，
+  新增客户端缺 feature、客户端可省略 frontend/backend-only feature、
+  文件缺迁移 feature、components v1 与文件含未启用 feature 五条；
+  backend-rust 741 passed + 44 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：旧 feature 名称迁移与老客户端 pointer/objects-map
+  realize 未接；`get-file-fragment` 不执行这组团队/文件兼容检查；
+  匿名 share-link 仍未接。
+- 提交：未提交（等用户明确要求）。
+
 ---
 
 ## 8. 开发环境备注（本机）

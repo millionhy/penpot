@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use config::{
-    feature_for_flag, ValueKind, ALL_FLAGS, DEFAULT_FEATURES, DEFAULT_FLAGS, KNOWN_KEYS,
-    PENDING_KEYS,
+    feature_for_flag, ValueKind, ALL_FLAGS, BACKEND_ONLY_FEATURES, DEFAULT_FEATURES, DEFAULT_FLAGS,
+    FRONTEND_ONLY_FEATURES, KNOWN_KEYS, NO_MIGRATION_FEATURES, PENDING_KEYS,
 };
 
 fn source(relative: &[&str]) -> String {
@@ -138,6 +138,41 @@ fn default_features_match_the_cljc_set() {
     assert_eq!(
         actual, expected,
         "DEFAULT_FEATURES drifted from features.cljc"
+    );
+}
+
+#[test]
+fn feature_partitions_match_the_cljc_sets() {
+    let source = features_source();
+    let frontend = quoted_strings(block(&source, "frontend-only-features", '#', '}'));
+    let backend = quoted_strings(block(&source, "backend-only-features", '#', '}'));
+    let mut no_migration = quoted_strings(block(&source, "no-migration-features", '#', '}'));
+    no_migration.extend(frontend.iter().cloned());
+    no_migration.extend(backend.iter().cloned());
+
+    assert_eq!(
+        FRONTEND_ONLY_FEATURES
+            .iter()
+            .map(|feature| (*feature).to_owned())
+            .collect::<BTreeSet<_>>(),
+        frontend,
+        "FRONTEND_ONLY_FEATURES drifted from features.cljc"
+    );
+    assert_eq!(
+        BACKEND_ONLY_FEATURES
+            .iter()
+            .map(|feature| (*feature).to_owned())
+            .collect::<BTreeSet<_>>(),
+        backend,
+        "BACKEND_ONLY_FEATURES drifted from features.cljc"
+    );
+    assert_eq!(
+        NO_MIGRATION_FEATURES
+            .iter()
+            .map(|feature| (*feature).to_owned())
+            .collect::<BTreeSet<_>>(),
+        no_migration,
+        "NO_MIGRATION_FEATURES drifted from features.cljc"
     );
 }
 

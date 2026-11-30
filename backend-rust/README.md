@@ -15,7 +15,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 团队/成员/邀请管理与 M29 团队邀请创建/邀请邮件、M30 团队邀请接受
 `verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环、M33 资料邮箱
 变更闭环、M34 文件评论纵切、M35 文件打开只读纵切、M36 storage 文件
-数据读取、M37 文件 ETag/304 完成（2026-11-30）。**
+数据读取、M37 文件 ETag/304、M38 文件 feature 兼容检查完成
+（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -346,7 +347,14 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `If-None-Match` 直接回空体 304，不查完整 blob；200 响应也带
   `ETag`。条件逻辑目前只接 `get-file`，文件迁移集合用固定标记，
   等迁移移植时同步更新。
-- 执行计划：`PLAN.md`（里程碑 M0–M37、已核对的契约事实、风险、红线）
+- M38 完成：文件 feature 兼容检查。`get-file` 在解码 blob 前按
+  `common/src/app/common/features.cljc` 取团队与全局 no-migration
+  feature 的并集，先检查客户端声明，再检查文件是否缺少迁移或含
+  未启用 feature；缺 `components/v2` 的文件回
+  `file-in-components-v1`。客户端可省略 frontend-only 与
+  backend-only feature。配置 crate 的 feature 分区表和团队并集也有
+  CLJC 源码对齐测试。
+- 执行计划：`PLAN.md`（里程碑 M0–M38、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

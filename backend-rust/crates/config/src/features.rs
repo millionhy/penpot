@@ -23,6 +23,38 @@ pub const DEFAULT_FEATURES: &[&str] = &[
     "variants/v1",
 ];
 
+/// `frontend-only-features` (sorted).
+pub const FRONTEND_ONLY_FEATURES: &[&str] = &[
+    "plugins/runtime",
+    "render-wasm/v1",
+    "styles/v2",
+    "text-editor-wasm/v1",
+    "text-editor/v2",
+    "text-editor/v2-html-paste",
+    "tokens/numeric-input",
+];
+
+/// `backend-only-features` (sorted).
+pub const BACKEND_ONLY_FEATURES: &[&str] = &["fdata/objects-map", "fdata/pointer-map"];
+
+/// `no-migration-features` (sorted).
+pub const NO_MIGRATION_FEATURES: &[&str] = &[
+    "design-tokens/v1",
+    "fdata/objects-map",
+    "fdata/path-data",
+    "fdata/pointer-map",
+    "fdata/shape-data-type",
+    "layout/grid",
+    "plugins/runtime",
+    "render-wasm/v1",
+    "styles/v2",
+    "text-editor-wasm/v1",
+    "text-editor/v2",
+    "text-editor/v2-html-paste",
+    "tokens/numeric-input",
+    "variants/v1",
+];
+
 /// `flag->feature`: the feature a `feature-*` flag turns on.
 #[must_use]
 pub fn feature_for_flag(flag: &str) -> Option<&'static str> {
@@ -57,6 +89,32 @@ pub fn enabled_features(flags: &FlagSet) -> BTreeSet<String> {
     features
 }
 
+/// `cfeat/get-team-enabled-features`.
+#[must_use]
+pub fn team_enabled_features(flags: &FlagSet, team_features: &[String]) -> BTreeSet<String> {
+    team_enabled_from(&enabled_features(flags), team_features)
+}
+
+/// `cfeat/get-team-enabled-features` from an already folded global set.
+#[must_use]
+pub fn team_enabled_from(
+    enabled_features: &BTreeSet<String>,
+    team_features: &[String],
+) -> BTreeSet<String> {
+    let mut features: BTreeSet<String> = enabled_features
+        .iter()
+        .filter(|feature| NO_MIGRATION_FEATURES.contains(&feature.as_str()))
+        .cloned()
+        .collect();
+    features.extend(
+        team_features
+            .iter()
+            .filter(|feature| !feature.starts_with("ephimeral/"))
+            .cloned(),
+    );
+    features
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +143,32 @@ mod tests {
                 .map(|name| (*name).to_owned())
                 .collect()
         );
+    }
+
+    #[test]
+    fn team_features_keep_migration_features_but_filter_ephemeral_ones() {
+        let mut flags = FlagSet::default();
+        flags.apply("enable-feature-text-editor-v2");
+        let features = team_enabled_features(
+            &flags,
+            &[
+                "migration/example".to_owned(),
+                "ephimeral/migration".to_owned(),
+            ],
+        );
+        assert!(features.contains("migration/example"));
+        assert!(!features.contains("ephimeral/migration"));
+        assert!(features.contains("text-editor/v2"));
+        assert!(!features.contains("components/v2"));
+    }
+
+    #[test]
+    fn feature_sets_match_the_cljc_partitions() {
+        assert!(NO_MIGRATION_FEATURES.contains(&"fdata/pointer-map"));
+        assert!(NO_MIGRATION_FEATURES.contains(&"text-editor/v2"));
+        assert!(NO_MIGRATION_FEATURES.contains(&"layout/grid"));
+        assert!(!NO_MIGRATION_FEATURES.contains(&"components/v2"));
+        assert!(FRONTEND_ONLY_FEATURES.contains(&"render-wasm/v1"));
+        assert!(BACKEND_ONLY_FEATURES.contains(&"fdata/objects-map"));
     }
 }

@@ -138,7 +138,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_file_commands(
         &mut registry,
         &database,
-        config.tenant(),
+        &config,
         Arc::clone(&projects),
         deletion_delay,
         blob_store,
@@ -479,7 +479,7 @@ fn deletion_delay(config: &Config) -> std::time::Duration {
 fn register_file_commands(
     registry: &mut Registry,
     database: &Database,
-    tenant: &str,
+    config: &Config,
     projects: Arc<dyn rpc::commands::projects::ProjectStore>,
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
@@ -487,10 +487,11 @@ fn register_file_commands(
     FileCommands::new(
         Arc::new(PgFileStore::new(database.clone())),
         projects,
-        tenant,
+        config.tenant(),
         deletion_delay,
     )
     .with_blob_store(blob_store)
+    .with_enabled_features(config::enabled_features(config.flags()))
     .register(registry);
 }
 

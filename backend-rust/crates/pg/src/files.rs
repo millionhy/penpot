@@ -77,6 +77,7 @@ const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
         COALESCE(f.vern, 0) AS vern, \
         COALESCE(f.comment_thread_seqn, 0)::bigint AS comment_thread_seqn, \
         f.features, \
+        t.features AS team_features, \
         COALESCE(fd.backend, 'legacy-db') AS backend, \
         fd.metadata->>'storage-ref-id' AS storage_ref_id, \
         CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
@@ -84,6 +85,7 @@ const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
    FROM file AS f \
    LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id) \
    JOIN project AS p ON (p.id = f.project_id) \
+   JOIN team AS t ON (t.id = p.team_id) \
   WHERE f.id = $1 \
     AND f.deleted_at IS NULL";
 
@@ -385,6 +387,8 @@ impl FileStore for PgFileStore {
         };
         let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
         let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        let team_features: Option<Vec<String>> =
+            row.try_get("team_features").map_err(db::map_sqlx)?;
         Ok(Some(FileBundleRow {
             id: row.try_get("id").map_err(db::map_sqlx)?,
             project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
@@ -397,6 +401,7 @@ impl FileStore for PgFileStore {
             vern: row.try_get("vern").map_err(db::map_sqlx)?,
             comment_thread_seqn: row.try_get("comment_thread_seqn").map_err(db::map_sqlx)?,
             features: features.unwrap_or_default(),
+            team_features: team_features.unwrap_or_default(),
             backend: FileDataBackend::parse(&backend)?,
             data: row.try_get("data").map_err(db::map_sqlx)?,
             storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,

@@ -9,8 +9,8 @@ M20 的内置模板、M21 的项目写操作、M22 的文件元数据写操作�
 MCP key、M27 的团队 webhook 设置、M28 的团队/成员/邀请管理与 M29 的
 团队邀请创建和邀请邮件、M30 的邀请接受 `verify-token`、M31 的注册与
 邮箱验证闭环、M32 的密码恢复、M33 的资料邮箱变更、M34 的文件评论、
-M35 的文件打开只读纵切、M36 的 storage 文件数据读取与 M37 的文件
-ETag/304 也已接上
+M35 的文件打开只读纵切、M36 的 storage 文件数据读取、M37 的文件
+ETag/304 与 M38 的文件 feature 兼容检查也已接上
 （2026-11-30），live SMTP 验证与 M8 仍
 不交付。换机器后的上下文快照见
 `backend-rust/HANDOFF.md`。
@@ -1175,6 +1175,36 @@ ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
 
 ---
 
+### M38 — 文件 feature 兼容检查（✅ 2026-11-30）
+
+Clojure 的 `get-file` 在解码文件数据前，会用团队、客户端与文件三方的
+feature 集检查兼容性。M38 把这条前置路径接到 Rust，避免老客户端或
+未迁移团队读到不兼容的数据。
+
+- T38.1 ✅ feature 表：`crates/config` 新增 frontend-only、
+  backend-only 与 no-migration 三张分区表，并从全局 feature 集与
+  团队行 features 计算 `get-team-enabled-features`；三张表与
+  `common/src/app/common/features.cljc` 做源码对齐。
+- T38.2 ✅ 读取团队 features：文件 bundle SQL 联表 `team`，把
+  `t.features` 映射到 `FileBundleRow`；读取时过滤 `ephimeral/` 前缀。
+- T38.3 ✅ 兼容检查：`get-file` 在完整 bundle 后、blob 解码前先检查
+  客户端声明，再检查文件缺少迁移 feature、components v1 或含未启用
+  feature。三类错误分别为 `feature-not-supported`、
+  `file-feature-mismatch` 与 `file-in-components-v1`。
+- T38.4 ✅ 接线：`server` 用当前 flags 派生全局 feature 集注入
+  `FileCommands`；测试夹具可显式给出启用集。
+
+已知偏差：旧 feature 名称迁移、老客户端的 pointer/objects-map
+realize 与匿名 share-link 仍未接；`get-file-fragment` 不执行这组
+团队/文件兼容检查。
+
+DoD ✅：config 单测 22 条 + CLJC 表对齐 8 条；rpc 文件路由 32 条，
+新增客户端缺 feature、允许省略 frontend/backend-only、文件缺迁移、
+components v1 与文件含未启用 feature 五条；backend-rust 741 passed
++ 44 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+
+---
+
 ## 5. 顺序与总量
 
 ```
@@ -1296,8 +1326,10 @@ complaint 判定、密码重置事务与两条改密邮件模板，并补上设�
 `password-changed` 邮件，M33 补了邮箱变更请求、`change-email` 验证链、
 占用/静音/报告检查与确认信模板，M34 补了评论线程/评论的读写、状态与
 位置更新、删除和评论参与者查询，M35 补了只读 `crates/fdata` 与
-`get-file`/`get-file-fragment` 的文件打开纵切。下一步可接媒体上传、
-文件写入与 pointer/fragment 持久化等纵切。
+`get-file`/`get-file-fragment` 的文件打开纵切，M36 补了对象存储读取，
+M37 补了 ETag/304，M38 补了团队、客户端与文件的 feature 兼容检查。
+下一步可接老客户端 pointer/objects-map realize、share-link 访问或
+文件写入等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
