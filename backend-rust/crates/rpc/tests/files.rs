@@ -15,7 +15,7 @@ use rpc::commands::auth::{
 use rpc::commands::files::{
     DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileEtagRow,
     FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaStore, FileProjectRow, FileSharedRow,
-    FileStore, LibraryRow, RenamedFile, SetFileSharedOutcome, FILE_NAME_MAX,
+    FileStore, LibraryRow, ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
@@ -179,6 +179,12 @@ enum Call {
         revn: i64,
         media_id: Uuid,
     },
+    UpsertObjectThumbnail {
+        file_id: Uuid,
+        object_id: String,
+        tag: String,
+        media_id: Uuid,
+    },
 }
 
 fn editor() -> RoleFlags {
@@ -250,8 +256,15 @@ struct Media {
 
 #[derive(Debug, PartialEq, Eq)]
 struct MediaPut {
+    bucket: MediaBucket,
     mtype: String,
     content: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaBucket {
+    File,
+    Object,
 }
 
 impl Media {
@@ -271,6 +284,20 @@ impl FileMediaStore for Media {
         content_type: &str,
     ) -> Result<Uuid, String> {
         self.calls.lock().expect("media calls").push(MediaPut {
+            bucket: MediaBucket::File,
+            mtype: content_type.to_owned(),
+            content,
+        });
+        Ok(self.id)
+    }
+
+    async fn put_object_thumbnail(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Uuid, String> {
+        self.calls.lock().expect("media calls").push(MediaPut {
+            bucket: MediaBucket::Object,
             mtype: content_type.to_owned(),
             content,
         });
@@ -432,6 +459,10 @@ impl FileStore for Files {
             .map(|id| FileInfoRow { id }))
     }
 
+    async fn file_exists(&self, _file_id: Uuid) -> Result<bool, Cause> {
+        Ok(self.file_alive)
+    }
+
     async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause> {
         Ok(self
             .bundle
@@ -527,6 +558,37 @@ impl FileStore for Files {
                 media_id,
             });
         Ok(Some(()))
+    }
+
+    async fn upsert_object_thumbnail(
+        &self,
+        file_id: Uuid,
+        object_id: &str,
+        tag: &str,
+        media_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<ObjectThumbnailRow>, Cause> {
+        if !self.file_alive {
+            return Ok(None);
+        }
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::UpsertObjectThumbnail {
+                file_id,
+                object_id: object_id.to_owned(),
+                tag: tag.to_owned(),
+                media_id,
+            });
+        Ok(Some(ObjectThumbnailRow {
+            file_id,
+            object_id: object_id.to_owned(),
+            tag: tag.to_owned(),
+            media_id,
+            created_at_ms: now_ms,
+            updated_at_ms: None,
+            deleted_at_ms: None,
+        }))
     }
 
     async fn file_fragment(
@@ -2788,6 +2850,7 @@ async fn create_file_thumbnail_stores_the_upload_and_answers_the_asset() {
     assert_eq!(
         media.calls.lock().expect("media calls").as_slice(),
         &[MediaPut {
+            bucket: MediaBucket::File,
             mtype: "image/png".to_owned(),
             content: png.to_vec(),
         }]
@@ -2860,6 +2923,264 @@ async fn create_file_thumbnail_checks_type_size_and_edition() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(media.calls.lock().expect("media calls").is_empty());
+    assert!(observed.calls().is_empty());
+}
+
+#[allow(clippy::too_many_arguments, reason = "one multipart fixture")]
+fn object_thumbnail_multipart(
+    cookie: &str,
+    file_id: Uuid,
+    object_id: &str,
+    tag: Option<&str>,
+    filename: &str,
+    mtype: &str,
+    bytes: &[u8],
+) -> Request<Body> {
+    let boundary = "rust-object-thumbnail-boundary";
+    let mut body = Vec::new();
+    let mut fields = vec![
+        ("file-id".to_owned(), file_id.to_string()),
+        ("object-id".to_owned(), object_id.to_owned()),
+    ];
+    if let Some(tag) = tag {
+        fields.push(("tag".to_owned(), tag.to_owned()));
+    }
+    for (name, value) in fields {
+        body.extend(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .bytes(),
+        );
+    }
+    body.extend(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"media\"; \
+             filename=\"{filename}\"\r\nContent-Type: {mtype}\r\n\r\n"
+        )
+        .bytes(),
+    );
+    body.extend(bytes);
+    body.extend(format!("\r\n--{boundary}--\r\n").bytes());
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/main/methods/create-file-object-thumbnail")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body))
+        .expect("request")
+}
+
+#[tokio::test]
+async fn create_file_object_thumbnail_defaults_the_tag_and_answers_the_row() {
+    const MEDIA: Uuid = Uuid::from_u128(910);
+    let object_id = format!("{FILE_A}/page/{}/frame", Uuid::from_u128(911));
+    let files = Files::editor();
+    let observed = files.clone();
+    let media = Media::new(MEDIA);
+    let router = app_with_media(
+        files,
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media.clone())),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+    );
+    let cookie = login_cookie(&router).await;
+    let png = b"\x89PNG\r\n\x1a\nobject";
+    let response = send(
+        &router,
+        object_thumbnail_multipart(
+            &cookie,
+            FILE_A,
+            &object_id,
+            None,
+            "frame.png",
+            "image/png",
+            png,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(
+        value.get_kw("media-id").and_then(Value::as_uuid),
+        Some(MEDIA)
+    );
+    assert_eq!(
+        value.get_kw("object-id").and_then(Value::as_str),
+        Some(object_id.as_str())
+    );
+    assert_eq!(value.get_kw("tag").and_then(Value::as_str), Some("frame"));
+    let created_at = Value::Instant(NOW);
+    assert_eq!(value.get_kw("created-at"), Some(&created_at));
+    assert_eq!(
+        media.calls.lock().expect("media calls").as_slice(),
+        &[MediaPut {
+            bucket: MediaBucket::Object,
+            mtype: "image/png".to_owned(),
+            content: png.to_vec(),
+        }]
+    );
+    assert_eq!(
+        observed.calls(),
+        vec![Call::UpsertObjectThumbnail {
+            file_id: FILE_A,
+            object_id: object_id.clone(),
+            tag: "frame".to_owned(),
+            media_id: MEDIA,
+        }]
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one table of rejection cases")]
+async fn create_file_object_thumbnail_validates_tag_object_and_edition() {
+    const MEDIA: Uuid = Uuid::from_u128(912);
+    let object_id = format!("{FILE_A}/page/{}/frame", Uuid::from_u128(913));
+    let media = Media::new(MEDIA);
+
+    let files = Files::editor();
+    let router = app_with_media(
+        files,
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media.clone())),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        64,
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        object_thumbnail_multipart(
+            &cookie,
+            FILE_A,
+            &object_id,
+            Some("component"),
+            "component.png",
+            "image/png",
+            b"png",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("tag").and_then(Value::as_str),
+        Some("component")
+    );
+
+    let long_tag = "t".repeat(51);
+    let response = send(
+        &router,
+        object_thumbnail_multipart(
+            &cookie,
+            FILE_A,
+            &object_id,
+            Some(&long_tag),
+            "component.png",
+            "image/png",
+            b"png",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+
+    let long_object = "o".repeat(251);
+    let response = send(
+        &router,
+        object_thumbnail_multipart(
+            &cookie,
+            FILE_A,
+            &long_object,
+            None,
+            "component.png",
+            "image/png",
+            b"png",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+
+    let response = send(
+        &router,
+        object_thumbnail_multipart(
+            &cookie,
+            FILE_A,
+            &object_id,
+            None,
+            "component.txt",
+            "text/plain",
+            b"nope",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("media-type-not-allowed"));
+
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let observed = files.clone();
+    let router = app_with_media(
+        files,
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media.clone())),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        64,
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        object_thumbnail_multipart(
+            &cookie,
+            FILE_A,
+            &object_id,
+            None,
+            "frame.png",
+            "image/png",
+            b"png",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(observed.calls().is_empty());
+
+    let mut files = Files::editor();
+    files.file_alive = false;
+    let observed = files.clone();
+    let router = app_with_media(
+        files,
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media.clone())),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        64,
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        object_thumbnail_multipart(
+            &cookie,
+            FILE_A,
+            &object_id,
+            None,
+            "frame.png",
+            "image/png",
+            b"png",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body(response).await.is_nil());
     assert!(observed.calls().is_empty());
 }
 

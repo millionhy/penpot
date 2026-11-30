@@ -32,6 +32,8 @@
 //! commands, which touch the previous media objects for the storage GC.
 //! M60 adds `create-file-thumbnail`, which stores the uploaded PNG in the
 //! `file-thumbnail` bucket and upserts `(file-id, revn)` in one transaction.
+//! M61 adds `create-file-object-thumbnail`, the same write for one tagged
+//! frame or component and the `file-object-thumbnail` bucket.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -150,6 +152,18 @@ pub struct FileFragmentRow {
     pub storage_ref_id: Option<String>,
 }
 
+/// One `file_tagged_object_thumbnail` row returned by the M61 write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectThumbnailRow {
+    pub file_id: Uuid,
+    pub object_id: String,
+    pub tag: String,
+    pub media_id: Uuid,
+    pub created_at_ms: i64,
+    pub updated_at_ms: Option<i64>,
+    pub deleted_at_ms: Option<i64>,
+}
+
 /// Reads one `storage_object` blob by id.
 #[async_trait::async_trait]
 pub trait FileBlobStore: Send + Sync {
@@ -163,6 +177,14 @@ pub trait FileMediaStore: Send + Sync {
     /// Store `content` in the `file-thumbnail` bucket and return its object
     /// id. The caller has already checked the media type and size.
     async fn put_file_thumbnail(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Uuid, String>;
+
+    /// Store `content` in the `file-object-thumbnail` bucket and return its
+    /// object id.
+    async fn put_object_thumbnail(
         &self,
         content: Vec<u8>,
         content_type: &str,
@@ -316,6 +338,9 @@ pub trait FileStore: Send + Sync {
     /// `None` for a missing or logically deleted file.
     async fn file_info(&self, file_id: Uuid) -> Result<Option<FileInfoRow>, Cause>;
 
+    /// Whether the `file` row exists, including soft-deleted rows.
+    async fn file_exists(&self, file_id: Uuid) -> Result<bool, Cause>;
+
     /// Version fields of one live file; `None` when absent.
     async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause>;
 
@@ -359,6 +384,17 @@ pub trait FileStore: Send + Sync {
         media_id: Uuid,
         now_ms: i64,
     ) -> Result<Option<()>, Cause>;
+
+    /// Insert or replace one tagged object thumbnail. The previous media
+    /// object is touched when it changes. `None` when the file row is absent.
+    async fn upsert_object_thumbnail(
+        &self,
+        file_id: Uuid,
+        object_id: &str,
+        tag: &str,
+        media_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<ObjectThumbnailRow>, Cause>;
 
     /// One live `file_data` fragment row.
     async fn file_fragment(
@@ -657,6 +693,28 @@ impl FileCommands {
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::required("revn", ParamKind::Int),
                 ParamSpec::required("media", ParamKind::Any),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let media_store = self.media_store.clone();
+        let clock = Arc::clone(&self.clock);
+        let media_max_file_size = self.media_max_file_size;
+        registry.register(
+            Command::new("create-file-object-thumbnail", move |ctx| {
+                create_file_object_thumbnail(
+                    Arc::clone(&store),
+                    media_store.clone(),
+                    Arc::clone(&clock),
+                    media_max_file_size,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("object-id", ParamKind::Str),
+                ParamSpec::required("media", ParamKind::Any),
+                ParamSpec::optional("tag", ParamKind::Str),
             ])),
         );
 
@@ -1522,25 +1580,13 @@ fn create_file_thumbnail(
         let Some(revn) = ctx.param("revn").and_then(Value::as_i64) else {
             return Err(params_validation());
         };
-        let upload = parse_thumbnail_upload(ctx.param("media"))?;
-        if !IMAGE_TYPES.contains(&upload.mtype.as_str()) {
-            return Err(cause(
-                "validation",
-                "media-type-not-allowed",
-                Some("the uploaded media type is not allowed"),
-            ));
-        }
-        let max_size = i64::try_from(media_max_file_size).unwrap_or(i64::MAX);
-        if upload.size > max_size {
-            return Err(cause(
-                "restriction",
-                "media-max-file-size-reached",
-                Some("the uploaded file is larger than media-max-file-size"),
-            ));
-        }
+        let upload = validate_thumbnail_upload(ctx.param("media"), media_max_file_size)?;
         match store.file_permissions(profile_id, file_id).await? {
             Some(flags) if flags.edits() => {}
             _ => return Err(not_found()),
+        }
+        if !store.file_exists(file_id).await? {
+            return Err(not_found());
         }
         let Some(media_store) = media_store else {
             return Err(cause(
@@ -1576,6 +1622,82 @@ fn create_file_thumbnail(
     })
 }
 
+/// `::create-file-object-thumbnail`: store a frame/component preview and
+/// upsert its tagged row.
+fn create_file_object_thumbnail(
+    store: Arc<dyn FileStore>,
+    media_store: Option<Arc<dyn FileMediaStore>>,
+    clock: Clock,
+    media_max_file_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let Some(object_id) = ctx.param("object-id").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        if object_id.is_empty() || object_id.chars().count() > 250 {
+            return Err(params_validation());
+        }
+        let tag = match ctx.param("tag") {
+            None | Some(Value::Nil) => "frame",
+            Some(Value::Str(tag)) if tag.chars().count() <= 50 => tag.as_str(),
+            Some(_) => return Err(params_validation()),
+        };
+        let upload = validate_thumbnail_upload(ctx.param("media"), media_max_file_size)?;
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            _ => return Err(not_found()),
+        }
+        if !store.file_exists(file_id).await? {
+            return Ok(CommandResult::ok(Value::Nil));
+        }
+        let Some(media_store) = media_store else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("thumbnail storage is not configured"),
+            ));
+        };
+        let media_id = media_store
+            .put_object_thumbnail(upload.bytes, &upload.mtype)
+            .await
+            .map_err(|_| {
+                cause(
+                    "internal",
+                    "media-storage-write-failed",
+                    Some("the thumbnail could not be stored"),
+                )
+            })?;
+        let Some(row) = store
+            .upsert_object_thumbnail(file_id, object_id, tag, media_id, clock())
+            .await?
+        else {
+            return Ok(CommandResult::ok(Value::Nil));
+        };
+        Ok(CommandResult::ok(object_thumbnail_response(row)))
+    })
+}
+
+fn object_thumbnail_response(row: ObjectThumbnailRow) -> Value {
+    Value::map([
+        (Value::kw("file-id"), Value::Uuid(row.file_id)),
+        (Value::kw("object-id"), Value::str(row.object_id)),
+        (Value::kw("tag"), Value::str(row.tag)),
+        (Value::kw("media-id"), Value::Uuid(row.media_id)),
+        (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+        (
+            Value::kw("updated-at"),
+            row.updated_at_ms.map_or(Value::Nil, Value::Instant),
+        ),
+        (
+            Value::kw("deleted-at"),
+            row.deleted_at_ms.map_or(Value::Nil, Value::Instant),
+        ),
+    ])
+}
+
 /// Read the `filename`, `size`, `mtype` and `path` of one multipart media
 /// part. `path` carries the file bytes from the router's form-data parser.
 fn parse_thumbnail_upload(value: Option<&Value>) -> Result<ThumbnailUpload, Cause> {
@@ -1605,6 +1727,30 @@ fn parse_thumbnail_upload(value: Option<&Value>) -> Result<ThumbnailUpload, Caus
         mtype: mtype.to_owned(),
         bytes: bytes.clone(),
     })
+}
+
+/// `media.v/validate-media-type!` plus `validate-media-size!`.
+fn validate_thumbnail_upload(
+    value: Option<&Value>,
+    media_max_file_size: usize,
+) -> Result<ThumbnailUpload, Cause> {
+    let upload = parse_thumbnail_upload(value)?;
+    if !IMAGE_TYPES.contains(&upload.mtype.as_str()) {
+        return Err(cause(
+            "validation",
+            "media-type-not-allowed",
+            Some("the uploaded media type is not allowed"),
+        ));
+    }
+    let max_size = i64::try_from(media_max_file_size).unwrap_or(i64::MAX);
+    if upload.size > max_size {
+        return Err(cause(
+            "restriction",
+            "media-max-file-size-reached",
+            Some("the uploaded file is larger than media-max-file-size"),
+        ));
+    }
+    Ok(upload)
 }
 
 /// `::delete-file-object-thumbnail`: edition only, soft-delete one row.

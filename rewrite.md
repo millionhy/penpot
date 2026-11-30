@@ -5392,6 +5392,40 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.159 本轮（2026-11-30，第一百五十八批：backend-rust M61 对象缩略图写入）
+
+- 目标：补 `create-file-object-thumbnail`，把单帧或组件的预览图写进
+  `file-object-thumbnail` 桶，并按 `(file-id, tag, object-id)` 落
+  `file_tagged_object_thumbnail`。
+- 参数：`file-id`（uuid）、`object-id`（非空，≤250 字符）、`media`
+  （multipart upload）、`tag`（可选，≤50 字符，缺省 `frame`）。媒体类型与
+  大小校验复用 M60：五种图片 mtype、默认 30 MiB。
+- 顺序：校验媒体 → 文件编辑关系 → 确认 `file` 行存在（含软删）→ 写对象
+  存储 → PG upsert。文件行不存在时回 204，且不写存储；M60 也补了同样的
+  预检查，避免为缺失文件留下孤儿对象。
+- 存储：BLAKE2b-256 哈希、去重与 `touched_at`，桶为
+  `file-object-thumbnail`；`FileMediaStore` 增加
+  `put_object_thumbnail`，`server` 与文件缩略图共用同一个写入助手。
+- 写库：事务内先 `SELECT media_id … FOR UPDATE`，再执行
+  `INSERT … ON CONFLICT (file_id, tag, object_id) DO UPDATE`，更新
+  `updated_at`、`media_id`、`deleted_at`（跟随文件）；`RETURNING` 回整行。
+  提交后若旧 media id 变化则 touch 旧 `storage_object`。首次插入沿用
+  `created_at DEFAULT now()`，`updated_at` 为 nil，与参考实现一致。
+- 应答：回 `file-id`、`object-id`、`tag`、`media-id`、`created-at`、
+  `updated-at`、`deleted-at`（时间转 transit instant）。
+- 接线：`FileStore` 增加 `file_exists` 与 `upsert_object_thumbnail`；
+  `ObjectThumbnailRow` 承载返回行。
+- 测试：rpc 2 条（缺省 tag 的成功路径、存储桶/字节/upsert 参数与行应答；
+  显式 tag、超长 tag、超长 object-id、非法 mtype、只读成员、缺失文件六种
+  分支）；`live` 新增 1 条 `#[ignore]`（首插、同 tag 替换并 touch 旧媒体、
+  不同 tag 分行、软删继承、缺文件回 `None`）。workspace 852 passed + 54
+  ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：`:props`、climit、重试与审计未接；multipart 仍是一次性解析
+  且路由 body 上限 16 MiB；`created_at` 用数据库时钟而非命令时钟。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

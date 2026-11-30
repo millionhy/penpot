@@ -550,6 +550,29 @@ struct StorageFileBlobs {
     storage: Arc<Storage<PgStorageRepository>>,
 }
 
+impl StorageFileBlobs {
+    async fn put_thumbnail(
+        &self,
+        bucket: Bucket,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Uuid, String> {
+        let content = Content::bytes(content);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(bucket, content_type).with_hash(hash);
+        let params = PutParams::new(content, metadata)
+            .touch(true)
+            .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
+    }
+}
+
 #[async_trait::async_trait]
 impl FileBlobStore for StorageFileBlobs {
     async fn read(&self, id: Uuid) -> Result<Vec<u8>, String> {
@@ -574,19 +597,17 @@ impl FileMediaStore for StorageFileBlobs {
         content: Vec<u8>,
         content_type: &str,
     ) -> Result<Uuid, String> {
-        let content = Content::bytes(content);
-        let hash = content.hash().map_err(|error| error.to_string())?;
-        let content = content.with_hash(hash.clone());
-        let metadata = StorageMetadata::new(Bucket::FileThumbnail, content_type).with_hash(hash);
-        let params = PutParams::new(content, metadata)
-            .touch(true)
-            .deduplicate(true);
-        let result = self
-            .storage
-            .put(params)
+        self.put_thumbnail(Bucket::FileThumbnail, content, content_type)
             .await
-            .map_err(|error| error.to_string())?;
-        Ok(result.object.id)
+    }
+
+    async fn put_object_thumbnail(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Uuid, String> {
+        self.put_thumbnail(Bucket::FileObjectThumbnail, content, content_type)
+            .await
     }
 }
 

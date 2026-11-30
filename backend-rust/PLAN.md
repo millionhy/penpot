@@ -1356,8 +1356,9 @@ M48 补了 `set-file-shared`（共享开关；有消费方时拒走未移植的
 （对象缩略图映射与可选 tag），M58 补了两条对象缩略图软删（含媒体对象
 touch），M59 补了路由的 multipart 解析（文本字段 + 文件字节），M60 补了
 `create-file-thumbnail`（图片类型/大小校验、`file-thumbnail` 桶去重写入、
-`(file-id, revn)` upsert 与旧媒体 touch）。下一步接
-`create-file-object-thumbnail`，再进 `update-file` 写纵切。
+`(file-id, revn)` upsert 与旧媒体 touch），M61 补了
+`create-file-object-thumbnail`（tag/object-id 校验、`file-object-thumbnail`
+桶写入、整行 upsert 与旧媒体 touch）。下一步进 `update-file` 写纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
