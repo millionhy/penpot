@@ -1,4 +1,4 @@
-//! Task handler registry and the twelve Penpot task adapters.
+//! Task handler registry and the thirteen Penpot task adapters.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -7,11 +7,12 @@ use transit::{Map, Value};
 
 use crate::{
     audit::{AuditLogArchiveHandler, AuditLogGcHandler},
+    demo::{DemoPurgeHandler, DemoPurgeTasks},
     telemetry::TelemetryHandler,
     AuditArchiveSink, AuditLogTasks, HandlerFailure, HandlerResult, ServiceError, Task,
     TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
-    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
-    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
+    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
     TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
     TELEMETRY_START_DELAY_MS,
 };
@@ -139,7 +140,7 @@ pub trait StorageGcTasks: Send + Sync {
     async fn deleted(&self) -> std::result::Result<u64, ServiceError>;
 }
 
-/// Dependencies for the twelve offline Penpot tasks.
+/// Dependencies for the thirteen offline Penpot tasks.
 #[derive(Clone)]
 pub struct PenpotTaskServices {
     /// `sendmail` handler.
@@ -174,9 +175,11 @@ pub struct PenpotTaskServices {
     pub audit_log_enabled: bool,
     /// Whether the public URI is an official `SaaS` host.
     pub telemetry_excluded: bool,
+    /// `demo-purge` handler.
+    pub demo_purge: Arc<dyn DemoPurgeTasks>,
 }
 
-/// Build the twelve handlers registered by the Clojure worker.
+/// Build the thirteen handlers registered by the Clojure worker.
 #[must_use]
 pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
     let mut registry = TaskRegistry::new();
@@ -258,6 +261,12 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
             audit_log_enabled: services.audit_log_enabled,
             telemetry_excluded: services.telemetry_excluded,
             startup_delay_ms: TELEMETRY_START_DELAY_MS,
+        },
+    );
+    registry.register(
+        TASK_DEMO_PURGE,
+        DemoPurgeHandler {
+            service: services.demo_purge,
         },
     );
     registry

@@ -15,6 +15,7 @@
 pub mod audit;
 pub mod cron;
 pub mod cron_runner;
+pub mod demo;
 pub mod dispatcher;
 pub mod error;
 pub mod handler;
@@ -35,6 +36,7 @@ pub use cron::{
 pub use cron_runner::{
     penpot_cron_entries, CronGuard, CronLock, CronOutcome, CronScheduleConfig, CronScheduler,
 };
+pub use demo::DemoPurgeTasks;
 pub use dispatcher::{
     decode_payload, encode_payload, BatchOutcome, ClaimedTask, Dispatcher, DispatcherConfig,
     QueueRef, TaskMessage, BATCH_SIZE, DISPATCHER_TIMEOUT, LOST_TASK_AFTER, ORPHAN_AFTER,
@@ -57,8 +59,8 @@ pub use task::{
 pub use tasks::{
     PENPOT_TASK_NAMES, SQL_OBJECTS_GC_DELETE_CHUNKS, SQL_OBJECTS_GC_UPLOAD_SESSIONS,
     SQL_SESSION_GC, SQL_TASKS_GC, SQL_WEBHOOK_DELIVERY, SQL_WEBHOOK_ERROR, SQL_WEBHOOK_SUCCESS,
-    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_OBJECTS_GC,
-    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
+    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
     TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
 };
 pub use telemetry::{

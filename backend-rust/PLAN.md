@@ -1409,7 +1409,10 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `telemetry` 先清理 7 天前事件，随机等待后发送团队/项目/文件/用户等
 聚合计数、当日变化、均值/最大值、邮箱域、认证后端与当日事件计数；
 关闭 telemetry 时只在非官方主机发送 newsletter 订阅邮箱。下一步补
-`file-gc-scheduler` 链路，再做浏览器两标签页联调。
+`file-gc-scheduler` 链路，再做浏览器两标签页联调。M80 补了
+`demo-purge`：读取 `profile-id` 后单事务软删 `profile` 并入队
+`delete-object`，注册表扩到 13 条。下一步仍是 `file-gc` 与
+`file-gc-scheduler` 的清理链，之后补 `offload-file-data`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

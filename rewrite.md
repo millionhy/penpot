@@ -5958,6 +5958,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.178 本轮（2026-12-01，第一百七十七批：backend-rust M80 demo 清理任务）
+
+- 目标：补上 `app.tasks.demo-purge`，让演示账号到期后先软删资料，
+  再进入现有的 `delete-object` 级联。
+- worker：新增 `DemoPurgeTasks` 与 `DemoPurgeHandler`，从
+  `profile-id` 读取 UUID；缺失或类型不对时返回可重试失败，不调用服务。
+  任务注册表从 12 条扩到 13 条，`PENPOT_TASK_NAMES` 与 Clojure
+  registry 契约测试同步。
+- PG：`PgDemoPurge` 单事务写 `profile.deleted_at`，再复用
+  `enqueue_delete_object` 入队 `delete-object`（`profile`、同一时间戳、
+  `acme:default` 队列）。`PgTaskRepository::insert` 抽出通用
+  `insert_task`，事务与连接池共用同一段 SQL。
+- server：worker 运行时按当前 tenant 装配 `PgDemoPurge`。
+- 测试：worker 新增参数缺失与正常转发 2 条单测、注册表调用 1 条集成
+  测试；pg 新增 1 条 `#[ignore]` live，覆盖软删与任务行。workspace
+  941 passed + 66 ignored；fmt 与 clippy（all targets，`-D warnings`）
+  通过。
+- 已知偏差：并发重复清理时每次都会再入队一条 `delete-object`，
+  与 Clojure 一致；真实 PG live 待 devenv 补跑。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

@@ -8,13 +8,13 @@ use chrono::{TimeZone, Utc};
 use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{
-    penpot_registry, AuditArchiveSink, AuditLogEvent, AuditLogTasks, DeleteObject, HandlerResult,
-    LegacyStats, Mailer, ObjectsGc, PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks,
-    SubmitOptions, Task, TasksGc, TelemetryEvent, TelemetryEventSink, TelemetryLegacySink,
-    TelemetryLegacyTasks, TelemetryTasks, WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC,
-    TASK_DELETE_OBJECT, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
-    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
-    TASK_TELEMETRY,
+    penpot_registry, AuditArchiveSink, AuditLogEvent, AuditLogTasks, DeleteObject, DemoPurgeTasks,
+    HandlerResult, LegacyStats, Mailer, ObjectsGc, PenpotTaskServices, ServiceError, SessionGc,
+    StorageGcTasks, SubmitOptions, Task, TasksGc, TelemetryEvent, TelemetryEventSink,
+    TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks, WebhookRunner,
+    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
+    TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
 };
 
 #[derive(Default)]
@@ -287,6 +287,22 @@ impl TelemetryLegacySink for FakeTelemetryLegacySink {
     }
 }
 
+#[derive(Default)]
+struct FakeDemoPurge {
+    purged: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait]
+impl DemoPurgeTasks for FakeDemoPurge {
+    async fn purge(&self, profile_id: Uuid) -> std::result::Result<bool, ServiceError> {
+        self.purged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(profile_id);
+        Ok(true)
+    }
+}
+
 struct Services {
     mailer: Arc<FakeMailer>,
     delete_object: Arc<FakeDeleteObject>,
@@ -298,6 +314,7 @@ struct Services {
     audit_log: Arc<FakeAuditLog>,
     audit_archive: Arc<FakeAuditArchive>,
     telemetry: Arc<FakeTelemetry>,
+    demo_purge: Arc<FakeDemoPurge>,
 }
 
 impl Services {
@@ -313,6 +330,7 @@ impl Services {
             audit_log: Arc::new(FakeAuditLog::default()),
             audit_archive: Arc::new(FakeAuditArchive::default()),
             telemetry: Arc::new(FakeTelemetry::default()),
+            demo_purge: Arc::new(FakeDemoPurge::default()),
         }
     }
 
@@ -334,6 +352,7 @@ impl Services {
             telemetry_enabled: true,
             audit_log_enabled: false,
             telemetry_excluded: false,
+            demo_purge: self.demo_purge.clone(),
         }
     }
 }
@@ -383,6 +402,7 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
             TASK_AUDIT_LOG_ARCHIVE,
             TASK_AUDIT_LOG_GC,
             TASK_DELETE_OBJECT,
+            TASK_DEMO_PURGE,
             TASK_OBJECTS_GC,
             TASK_RUN_WEBHOOK,
             TASK_SENDMAIL,
@@ -560,6 +580,7 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         telemetry_enabled: true,
         audit_log_enabled: false,
         telemetry_excluded: false,
+        demo_purge: Arc::new(FakeDemoPurge::default()),
     };
     let registry = penpot_registry(services);
 
@@ -687,4 +708,21 @@ async fn telemetry_runs_gc_once() {
         .expect("handler");
 
     assert_eq!(*services.telemetry.gc.lock().expect("lock"), 1);
+}
+
+#[tokio::test]
+async fn demo_purge_forwards_the_profile_id() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+    let profile_id = Uuid::from_u128(42);
+    let props = map([("profile-id", Value::Uuid(profile_id))]);
+
+    invoke(&registry, TASK_DEMO_PURGE, &task(TASK_DEMO_PURGE, props))
+        .await
+        .expect("handler");
+
+    assert_eq!(
+        *services.demo_purge.purged.lock().expect("lock"),
+        vec![profile_id]
+    );
 }

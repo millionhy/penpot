@@ -108,6 +108,8 @@
 
 | 阶段 B（M79） | **M79 ✅（2026-12-01）**：legacy 遥测报告。`LegacyStats`/`TelemetryLegacyTasks`/`TelemetryLegacySink` 落地；启用 telemetry 时先 GC、随机等 0–10 秒、发完整聚合报告，再按 `audit-log` 开关发事件批次。关闭 telemetry 但存在 newsletter 订阅且公开主机非官方时只发版本、实例 id 与邮箱。PG 用 CTE 汇总团队/项目/文件/用户/字体/评论、当日 file-change 与 touched-file、四组均值/最大值、邮箱域、认证后端与当日事件计数。`telemetry-with-taiga` 进入已知键，`Config::telemetry_excluded` 排除 `penpot.dev`/`penpot.app` 及子域。worker/config/server 共 5 条新测试，pg 1 条 `#[ignore]` live；workspace 938 passed + 65 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.177。已知偏差：无 JVM 堆内存与 OS 版本，`user-tz` 只读 `TZ`，真实端点未验 |
 
+| 阶段 B（M80） | **M80 ✅（2026-12-01）**：demo 清理任务。`DemoPurgeTasks`/`DemoPurgeHandler` 从 `profile-id` 取 UUID，缺失即失败；`PgDemoPurge` 单事务写 `profile.deleted_at` 并复用 `enqueue_delete_object` 入队 `profile` 级联。注册表扩到 13 条，`PENPOT_TASK_NAMES` 与 Clojure registry 契约同步；`PgTaskRepository::insert` 抽出通用 `insert_task` 供事务使用；server 按 tenant 装配。worker 3 条测试 + pg 1 条 `#[ignore]` live；workspace 941 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.178。已知偏差：重复清理会重复入队，与 Clojure 一致，真实 PG live 待跑 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

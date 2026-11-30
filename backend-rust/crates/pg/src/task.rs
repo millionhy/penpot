@@ -128,23 +128,31 @@ impl PgTaskRepository {
     ///
     /// Returns a repository error when the row cannot be encoded or written.
     pub async fn insert(&self, task: &Task) -> Result<bool> {
-        let props = transit::encode_verbose(&task.props_value());
-        let result = sqlx::query(SQL_INSERT_TASK)
-            .bind(task.id)
-            .bind(&task.name)
-            .bind(props)
-            .bind(&task.queue)
-            .bind(&task.label)
-            .bind(task.priority)
-            .bind(task.max_retries)
-            .bind(task.created_at.timestamp_millis())
-            .bind(task.modified_at.timestamp_millis())
-            .bind(task.scheduled_at.timestamp_millis())
-            .execute(self.database.pool())
-            .await
-            .map_err(WorkerError::repository)?;
-        Ok(result.rows_affected() > 0)
+        insert_task(self.database.pool(), task).await
     }
+}
+
+/// Insert one task through any PostgreSQL executor.
+pub(crate) async fn insert_task<'e, E>(executor: E, task: &Task) -> Result<bool>
+where
+    E: PgExecutor<'e>,
+{
+    let props = transit::encode_verbose(&task.props_value());
+    let result = sqlx::query(SQL_INSERT_TASK)
+        .bind(task.id)
+        .bind(&task.name)
+        .bind(props)
+        .bind(&task.queue)
+        .bind(&task.label)
+        .bind(task.priority)
+        .bind(task.max_retries)
+        .bind(task.created_at.timestamp_millis())
+        .bind(task.modified_at.timestamp_millis())
+        .bind(task.scheduled_at.timestamp_millis())
+        .execute(executor)
+        .await
+        .map_err(WorkerError::repository)?;
+    Ok(result.rows_affected() > 0)
 }
 
 #[async_trait::async_trait]

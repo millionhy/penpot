@@ -14,8 +14,9 @@ use db::Database;
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
 use pg::{
-    PgAuditTasks, PgCronLock, PgDeleteObject, PgObjectsGc, PgSessionGc, PgStorageGcRepository,
-    PgStorageGcTasks, PgTaskRepository, PgTasksGc, PgTelemetryTasks, PgWebhookRunner,
+    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgObjectsGc, PgSessionGc,
+    PgStorageGcRepository, PgStorageGcTasks, PgTaskRepository, PgTasksGc, PgTelemetryTasks,
+    PgWebhookRunner,
 };
 use session::CookiePolicy;
 use storage::{FsStore, S3Config, S3Store, StorageGc};
@@ -126,6 +127,7 @@ impl WorkerRuntime {
             telemetry_enabled,
             audit_log_enabled,
             telemetry_excluded: config.telemetry_excluded(),
+            demo_purge: Arc::new(PgDemoPurge::new(database.clone(), settings.tenant.clone())),
         });
 
         let cron = CronScheduler::new(
