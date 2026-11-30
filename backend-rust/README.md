@@ -19,7 +19,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize、M41
 主模块环境与 `logout` 探针、M42 分享链接写操作、M43 页面读取与分享
 链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
-文件统计完成（2026-11-30）。**
+文件统计、M47 文件摘要完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -419,7 +419,13 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `commands/stats.rs`，库计数接真实 PG。stats 2 条 + rpc 2 条 +
   `files_live` 扩展（`#[ignore]`）。fmt/clippy 全绿。已知偏差：
   bundle 与库计数分两次读，文件迁移与审计/webhook 未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M46、已核对的契约事实、风险、红线）
+- M47 完成：文件摘要。`get-file-summary` 需登录与文件读关系，复用
+  `get-file-stats` 的指针还原路径，回未删组件的计数与前 4 个样本
+  （含从主实例页递归取出的对象树）、变体数、颜色与字体前 3 样本，
+  以及 token/set/theme 计数；纯函数在 `commands/summary.rs`。summary
+  2 条 + rpc 2 条。fmt/clippy 全绿。已知偏差：Redis 摘要缓存未接，
+  每次现算；文件迁移与审计/webhook 未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M47、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

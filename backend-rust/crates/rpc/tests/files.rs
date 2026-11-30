@@ -1351,6 +1351,10 @@ fn resource_map(ids: &[u128]) -> Value {
     )
 }
 
+fn named_asset(name: &str) -> Value {
+    Value::map([(Value::kw("name"), Value::str(name))])
+}
+
 fn stats_files() -> Files {
     let fragment = Uuid::from_u128(180);
     let page_a = Uuid::from_u128(181);
@@ -1410,6 +1414,83 @@ fn stats_files() -> Files {
             storage_ref_id: None,
         },
     )]));
+    files
+}
+
+fn summary_files() -> Files {
+    let page = Uuid::from_u128(200);
+    let main = Uuid::from_u128(201);
+    let child = Uuid::from_u128(202);
+    let component = Uuid::from_u128(203);
+    let token_set = Value::tagged(
+        "penpot/token-set",
+        Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(204))),
+            (
+                Value::kw("tokens"),
+                Value::map([
+                    (Value::str("primary"), Value::map([])),
+                    (Value::str("secondary"), Value::map([])),
+                ]),
+            ),
+        ]),
+    );
+    let data = Value::map([
+        (
+            Value::kw("components"),
+            Value::map([(
+                Value::Uuid(component),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(component)),
+                    (Value::kw("name"), Value::str("Alpha")),
+                    (Value::kw("main-instance-page"), Value::Uuid(page)),
+                    (Value::kw("main-instance-id"), Value::Uuid(main)),
+                ]),
+            )]),
+        ),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([(
+                    Value::kw("objects"),
+                    Value::map([
+                        (
+                            Value::Uuid(main),
+                            Value::map([(
+                                Value::kw("shapes"),
+                                Value::vector([Value::Uuid(child)]),
+                            )]),
+                        ),
+                        (Value::Uuid(child), Value::map([])),
+                    ]),
+                )]),
+            )]),
+        ),
+        (
+            Value::kw("colors"),
+            Value::map([
+                (Value::Uuid(Uuid::from_u128(205)), named_asset("Zulu")),
+                (Value::Uuid(Uuid::from_u128(206)), named_asset("Alpha")),
+            ]),
+        ),
+        (
+            Value::kw("typographies"),
+            Value::map([(Value::Uuid(Uuid::from_u128(207)), named_asset("Body"))]),
+        ),
+        (
+            Value::kw("tokens-lib"),
+            Value::tagged(
+                "penpot/tokens-lib",
+                Value::map([(
+                    Value::kw("sets"),
+                    Value::map([(Value::str("S-base"), token_set)]),
+                )]),
+            ),
+        ),
+    ]);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(FileDataBackend::Db, Some(blob_value(&data))));
     files
 }
 
@@ -1520,6 +1601,89 @@ async fn get_file_stats_requires_a_session_and_hides_a_foreign_file() {
         &router,
         post(
             "/api/main/methods/get-file-stats",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn get_file_summary_answers_the_library_sample() {
+    let router = app(summary_files(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-summary",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let summary = body(response).await;
+    assert_eq!(
+        summary.get_kw("name").and_then(Value::as_str),
+        Some("Landing")
+    );
+    let components = summary
+        .get_kw("components")
+        .and_then(Value::as_map)
+        .expect("components");
+    assert_eq!(components.get_kw("count").and_then(Value::as_i64), Some(1));
+    let sample = components
+        .get_kw("sample")
+        .and_then(Value::items)
+        .expect("component sample");
+    assert_eq!(sample.len(), 1);
+    let objects = sample[0]
+        .get_kw("objects")
+        .and_then(Value::as_map)
+        .expect("loaded objects");
+    assert_eq!(objects.len(), 2);
+    assert_eq!(
+        summary
+            .get_kw("colors")
+            .and_then(|colors| colors.get_kw("count"))
+            .and_then(Value::as_i64),
+        Some(2)
+    );
+    assert_eq!(
+        summary.get_kw("tokens-count").and_then(Value::as_i64),
+        Some(2)
+    );
+    assert_eq!(
+        summary.get_kw("token-sets-count").and_then(Value::as_i64),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn get_file_summary_requires_a_session_and_hides_a_foreign_file() {
+    let mut files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-summary",
+            None,
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-summary",
             Some(&cookie),
             Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
         ),

@@ -19,6 +19,7 @@ pub mod recovery;
 pub mod registration;
 pub mod shares;
 mod stats;
+mod summary;
 pub mod teams;
 pub mod templates;
 pub mod verify_token;

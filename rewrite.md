@@ -5059,6 +5059,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.145 本轮（2026-11-30，第一百四十四批：backend-rust M47 文件摘要）
+
+- 目标：承接 `get-file-summary`，一次回本地库摘要（组件样本、变体、颜色、
+  字体与 token 计数），避免只渲染侧栏时拉整份 `get-file`。
+- 纯函数：新增 `commands/summary.rs`，对齐 `calculate-library-summary` 的
+  无缓存分支。组件只取未删除项，按 `variant-id` 去重；计数保留全部未删
+  组件，样本按名称小写排序取前 4 个。颜色与字体各取前 3。token、set 与
+  theme 从 `tokens-lib` 的 tagged 值递归收集，隐藏主题
+  `__PENPOT__HIDDEN__TOKEN__THEME__` 不计。样本组件缺 `objects` 时按
+  `main-instance-page`/`main-instance-id` 从 `pages-index` 递归取自身与后代。
+- 命令：`get-file-summary` 参数为 `id`，需登录与文件读关系；与
+  `get-file-stats` 共用 `load_realized_file_data`，支持 `db`/`legacy-db`/
+  `storage` 三种后端并还原顶层与页面指针，回摘要再加 `name`。
+- 测试：summary 纯函数 2 条；rpc 2 条（指针页面组件与计数、未登录隐藏）；
+  backend-rust workspace 802 passed + 47 ignored；fmt 与 clippy
+  （all targets, `-D warnings`）通过。
+- 已知偏差：Redis 摘要缓存（`penpot.library-summary.<tenant>.<id>`，30 天）
+  未接，每次现算；文件迁移与审计/webhook 仍未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

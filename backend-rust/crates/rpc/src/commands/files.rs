@@ -47,6 +47,7 @@ use crate::response::{CommandResult, SseEvent};
 use super::projects::{ProjectStore, RoleFlags};
 use super::realize::{self, PointerLoader};
 use super::stats;
+use super::summary;
 use super::{authentication_required, cause, not_found, params_validation};
 
 /// File migrations are outside this slice. Keep the `ETag` stable across
@@ -530,6 +531,18 @@ impl FileCommands {
                 ParamKind::Uuid,
             )])),
         );
+
+        let store = Arc::clone(&self.store);
+        let blob_store = self.blob_store.clone();
+        registry.register(
+            Command::new("get-file-summary", move |ctx| {
+                get_file_summary(Arc::clone(&store), blob_store.clone(), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "id",
+                ParamKind::Uuid,
+            )])),
+        );
     }
 }
 
@@ -898,19 +911,8 @@ fn get_file_stats(
         let Some(row) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
-        let data = decode_file_blob(
-            row.backend,
-            row.data.as_deref(),
-            row.storage_ref_id.as_deref(),
-            blob_store.as_deref(),
-        )
-        .await?;
-        let loader = FilePointers {
-            store: store.as_ref(),
-            blob_store: blob_store.as_deref(),
-            file_id,
-        };
-        let data = realize::realize_pointers(data, &loader).await?;
+        let data =
+            load_realized_file_data(store.as_ref(), blob_store.as_deref(), file_id, &row).await?;
         let stats = stats::calc_file_stats(&data).ok_or_else(corrupt_file_data)?;
         let libraries = store.file_library_counts(file_id).await?;
         Ok(CommandResult::ok(Value::map([
@@ -942,6 +944,49 @@ fn get_file_stats(
             (Value::kw("updated-at"), Value::Instant(row.modified_at_ms)),
         ])))
     })
+}
+
+fn get_file_summary(
+    store: Arc<dyn FileStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "id")?;
+        if store.file_permissions(profile_id, file_id).await?.is_none() {
+            return Err(not_found());
+        }
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let data =
+            load_realized_file_data(store.as_ref(), blob_store.as_deref(), file_id, &row).await?;
+        let mut summary = summary::calc_library_summary(&data).ok_or_else(corrupt_file_data)?;
+        summary.insert(Value::kw("name"), Value::str(row.name));
+        Ok(CommandResult::ok(Value::Map(summary)))
+    })
+}
+
+async fn load_realized_file_data(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    file_id: Uuid,
+    row: &FileBundleRow,
+) -> Result<Value, Cause> {
+    let data = decode_file_blob(
+        row.backend,
+        row.data.as_deref(),
+        row.storage_ref_id.as_deref(),
+        blob_store,
+    )
+    .await?;
+    let loader = FilePointers {
+        store,
+        blob_store,
+        file_id,
+    };
+    realize::realize_pointers(data, &loader).await
 }
 
 /// Resolve `perms/get-file-read-permissions`: a membership relation wins over
