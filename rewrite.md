@@ -5165,6 +5165,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.150 本轮（2026-11-30，第一百四十九批：backend-rust M52 快照元数据写）
+
+- 目标：承接 `update-file-snapshot`、`delete-file-snapshot`、
+  `lock-file-snapshot` 与 `unlock-file-snapshot`，补齐版本面板的改名、
+  删除与锁定操作。
+- 命令：四条都需登录。先取 `fsnap/get-minimal-snapshot` 口径的行
+  （只认 `label` 非空；用户行要求未删除，系统行允许未到期），再按行内
+  `file-id` 查文件编辑权限；查不到行或无权都回 `object-not-found`，
+  与 Clojure 的权限检查一致。
+- 写路径：`update-file-snapshot` 参数 `id`、`label`（空白串回
+  `params-validation`），同事务清 `file_data` 的删除标记并把
+  `file_change` 改回 `created-by='user'`、写 `label`/`updated_at`；
+  `delete-file-snapshot` 拒绝系统行（`system-snapshots-cant-be-deleted`）
+  与他人锁（`snapshot-is-locked`），同事务软删 `file_change` 与
+  `file_data` 两行并入队带 `file-id` 的 `delete-object` 任务；
+  `lock-file-snapshot` 依次拒绝系统行、非创建者
+  （`only-creator-can-lock`）与已锁行（`snapshot-already-locked`）；
+  `unlock-file-snapshot` 用对应的三条错误码并清空 `locked_by`。
+- 回包：四条都回裸布尔，和 `fsnap/update!`、`delete!`、`lock-by!`、
+  `unlock!` 的返回值一致。
+- 偏差：删除期限用配置 `deletion-delay`，未按团队订阅类型细分；
+  `delete-object` 的 `:snapshot` worker 处理器尚未移植，两行已由命令
+  直接软删，任务只留待后续处理器；配额、climit、审计与 broadcast 未接。
+- 测试：rpc 新增 10 条（改名成功、空白标签、未知快照、删除入队、系统行、
+  他人锁、非创建者、加锁、解锁、未锁拒绝），`files` 测试 76 passed；
+  `snapshots_live` 扩为同一 `#[ignore]` 用例，覆盖最小行过滤、改名清标记、
+  加解锁与删除两行加任务参数；backend-rust workspace 823 passed +
+  49 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

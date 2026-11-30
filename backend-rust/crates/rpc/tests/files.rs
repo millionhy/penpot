@@ -21,7 +21,7 @@ use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
 };
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
-use rpc::commands::snapshots::{SnapshotCommands, SnapshotRow, SnapshotStore};
+use rpc::commands::snapshots::{SnapshotCommands, SnapshotRef, SnapshotRow, SnapshotStore};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -145,6 +145,25 @@ enum Call {
         file_id: Uuid,
         until_ms: i64,
         now_ms: i64,
+    },
+    SnapshotUpdate {
+        id: Uuid,
+        file_id: Uuid,
+        label: String,
+        now_ms: i64,
+    },
+    SnapshotDelete {
+        id: Uuid,
+        file_id: Uuid,
+        deleted_at_ms: i64,
+        queue: String,
+    },
+    SnapshotLock {
+        id: Uuid,
+        profile_id: Uuid,
+    },
+    SnapshotUnlock {
+        id: Uuid,
     },
 }
 
@@ -550,6 +569,76 @@ impl SnapshotStore for Files {
     ) -> Result<Vec<SnapshotRow>, Cause> {
         Ok(self.snapshots.clone())
     }
+
+    async fn minimal_snapshot(&self, id: Uuid, _now_ms: i64) -> Result<Option<SnapshotRef>, Cause> {
+        Ok(self
+            .snapshots
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| SnapshotRef {
+                id: row.id,
+                file_id: FILE_A,
+                label: row.label.clone(),
+                created_by: row.created_by.clone(),
+                profile_id: row.profile_id,
+                locked_by: row.locked_by,
+            }))
+    }
+
+    async fn update_snapshot(
+        &self,
+        id: Uuid,
+        file_id: Uuid,
+        label: &str,
+        now_ms: i64,
+    ) -> Result<bool, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::SnapshotUpdate {
+                id,
+                file_id,
+                label: label.to_owned(),
+                now_ms,
+            });
+        Ok(self.snapshots.iter().any(|row| row.id == id))
+    }
+
+    async fn delete_snapshot(
+        &self,
+        id: Uuid,
+        file_id: Uuid,
+        deleted_at_ms: i64,
+        _now_ms: i64,
+        queue: &str,
+    ) -> Result<bool, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::SnapshotDelete {
+                id,
+                file_id,
+                deleted_at_ms,
+                queue: queue.to_owned(),
+            });
+        Ok(self.snapshots.iter().any(|row| row.id == id))
+    }
+
+    async fn lock_snapshot(&self, id: Uuid, profile_id: Uuid) -> Result<bool, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::SnapshotLock { id, profile_id });
+        Ok(self.snapshots.iter().any(|row| row.id == id))
+    }
+
+    async fn unlock_snapshot(&self, id: Uuid) -> Result<bool, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::SnapshotUnlock { id });
+        Ok(self.snapshots.iter().any(|row| row.id == id))
+    }
 }
 
 #[derive(Clone)]
@@ -734,9 +823,13 @@ fn app_with_features(
     }
     files.register(&mut registry);
     library.register(&mut registry);
-    SnapshotCommands::new(snapshot_store)
-        .with_clock(Arc::new(|| NOW))
-        .register(&mut registry);
+    SnapshotCommands::new(
+        snapshot_store,
+        TENANT,
+        Duration::from_millis((7 * DAY_MS) as u64),
+    )
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -3387,4 +3480,252 @@ async fn get_file_snapshots_hides_a_foreign_file() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+fn snapshot_id() -> Uuid {
+    Uuid::from_u128(400)
+}
+
+#[tokio::test]
+async fn update_file_snapshot_relabels_and_answers_true() {
+    let mut files = Files::editor();
+    files.snapshots = vec![snapshot_row(400, "before", NOW - 60_000)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file-snapshot",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(snapshot_id())),
+                (Value::kw("label"), Value::str("after")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(body(response).await, Value::Bool(true)));
+    assert_eq!(
+        files.calls(),
+        vec![Call::SnapshotUpdate {
+            id: snapshot_id(),
+            file_id: FILE_A,
+            label: "after".to_owned(),
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn update_file_snapshot_rejects_a_blank_label() {
+    let mut files = Files::editor();
+    files.snapshots = vec![snapshot_row(400, "before", NOW - 60_000)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file-snapshot",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(snapshot_id())),
+                (Value::kw("label"), Value::str("   ")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_snapshot_hides_an_unknown_snapshot() {
+    let files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file-snapshot",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(snapshot_id())),
+                (Value::kw("label"), Value::str("after")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn delete_file_snapshot_soft_deletes_and_queues_the_task() {
+    let mut files = Files::editor();
+    files.snapshots = vec![snapshot_row(400, "keep", NOW - 60_000)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(body(response).await, Value::Bool(true)));
+    assert_eq!(
+        files.calls(),
+        vec![Call::SnapshotDelete {
+            id: snapshot_id(),
+            file_id: FILE_A,
+            deleted_at_ms: NOW + 7 * DAY_MS,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn delete_file_snapshot_rejects_a_system_snapshot() {
+    let mut files = Files::editor();
+    let mut row = snapshot_row(400, "system", NOW - 60_000);
+    row.created_by = "system".to_owned();
+    files.snapshots = vec![row];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("system-snapshots-cant-be-deleted")
+    );
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn delete_file_snapshot_rejects_a_lock_held_by_someone_else() {
+    let mut files = Files::editor();
+    let mut row = snapshot_row(400, "locked", NOW - 60_000);
+    row.locked_by = Some(Uuid::from_u128(99));
+    files.snapshots = vec![row];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("snapshot-is-locked"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn lock_file_snapshot_requires_the_creator() {
+    let mut files = Files::editor();
+    let mut row = snapshot_row(400, "mine", NOW - 60_000);
+    row.profile_id = Some(Uuid::from_u128(99));
+    files.snapshots = vec![row];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/lock-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("only-creator-can-lock"));
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn lock_file_snapshot_marks_the_row() {
+    let mut files = Files::editor();
+    files.snapshots = vec![snapshot_row(400, "mine", NOW - 60_000)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/lock-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(body(response).await, Value::Bool(true)));
+    assert_eq!(
+        files.calls(),
+        vec![Call::SnapshotLock {
+            id: snapshot_id(),
+            profile_id: PROFILE,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn unlock_file_snapshot_clears_the_lock() {
+    let mut files = Files::editor();
+    let mut row = snapshot_row(400, "mine", NOW - 60_000);
+    row.locked_by = Some(PROFILE);
+    files.snapshots = vec![row];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/unlock-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(body(response).await, Value::Bool(true)));
+    assert_eq!(
+        files.calls(),
+        vec![Call::SnapshotUnlock { id: snapshot_id() }]
+    );
+}
+
+#[tokio::test]
+async fn unlock_file_snapshot_rejects_an_unlocked_row() {
+    let mut files = Files::editor();
+    files.snapshots = vec![snapshot_row(400, "mine", NOW - 60_000)];
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/unlock-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("snapshot-not-locked"));
+    assert!(files.calls().is_empty());
 }

@@ -1,15 +1,16 @@
-//! PostgreSQL adapter for the M51 file snapshot list.
+//! PostgreSQL adapter for the M51 snapshot list and M52 metadata writes.
 //!
 //! Restates `sql:get-visible-snapshots` of `app.features.file-snapshots`.
 //! Rows without a label are ordinary file changes, not snapshots.
 
 use async_trait::async_trait;
 use errors::Cause;
-use rpc::commands::snapshots::{SnapshotRow, SnapshotStore};
+use rpc::commands::snapshots::{SnapshotRef, SnapshotRow, SnapshotStore};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::files::PgFileStore;
+use crate::task;
 
 /// `sql:get-visible-snapshots` plus a stable outer ordering.
 const SQL_VISIBLE_SNAPSHOTS: &str = "WITH snapshots1 AS ( \
@@ -43,6 +44,49 @@ const SQL_VISIBLE_SNAPSHOTS: &str = "WITH snapshots1 AS ( \
       FROM snapshots3 \
      ORDER BY created_at_ms DESC, id";
 
+/// `sql:get-snapshot-without-data`, trimmed to the fields the writes use.
+const SQL_MINIMAL_SNAPSHOT: &str = "SELECT c.id, c.file_id, c.label, c.created_by, \
+            c.profile_id, c.locked_by \
+       FROM file_change AS c \
+      WHERE c.label IS NOT NULL \
+        AND c.id = $1 \
+        AND CASE WHEN c.created_by = 'user' \
+                 THEN c.deleted_at IS NULL \
+                 WHEN c.created_by = 'system' \
+                 THEN c.deleted_at IS NULL OR deleted_at >= \
+                      to_timestamp($2::bigint::double precision / 1000.0) \
+            END";
+
+const SQL_UNDELETE_SNAPSHOT_DATA: &str = "UPDATE file_data \
+        SET deleted_at = NULL, \
+            modified_at = to_timestamp($3::bigint::double precision / 1000.0) \
+      WHERE file_id = $1 \
+        AND id = $2 \
+        AND type = 'snapshot'";
+
+const SQL_UPDATE_SNAPSHOT: &str = "UPDATE file_change \
+        SET label = $3, \
+            created_by = 'user', \
+            updated_at = to_timestamp($4::bigint::double precision / 1000.0), \
+            deleted_at = NULL \
+      WHERE file_id = $1 \
+        AND id = $2";
+
+const SQL_DELETE_SNAPSHOT: &str = "UPDATE file_change \
+        SET deleted_at = to_timestamp($3::bigint::double precision / 1000.0) \
+      WHERE id = $1 \
+        AND file_id = $2";
+
+const SQL_DELETE_SNAPSHOT_DATA: &str = "UPDATE file_data \
+        SET deleted_at = to_timestamp($3::bigint::double precision / 1000.0) \
+      WHERE id = $1 \
+        AND file_id = $2 \
+        AND type = 'snapshot'";
+
+const SQL_LOCK_SNAPSHOT: &str = "UPDATE file_change SET locked_by = $2 WHERE id = $1";
+
+const SQL_UNLOCK_SNAPSHOT: &str = "UPDATE file_change SET locked_by = NULL WHERE id = $1";
+
 #[async_trait]
 impl SnapshotStore for PgFileStore {
     async fn visible_snapshots(
@@ -72,5 +116,104 @@ impl SnapshotStore for PgFileStore {
             });
         }
         Ok(out)
+    }
+
+    async fn minimal_snapshot(&self, id: Uuid, now_ms: i64) -> Result<Option<SnapshotRef>, Cause> {
+        let row = sqlx::query(SQL_MINIMAL_SNAPSHOT)
+            .bind(id)
+            .bind(now_ms)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| {
+            Ok(SnapshotRef {
+                id: row.try_get("id").map_err(db::map_sqlx)?,
+                file_id: row.try_get("file_id").map_err(db::map_sqlx)?,
+                label: row.try_get("label").map_err(db::map_sqlx)?,
+                created_by: row.try_get("created_by").map_err(db::map_sqlx)?,
+                profile_id: row.try_get("profile_id").map_err(db::map_sqlx)?,
+                locked_by: row.try_get("locked_by").map_err(db::map_sqlx)?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn update_snapshot(
+        &self,
+        id: Uuid,
+        file_id: Uuid,
+        label: &str,
+        now_ms: i64,
+    ) -> Result<bool, Cause> {
+        let mut tx = self.database().begin().await?;
+        sqlx::query(SQL_UNDELETE_SNAPSHOT_DATA)
+            .bind(file_id)
+            .bind(id)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let changed = sqlx::query(SQL_UPDATE_SNAPSHOT)
+            .bind(file_id)
+            .bind(id)
+            .bind(label)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?
+            .rows_affected();
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(changed > 0)
+    }
+
+    async fn delete_snapshot(
+        &self,
+        id: Uuid,
+        file_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<bool, Cause> {
+        let mut tx = self.database().begin().await?;
+        sqlx::query(SQL_DELETE_SNAPSHOT)
+            .bind(id)
+            .bind(file_id)
+            .bind(deleted_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_DELETE_SNAPSHOT_DATA)
+            .bind(id)
+            .bind(file_id)
+            .bind(deleted_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        task::enqueue_delete_snapshot(&mut tx, id, file_id, deleted_at_ms, now_ms, queue)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(true)
+    }
+
+    async fn lock_snapshot(&self, id: Uuid, profile_id: Uuid) -> Result<bool, Cause> {
+        let changed = sqlx::query(SQL_LOCK_SNAPSHOT)
+            .bind(id)
+            .bind(profile_id)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?
+            .rows_affected();
+        Ok(changed > 0)
+    }
+
+    async fn unlock_snapshot(&self, id: Uuid) -> Result<bool, Cause> {
+        let changed = sqlx::query(SQL_UNLOCK_SNAPSHOT)
+            .bind(id)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?
+            .rows_affected();
+        Ok(changed > 0)
     }
 }

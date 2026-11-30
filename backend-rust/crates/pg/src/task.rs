@@ -450,6 +450,41 @@ pub(crate) async fn enqueue_delete_object(
     Ok(())
 }
 
+/// Enqueue the `delete-object` task for a snapshot inside the caller's
+/// transaction.
+///
+/// `fsnap/delete!` submits `:object :snapshot` with the owning file id, so
+/// the task can soften both the `file_change` and `file_data` rows.
+pub(crate) async fn enqueue_delete_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    snapshot_id: Uuid,
+    file_id: Uuid,
+    deleted_at_ms: i64,
+    now_ms: i64,
+    queue: &str,
+) -> std::result::Result<(), sqlx::Error> {
+    let props = Value::map([
+        (Value::kw("object"), Value::kw("snapshot")),
+        (Value::kw("deleted-at"), Value::Instant(deleted_at_ms)),
+        (Value::kw("id"), Value::Uuid(snapshot_id)),
+        (Value::kw("file-id"), Value::Uuid(file_id)),
+    ]);
+    sqlx::query(SQL_INSERT_TASK)
+        .bind(Uuid::new_v4())
+        .bind("delete-object")
+        .bind(transit::encode_verbose(&props))
+        .bind(queue)
+        .bind("")
+        .bind(100_i16)
+        .bind(3_i16)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// `app.email/send!` submits a `sendmail` task with `delay 0`,
 /// `max-retries 4` and `priority 200`. The row goes in with the caller's
 /// transaction so a rolled-back invitation does not mail anyone.

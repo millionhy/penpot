@@ -1,4 +1,4 @@
-//! Live file snapshot listing for M51.
+//! Live file snapshot listing and metadata writes for M51 and M52.
 //!
 //! ```text
 //! PENPOT_TEST_DATABASE_URL=postgres://penpot:penpot@127.0.0.1:5432/penpot_rust_live \
@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use pg::PgFileStore;
 use rpc::commands::snapshots::SnapshotStore;
+use sqlx::Row;
+use transit::Value;
 use uuid::Uuid;
 
 fn database() -> db::Database {
@@ -127,6 +129,20 @@ async fn visible_snapshots_filter_and_order() {
         .expect("insert snapshot");
     }
 
+    // The user snapshot owns a soft-deleted data row so the update path can
+    // prove it clears both deleted markers.
+    sqlx::query(
+        "INSERT INTO file_data (file_id, id, type, deleted_at) \
+         VALUES ($1, $2, 'snapshot', \
+                 to_timestamp($3::bigint::double precision / 1000.0))",
+    )
+    .bind(file)
+    .bind(user_snapshot)
+    .bind(now_ms - 1_000)
+    .execute(database.pool())
+    .await
+    .expect("insert snapshot data");
+
     let store = PgFileStore::new(database.clone());
     let snapshots = store
         .visible_snapshots(file, now_ms)
@@ -139,4 +155,114 @@ async fn visible_snapshots_filter_and_order() {
     assert_eq!(snapshots[1].id, future_system);
     assert_eq!(snapshots[1].created_by, "system");
     assert!(snapshots[1].deleted_at_ms.is_some());
+
+    let minimal = store
+        .minimal_snapshot(user_snapshot, now_ms)
+        .await
+        .expect("minimal snapshot")
+        .expect("visible row");
+    assert_eq!(minimal.file_id, file);
+    assert_eq!(minimal.label, "user-1");
+    assert_eq!(minimal.created_by, "user");
+    assert_eq!(minimal.profile_id, Some(profile));
+    assert!(minimal.locked_by.is_none());
+    assert!(store
+        .minimal_snapshot(expired_system, now_ms)
+        .await
+        .expect("expired lookup")
+        .is_none());
+
+    assert!(store
+        .update_snapshot(user_snapshot, file, "renamed", now_ms + 10)
+        .await
+        .expect("update snapshot"));
+    let label: String = sqlx::query_scalar("SELECT label FROM file_change WHERE id = $1")
+        .bind(user_snapshot)
+        .fetch_one(database.pool())
+        .await
+        .expect("label probe");
+    assert_eq!(label, "renamed");
+    let data_deleted: Option<i64> = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM deleted_at) * 1000)::bigint \
+           FROM file_data WHERE file_id = $1 AND id = $2",
+    )
+    .bind(file)
+    .bind(user_snapshot)
+    .fetch_one(database.pool())
+    .await
+    .expect("data probe");
+    assert!(data_deleted.is_none());
+
+    assert!(store
+        .lock_snapshot(user_snapshot, profile)
+        .await
+        .expect("lock"));
+    let locked_by: Option<Uuid> =
+        sqlx::query_scalar("SELECT locked_by FROM file_change WHERE id = $1")
+            .bind(user_snapshot)
+            .fetch_one(database.pool())
+            .await
+            .expect("lock probe");
+    assert_eq!(locked_by, Some(profile));
+    assert!(store.unlock_snapshot(user_snapshot).await.expect("unlock"));
+    let locked_by: Option<Uuid> =
+        sqlx::query_scalar("SELECT locked_by FROM file_change WHERE id = $1")
+            .bind(user_snapshot)
+            .fetch_one(database.pool())
+            .await
+            .expect("unlock probe");
+    assert!(locked_by.is_none());
+
+    let queue = "live:default";
+    let target = now_ms + 7 * 24 * 3600 * 1000;
+    assert!(store
+        .delete_snapshot(user_snapshot, file, target, now_ms, queue)
+        .await
+        .expect("delete snapshot"));
+    let change_deleted: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM deleted_at) * 1000)::bigint \
+           FROM file_change WHERE id = $1",
+    )
+    .bind(user_snapshot)
+    .fetch_one(database.pool())
+    .await
+    .expect("change deleted probe");
+    assert_eq!(change_deleted, target);
+    let data_deleted: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM deleted_at) * 1000)::bigint \
+           FROM file_data WHERE file_id = $1 AND id = $2",
+    )
+    .bind(file)
+    .bind(user_snapshot)
+    .fetch_one(database.pool())
+    .await
+    .expect("data deleted probe");
+    assert_eq!(data_deleted, target);
+    assert!(store
+        .minimal_snapshot(user_snapshot, now_ms)
+        .await
+        .expect("deleted lookup")
+        .is_none());
+
+    let task = sqlx::query("SELECT name, props::text AS props FROM task WHERE queue = $1")
+        .bind(queue)
+        .fetch_one(database.pool())
+        .await
+        .expect("delete-object task");
+    let task_name: String = task.try_get("name").expect("task name");
+    let props: String = task.try_get("props").expect("task props");
+    assert_eq!(task_name, "delete-object");
+    let decoded = transit::decode(&props).expect("transit props");
+    assert_eq!(
+        decoded.get_kw("object").and_then(Value::as_keyword),
+        Some("snapshot")
+    );
+    assert_eq!(
+        decoded.get_kw("id").and_then(Value::as_uuid),
+        Some(user_snapshot)
+    );
+    assert_eq!(
+        decoded.get_kw("file-id").and_then(Value::as_uuid),
+        Some(file)
+    );
 }

@@ -526,7 +526,7 @@ fn register_file_commands(
         .with_blob_store(blob_store)
         .register(registry);
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
-    SnapshotCommands::new(snapshot_store).register(registry);
+    SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay).register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
 }

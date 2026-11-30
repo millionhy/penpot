@@ -1,12 +1,13 @@
-//! File snapshot list used by `get-file-snapshots` (M51).
+//! File snapshot list and metadata writes (M51 and M52).
 //!
 //! Mirrors `fsnap/get-visible-snapshots`: labelled `file_change` rows split
 //! into unexpired system rows and live user rows, each side capped at 500.
-//! The blob-backed create, preview and restore commands stay out of scope
-//! until the write path lands.
+//! M52 added the label, delete, lock and unlock writes. The blob-backed
+//! create, preview and restore commands stay out of scope until the write
+//! path lands.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use errors::Cause;
@@ -14,7 +15,7 @@ use transit::Value;
 use uuid::Uuid;
 
 use super::files::FileStore;
-use super::{authentication_required, not_found, params_validation};
+use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -36,6 +37,20 @@ pub struct SnapshotRow {
     pub deleted_at_ms: Option<i64>,
 }
 
+/// The fields `fsnap/get-minimal-snapshot` returns.
+///
+/// The metadata writes only need the owning file and the creator checks, not
+/// the blob or the decoded feature set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRef {
+    pub id: Uuid,
+    pub file_id: Uuid,
+    pub label: String,
+    pub created_by: String,
+    pub profile_id: Option<Uuid>,
+    pub locked_by: Option<Uuid>,
+}
+
 /// The snapshot reads of `app.features.file-snapshots`.
 #[async_trait]
 pub trait SnapshotStore: FileStore {
@@ -45,19 +60,53 @@ pub trait SnapshotStore: FileStore {
         file_id: Uuid,
         now_ms: i64,
     ) -> Result<Vec<SnapshotRow>, Cause>;
+
+    /// `fsnap/get-minimal-snapshot`: one visible labelled row by id.
+    async fn minimal_snapshot(&self, id: Uuid, now_ms: i64) -> Result<Option<SnapshotRef>, Cause>;
+
+    /// `fsnap/update!`: relabel the row and clear its deleted markers.
+    async fn update_snapshot(
+        &self,
+        id: Uuid,
+        file_id: Uuid,
+        label: &str,
+        now_ms: i64,
+    ) -> Result<bool, Cause>;
+
+    /// `fsnap/delete!`: soft delete both the change row and its data row.
+    async fn delete_snapshot(
+        &self,
+        id: Uuid,
+        file_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<bool, Cause>;
+
+    /// `fsnap/lock-by!`.
+    async fn lock_snapshot(&self, id: Uuid, profile_id: Uuid) -> Result<bool, Cause>;
+
+    /// `fsnap/unlock!`.
+    async fn unlock_snapshot(&self, id: Uuid) -> Result<bool, Cause>;
 }
 
-/// Registers the M51 snapshot list.
+/// Registers the M51 snapshot list and the M52 metadata writes.
 pub struct SnapshotCommands {
     pub store: Arc<dyn SnapshotStore>,
+    /// Task queue of `delete-object`, already carrying the tenant prefix.
+    pub queue: String,
+    /// `deletion-delay` in milliseconds.
+    pub deletion_delay_ms: i64,
     clock: Clock,
 }
 
 impl SnapshotCommands {
     #[must_use]
-    pub fn new(store: Arc<dyn SnapshotStore>) -> Self {
+    pub fn new(store: Arc<dyn SnapshotStore>, tenant: &str, deletion_delay: Duration) -> Self {
         Self {
             store,
+            queue: format!("{tenant}:default"),
+            deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             clock: Arc::new(system_now_ms),
         }
     }
@@ -79,6 +128,62 @@ impl SnapshotCommands {
             })
             .params(ParamSchema::new([ParamSpec::required(
                 "file-id",
+                ParamKind::Uuid,
+            )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("update-file-snapshot", move |ctx| {
+                update_file_snapshot(Arc::clone(&store), Arc::clone(&clock), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::required("label", ParamKind::Str),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        let queue = self.queue.clone();
+        let deletion_delay_ms = self.deletion_delay_ms;
+        registry.register(
+            Command::new("delete-file-snapshot", move |ctx| {
+                delete_file_snapshot(
+                    Arc::clone(&store),
+                    Arc::clone(&clock),
+                    queue.clone(),
+                    deletion_delay_ms,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "id",
+                ParamKind::Uuid,
+            )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("lock-file-snapshot", move |ctx| {
+                lock_file_snapshot(Arc::clone(&store), Arc::clone(&clock), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "id",
+                ParamKind::Uuid,
+            )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("unlock-file-snapshot", move |ctx| {
+                unlock_file_snapshot(Arc::clone(&store), Arc::clone(&clock), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "id",
                 ParamKind::Uuid,
             )])),
         );
@@ -135,6 +240,160 @@ fn snapshot_map(row: &SnapshotRow) -> Value {
             row.deleted_at_ms.map_or(Value::Nil, Value::Instant),
         ),
     ])
+}
+
+fn update_file_snapshot(
+    store: Arc<dyn SnapshotStore>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let id = required_uuid(&ctx, "id")?;
+        let label = match ctx.param("label") {
+            Some(Value::Str(label)) if !label.trim().is_empty() => label.clone(),
+            _ => return Err(params_validation()),
+        };
+        let now_ms = clock();
+        let Some(snapshot) = store.minimal_snapshot(id, now_ms).await? else {
+            return Err(not_found());
+        };
+        check_edition(store.as_ref(), profile_id, snapshot.file_id).await?;
+        let updated = store
+            .update_snapshot(id, snapshot.file_id, &label, now_ms)
+            .await?;
+        Ok(CommandResult::ok(Value::Bool(updated)))
+    })
+}
+
+fn delete_file_snapshot(
+    store: Arc<dyn SnapshotStore>,
+    clock: Clock,
+    queue: String,
+    deletion_delay_ms: i64,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let id = required_uuid(&ctx, "id")?;
+        let now_ms = clock();
+        let Some(snapshot) = store.minimal_snapshot(id, now_ms).await? else {
+            return Err(not_found());
+        };
+        check_edition(store.as_ref(), profile_id, snapshot.file_id).await?;
+        if snapshot.created_by != "user" {
+            return Err(cause(
+                "validation",
+                "system-snapshots-cant-be-deleted",
+                None,
+            ));
+        }
+        if let Some(locked_by) = snapshot.locked_by {
+            if locked_by != profile_id {
+                return Err(cause("validation", "snapshot-is-locked", None));
+            }
+        }
+        let deleted_at_ms = now_ms.saturating_add(deletion_delay_ms);
+        let deleted = store
+            .delete_snapshot(id, snapshot.file_id, deleted_at_ms, now_ms, &queue)
+            .await?;
+        Ok(CommandResult::ok(Value::Bool(deleted)))
+    })
+}
+
+fn lock_file_snapshot(
+    store: Arc<dyn SnapshotStore>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let id = required_uuid(&ctx, "id")?;
+        let now_ms = clock();
+        let Some(snapshot) = store.minimal_snapshot(id, now_ms).await? else {
+            return Err(not_found());
+        };
+        check_edition(store.as_ref(), profile_id, snapshot.file_id).await?;
+        if snapshot.created_by != "user" {
+            return Err(cause(
+                "validation",
+                "system-snapshots-cant-be-locked",
+                Some("Only user-created versions can be locked"),
+            ));
+        }
+        if snapshot.profile_id != Some(profile_id) {
+            return Err(cause(
+                "validation",
+                "only-creator-can-lock",
+                Some("Only the version creator can lock it"),
+            ));
+        }
+        if snapshot.locked_by.is_some() {
+            return Err(cause(
+                "validation",
+                "snapshot-already-locked",
+                Some("Version is already locked"),
+            ));
+        }
+        let locked = store.lock_snapshot(id, profile_id).await?;
+        Ok(CommandResult::ok(Value::Bool(locked)))
+    })
+}
+
+fn unlock_file_snapshot(
+    store: Arc<dyn SnapshotStore>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let id = required_uuid(&ctx, "id")?;
+        let now_ms = clock();
+        let Some(snapshot) = store.minimal_snapshot(id, now_ms).await? else {
+            return Err(not_found());
+        };
+        check_edition(store.as_ref(), profile_id, snapshot.file_id).await?;
+        if snapshot.created_by != "user" {
+            return Err(cause(
+                "validation",
+                "system-snapshots-cant-be-unlocked",
+                Some("Only user-created versions can be unlocked"),
+            ));
+        }
+        if snapshot.profile_id != Some(profile_id) {
+            return Err(cause(
+                "validation",
+                "only-creator-can-unlock",
+                Some("Only the version creator can unlock it"),
+            ));
+        }
+        if snapshot.locked_by.is_none() {
+            return Err(cause(
+                "validation",
+                "snapshot-not-locked",
+                Some("Version is not locked"),
+            ));
+        }
+        let unlocked = store.unlock_snapshot(id).await?;
+        Ok(CommandResult::ok(Value::Bool(unlocked)))
+    })
+}
+
+async fn check_edition(
+    store: &dyn SnapshotStore,
+    profile_id: Uuid,
+    file_id: Uuid,
+) -> Result<(), Cause> {
+    match store.file_permissions(profile_id, file_id).await? {
+        Some(flags) if flags.edits() => Ok(()),
+        Some(_) | None => Err(not_found()),
+    }
+}
+
+fn required_uuid(ctx: &CommandContext, name: &str) -> Result<Uuid, Cause> {
+    ctx.param(name)
+        .and_then(Value::as_uuid)
+        .ok_or_else(params_validation)
 }
 
 fn system_now_ms() -> i64 {

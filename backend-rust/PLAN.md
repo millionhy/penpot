@@ -1346,8 +1346,9 @@ M48 补了 `set-file-shared`（共享开关；有消费方时拒走未移植的
 `absorb-library`），M49 补了 `get-team-shared-files`（团队已发布文件 +
 库摘要 + 引用库 id），M50 补了 `ignore-file-library-sync-status`
 （静默期写回整行），M51 补了 `get-file-snapshots`
-（`file_change` 可见快照列表）。下一步接快照元数据写、缩略图或
-`update-file` 等纵切。
+（`file_change` 可见快照列表），M52 补了快照改名、删除、加锁与解锁
+（元数据写；删除同事务软删两行并入队）。下一步接快照预览/恢复、
+缩略图或 `update-file` 等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
