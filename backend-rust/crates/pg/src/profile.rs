@@ -11,6 +11,7 @@ use errors::Cause;
 use rpc::commands::auth::{
     AuthProfile, CreatedSession, ProfileStore, SessionCreator, SessionRevoker, NO_PASSWORD,
 };
+use rpc::commands::plugins::clamp_profile_plugins;
 use rpc::commands::profile::{
     merge_profile_props as merge_props, old_password_not_match, validate_new_password,
     PasswordChange, PasswordChangedMail, ProfileSettingsStore,
@@ -177,7 +178,7 @@ pub(crate) fn decode_props(text: Option<String>) -> Value {
         return Value::map(Vec::<(Value, Value)>::new());
     };
     match transit::decode(&text) {
-        Ok(Value::Map(map)) => Value::Map(map),
+        Ok(Value::Map(map)) => clamp_profile_plugins(&Value::Map(map)),
         Ok(_) => Value::map(Vec::<(Value, Value)>::new()),
         Err(error) => {
             tracing::warn!(error = %error, "profile props are not readable transit");
@@ -407,4 +408,55 @@ fn profile_not_found() -> Cause {
         (Value::kw("code"), Value::kw("object-not-found")),
         (Value::kw("hint"), Value::str("not found")),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoded_profile_props_clamp_the_plugin_registry() {
+        let stored = Value::map([(
+            Value::kw("plugins"),
+            Value::map([
+                (
+                    Value::kw("ids"),
+                    Value::vector([Value::str("one"), Value::str("dangling")]),
+                ),
+                (
+                    Value::kw("data"),
+                    Value::map([(
+                        Value::str("one"),
+                        Value::map([
+                            (Value::kw("plugin-id"), Value::str("one")),
+                            (Value::kw("name"), Value::str("n".repeat(600))),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )]);
+        let decoded = decode_props(Some(transit::encode_verbose(&stored)));
+        let plugins = decoded
+            .get_kw("plugins")
+            .and_then(Value::as_map)
+            .expect("plugins");
+        let ids = plugins.get_kw("ids").and_then(Value::items).expect("ids");
+        assert_eq!(ids, vec![&Value::str("one")]);
+        let name = plugins
+            .get_kw("data")
+            .and_then(Value::as_map)
+            .and_then(|data| data.get(&Value::str("one")))
+            .and_then(|entry| entry.get_kw("name"))
+            .and_then(Value::as_str)
+            .expect("name");
+        assert_eq!(name.len(), 500);
+
+        let merged = merge_props(
+            &decoded,
+            &Value::map([(Value::kw("workspace-visited"), Value::Bool(true))]),
+            1024,
+        )
+        .expect("the clamped props fit the write limit");
+        assert_eq!(merged.get_kw("workspace-visited"), Some(&Value::Bool(true)));
+    }
 }

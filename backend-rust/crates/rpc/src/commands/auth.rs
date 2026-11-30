@@ -20,6 +20,7 @@ use session::{CookiePolicy, SessionClaims, SessionIdentity, Token};
 use transit::{Map, Value};
 use uuid::Uuid;
 
+use crate::commands::plugins::clamp_profile_plugins;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -442,7 +443,10 @@ pub(crate) fn profile_map(profile: &AuthProfile) -> Map {
         Value::kw("default-team-id"),
         profile.default_team_id.map_or(Value::Nil, Value::Uuid),
     );
-    body.insert(Value::kw("props"), filter_props(&profile.props));
+    body.insert(
+        Value::kw("props"),
+        clamp_profile_plugins(&filter_props(&profile.props)),
+    );
     body
 }
 

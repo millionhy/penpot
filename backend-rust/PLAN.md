@@ -1476,8 +1476,10 @@ PG 一个事务写文件、主 data、owner、库关系副本与媒体行。
 模板内嵌，错误报告作附件，`sendmail` 任务单事务入队。M98 补了
 `add-profile-plugin`/`remove-profile-plugin`：11 个权限白名单、
 字段上限、最多 50 条、覆盖已有 id、删除不存在不写，PG 单事务锁
-profile 并检查完整 props 上限。下一步盘管理命令，`clone-template`
-仍依赖 binfile。
+profile 并检查完整 props 上限。M99 补了读时裁剪：按 ids 保留前
+50 个有 data 的条目、丢弃悬挂 id 与未引用 data、按 UTF-16 截断
+有界字段且不拆 surrogate pair；`get-profile` 与 PG props 解码
+共用。下一步盘管理命令，`clone-template` 仍依赖 binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

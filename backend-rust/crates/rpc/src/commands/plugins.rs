@@ -327,6 +327,95 @@ pub fn remove_plugin_from_props(
     check_props_size(&props, max_size).map(|props| (props, true))
 }
 
+/// Fit a stored registry into the schema caps without writing the row.
+///
+/// Keeps the first [`MAX_PLUGINS`] ids that have data, drops dangling ids and
+/// other data entries, and truncates bounded entry strings without splitting a
+/// surrogate pair. Every other prop and registry key stays untouched.
+#[must_use]
+pub fn clamp_profile_plugins(props: &Value) -> Value {
+    let Some(plugins) = props.get_kw("plugins").and_then(Value::as_map) else {
+        return props.clone();
+    };
+    let data = plugins
+        .get_kw("data")
+        .and_then(Value::as_map)
+        .cloned()
+        .unwrap_or_default();
+    let mut ids = Vec::new();
+    if let Some(values) = plugins.get_kw("ids").and_then(Value::items) {
+        for value in values {
+            let Some(id) = value.as_str() else {
+                continue;
+            };
+            if ids.iter().any(|existing| existing == id) {
+                continue;
+            }
+            if data.get(&Value::str(id)).is_none() {
+                continue;
+            }
+            ids.push(id.to_owned());
+            if ids.len() == MAX_PLUGINS {
+                break;
+            }
+        }
+    }
+
+    let mut selected = Map::new();
+    for id in &ids {
+        if let Some(entry) = data.get(&Value::str(id.clone())) {
+            selected.insert(Value::str(id.clone()), clamp_plugin_entry(entry));
+        }
+    }
+    let mut clamped = plugins.clone();
+    clamped.insert(
+        Value::kw("ids"),
+        Value::vector(ids.into_iter().map(Value::str)),
+    );
+    clamped.insert(Value::kw("data"), Value::Map(selected));
+
+    let mut props = props.as_map().cloned().unwrap_or_default();
+    props.insert(Value::kw("plugins"), Value::Map(clamped));
+    Value::Map(props)
+}
+
+fn clamp_plugin_entry(entry: &Value) -> Value {
+    let Some(map) = entry.as_map() else {
+        return entry.clone();
+    };
+    let mut out = map.clone();
+    for (name, max) in [
+        ("name", NAME_MAX),
+        ("description", DESCRIPTION_MAX),
+        ("host", HOST_MAX),
+        ("code", CODE_MAX),
+        ("icon", ICON_MAX),
+    ] {
+        let key = Value::kw(name);
+        let Some(Value::Str(value)) = out.get(&key) else {
+            continue;
+        };
+        if utf16_len(value) > max {
+            out.insert(key, Value::str(truncate_utf16(value, max)));
+        }
+    }
+    Value::Map(out)
+}
+
+fn truncate_utf16(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut length = 0;
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if length + width > max {
+            break;
+        }
+        length += width;
+        out.push(character);
+    }
+    out
+}
+
 fn registry_parts(props: &Value) -> (Vec<String>, Map) {
     let Some(plugins) = props.get_kw("plugins").and_then(Value::as_map) else {
         return (Vec::new(), Map::new());
@@ -383,8 +472,10 @@ mod tests {
         Value::map([
             (Value::kw("plugin-id"), Value::str(id)),
             (Value::kw("name"), Value::str("Test")),
+            (Value::kw("description"), Value::str("Test plugin")),
             (Value::kw("host"), Value::str("https://plugin.example")),
             (Value::kw("code"), Value::str("plugin.js")),
+            (Value::kw("icon"), Value::str("icon.svg")),
             (
                 Value::kw("permissions"),
                 Value::Set([Value::str("content:read")].into_iter().collect()),
@@ -414,5 +505,107 @@ mod tests {
         }
         assert!(add_plugin_to_props(&props, &plugin("extra"), 1 << 20).is_err());
         assert!(add_plugin_to_props(&props, &plugin("p0"), 1 << 20).is_ok());
+    }
+
+    #[test]
+    fn read_clamping_keeps_only_fifty_backed_ids_and_truncates_fields() {
+        let mut entries = (0..60)
+            .map(|index| plugin(&format!("p{index}")))
+            .collect::<Vec<_>>();
+        let name = format!("{}😀", "n".repeat(499));
+        entries[0] = Value::Map(
+            entries[0]
+                .as_map()
+                .cloned()
+                .expect("entry")
+                .into_entries()
+                .into_iter()
+                .map(|(key, value)| {
+                    if key.as_keyword() == Some("name") {
+                        (key, Value::str(name.clone()))
+                    } else if matches!(
+                        key.as_keyword(),
+                        Some("description" | "host" | "code" | "icon")
+                    ) {
+                        (key, Value::str("x".repeat(10_000)))
+                    } else {
+                        (key, value)
+                    }
+                })
+                .collect::<Map>(),
+        );
+        let data = entries
+            .iter()
+            .map(|entry| {
+                let id = entry
+                    .get_kw("plugin-id")
+                    .and_then(Value::as_str)
+                    .expect("plugin id");
+                (Value::str(id), entry.clone())
+            })
+            .collect::<Map>();
+        let mut ids = entries
+            .iter()
+            .map(|entry| {
+                Value::str(
+                    entry
+                        .get_kw("plugin-id")
+                        .and_then(Value::as_str)
+                        .expect("plugin id"),
+                )
+            })
+            .collect::<Vec<_>>();
+        ids.push(Value::str("dangling"));
+        let props = Value::map([
+            (Value::kw("renderer"), Value::kw("wasm")),
+            (
+                Value::kw("plugins"),
+                Value::map([
+                    (Value::kw("ids"), Value::vector(ids)),
+                    (Value::kw("data"), Value::Map(data)),
+                ]),
+            ),
+        ]);
+
+        let props = clamp_profile_plugins(&props);
+        assert_eq!(
+            props.get_kw("renderer").and_then(Value::as_keyword),
+            Some("wasm")
+        );
+        let plugins = props
+            .get_kw("plugins")
+            .and_then(Value::as_map)
+            .expect("plugins");
+        let ids = plugins.get_kw("ids").and_then(Value::items).expect("ids");
+        assert_eq!(ids.len(), MAX_PLUGINS);
+        assert!(!ids.contains(&&Value::str("dangling")));
+        let data = plugins
+            .get_kw("data")
+            .and_then(Value::as_map)
+            .expect("data");
+        assert_eq!(data.len(), MAX_PLUGINS);
+        let first = data
+            .get(&Value::str("p0"))
+            .and_then(Value::as_map)
+            .expect("first entry");
+        let expected_name = "n".repeat(499);
+        assert_eq!(
+            first.get_kw("name").and_then(Value::as_str),
+            Some(expected_name.as_str())
+        );
+        for (name, max) in [
+            ("description", DESCRIPTION_MAX),
+            ("host", HOST_MAX),
+            ("code", CODE_MAX),
+            ("icon", ICON_MAX),
+        ] {
+            assert_eq!(
+                first
+                    .get_kw(name)
+                    .and_then(Value::as_str)
+                    .map(|value| value.encode_utf16().count()),
+                Some(max)
+            );
+        }
     }
 }

@@ -288,6 +288,93 @@ async fn login_sets_a_cookie_and_get_profile_uses_it() {
 }
 
 #[tokio::test]
+async fn get_profile_clamps_a_legacy_plugin_registry() {
+    let mut profile = profile();
+    profile.props = Value::map([
+        (Value::kw("renderer"), Value::kw("wasm")),
+        (
+            Value::kw("plugins"),
+            Value::map([
+                (
+                    Value::kw("ids"),
+                    Value::vector([Value::str("one"), Value::str("dangling")]),
+                ),
+                (
+                    Value::kw("data"),
+                    Value::map([(
+                        Value::str("one"),
+                        Value::map([
+                            (Value::kw("plugin-id"), Value::str("one")),
+                            (
+                                Value::kw("name"),
+                                Value::str(format!("{}😀", "n".repeat(499))),
+                            ),
+                            (Value::kw("host"), Value::str("h".repeat(600))),
+                            (Value::kw("code"), Value::str("plugin.js")),
+                            (
+                                Value::kw("permissions"),
+                                Value::Set([Value::str("content:read")].into_iter().collect()),
+                            ),
+                        ]),
+                    )]),
+                ),
+            ]),
+        ),
+    ]);
+    let router = app(profile, true);
+    let response = send(&router, login_request(EMAIL, PASSWORD)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let token = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .and_then(|pair| pair.strip_prefix("auth-token="))
+        .expect("auth-token cookie")
+        .to_owned();
+
+    let response = send(
+        &router,
+        profile_request(Some(&format!("auth-token={token}"))),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let profile = body(response).await;
+    let props = profile
+        .get_kw("props")
+        .and_then(Value::as_map)
+        .expect("props");
+    assert_eq!(
+        props.get_kw("renderer").and_then(Value::as_keyword),
+        Some("wasm")
+    );
+    let plugins = props
+        .get_kw("plugins")
+        .and_then(Value::as_map)
+        .expect("plugins");
+    let ids = plugins.get_kw("ids").and_then(Value::items).expect("ids");
+    assert_eq!(ids, vec![&Value::str("one")]);
+    let entry = plugins
+        .get_kw("data")
+        .and_then(Value::as_map)
+        .and_then(|data| data.get(&Value::str("one")))
+        .and_then(Value::as_map)
+        .expect("entry");
+    let expected_name = "n".repeat(499);
+    assert_eq!(
+        entry.get_kw("name").and_then(Value::as_str),
+        Some(expected_name.as_str())
+    );
+    assert_eq!(
+        entry.get_kw("host").and_then(Value::as_str).map(str::len),
+        Some(500)
+    );
+}
+
+#[tokio::test]
 async fn get_profile_is_anonymous_without_a_cookie() {
     let response = send(&app(profile(), true), profile_request(None)).await;
     assert_eq!(response.status(), StatusCode::OK);

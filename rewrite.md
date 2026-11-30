@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.197 本轮（2026-12-01，第一百九十六批：backend-rust M99 插件注册表读时裁剪）
+
+- 目标：补 Clojure `profile/decode-row` 的
+  `clamp-plugins-registry`，避免历史超限 registry 撑大 `get-profile`，
+  也让后续 props 写入从裁剪后的数据起步。
+- 规则：只处理 map 形态的 `props.plugins`；按 `ids` 顺序保留前 50 个
+  确有 `data` 的 id，去重并丢弃悬挂 id 与未被 id 引用的 data 条目；
+  其他 props 与 registry 键不变。`name`/`description`/`host`/`code`/
+  `icon` 按 UTF-16 上限截断，最多到 500/4096/500/500/500，且不拆开
+  surrogate pair。
+- 接线：`profile_map` 在过滤命名空间键后裁剪响应；PG 的 `decode_props`
+  在读取 JSONB 后裁剪，资料写命令与插件命令因此都从同一口径开始。
+  读取不写回，下一次写命令再保存裁剪后的 registry。
+- 测试：registry 单元新增 1 条（50 条上限、悬挂 id、其他 props、
+  表情边界、五个字段上限）；`get-profile` 路由新增 1 条；pg 新增 1 条
+  （解码裁剪后可通过 props 写入上限）。login 8 条、plugins 3 条、
+  pg profile 单测通过；workspace 1022 passed + 66 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：非 map 的 `plugins` 值原样保留，与 Clojure `cond->` 一致；
+  未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.196 本轮（2026-12-01，第一百九十五批：backend-rust M98 插件注册）
 
 - 目标：补 `add-profile-plugin` 与 `remove-profile-plugin`，让 profile

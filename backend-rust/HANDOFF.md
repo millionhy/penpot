@@ -146,6 +146,8 @@
 
 | 阶段 B（M98） | **M98 ✅（2026-12-01）**：`add-profile-plugin`/`remove-profile-plugin`。新增 `PluginCommands`/`PluginRegistryStore` 与 registry 纯函数；校验 11 个权限、字段长度与最多 50 条，已有 id 可覆盖，remove 同时删 ids/data，不存在不写；`PgPluginRegistryStore` 单事务锁 profile 并检查完整 props 上限。rpc 路由 7 条 + 单元 2 条；workspace 1019 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.196。已知偏差：特征开关、审计、限流与读取裁剪未接，未跑 PG live |
 
+| 阶段 B（M99） | **M99 ✅（2026-12-01）**：插件注册表读时裁剪。`clamp_profile_plugins` 按 ids 保留前 50 个有 data 的条目，去重、丢弃悬挂 id 与未引用 data，并按 UTF-16 截断五个有界字段且不拆 surrogate pair；`profile_map` 与 PG `decode_props` 同时接入，写命令从裁剪后 props 起步。registry 单元 1 条 + login 路由 1 条 + pg 单测 1 条；workspace 1022 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.197。已知偏差：非 map registry 原样保留，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |
