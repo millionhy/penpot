@@ -9,10 +9,10 @@
 //! reader.
 //!
 //! `get-file` decodes `db`, `legacy-db` and storage-backed blobs. It also
-//! answers `if-none-match` with a 304 and exposes the matching `etag`. Clojure
-//! also migrates files, intersects team and client features and realizes
-//! pointer or objects maps for old clients; this read-only slice leaves those
-//! steps out.
+//! answers `if-none-match` with a 304 and exposes the matching `etag`, and it
+//! checks team, client and file feature compatibility before decoding. Clojure
+//! also migrates files and realizes pointer or objects maps for old clients;
+//! those steps remain outside this slice.
 //!
 //! `move-files` is limited to one team for now. Clojure also checks team and
 //! file feature compatibility for cross-team moves; those feature tables are
@@ -87,13 +87,17 @@ impl FileDataBackend {
 pub struct FileBundleRow {
     pub id: Uuid,
     pub project_id: Uuid,
+    pub team_id: Uuid,
     pub created_at_ms: i64,
     pub modified_at_ms: i64,
+    pub deleted_at_ms: Option<i64>,
     pub name: String,
     pub is_shared: bool,
     pub has_media_trimmed: bool,
     pub revn: i64,
     pub vern: i32,
+    pub version: Option<i32>,
+    pub ignore_sync_until_ms: Option<i64>,
     pub comment_thread_seqn: i64,
     pub features: Vec<String>,
     pub team_features: Vec<String>,
@@ -608,7 +612,7 @@ fn feature_error(code: &str, feature: &str, hint: impl Into<String>) -> Cause {
     ]))
 }
 
-fn check_client_features(
+pub(crate) fn check_client_features(
     enabled_features: &BTreeSet<String>,
     client_features: Option<&Value>,
 ) -> Result<(), Cause> {
@@ -641,7 +645,7 @@ fn check_client_features(
     Ok(())
 }
 
-fn check_file_features(
+pub(crate) fn check_file_features(
     enabled_features: &BTreeSet<String>,
     file_features: &[String],
 ) -> Result<(), Cause> {
@@ -780,7 +784,7 @@ fn get_file_fragment(
 
 /// `get-file-permissions` folds owner and admin into edition, mirrors the
 /// boolean flags and always reports read access for a member.
-fn permission_map(flags: RoleFlags) -> Value {
+pub(crate) fn permission_map(flags: RoleFlags) -> Value {
     Value::map([
         (Value::kw("type"), Value::kw("membership")),
         (Value::kw("is-owner"), Value::Bool(flags.is_owner)),
@@ -798,7 +802,7 @@ fn permission_map(flags: RoleFlags) -> Value {
 }
 
 /// Decode one `app.util.blob` payload for the supported backends.
-async fn decode_file_blob(
+pub(crate) async fn decode_file_blob(
     backend: FileDataBackend,
     data: Option<&[u8]>,
     storage_ref_id: Option<&str>,

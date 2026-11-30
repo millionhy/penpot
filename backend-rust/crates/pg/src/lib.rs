@@ -66,6 +66,7 @@ mod task;
 mod task_services;
 mod team;
 mod verify_token;
+mod viewer;
 mod webhook;
 mod webhook_store;
 

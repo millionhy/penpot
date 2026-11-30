@@ -68,13 +68,20 @@ const SQL_FILE_PROJECTS: &str = "SELECT id, project_id FROM file WHERE id = ANY(
 /// `sql:files-with-data` of `app.binfile.common`, folded to one live file.
 const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
         f.project_id, \
+        p.team_id, \
         (extract(epoch FROM f.created_at) * 1000)::bigint AS created_at_ms, \
         (extract(epoch FROM f.modified_at) * 1000)::bigint AS modified_at_ms, \
+        CASE WHEN f.deleted_at IS NULL THEN NULL \
+             ELSE (extract(epoch FROM f.deleted_at) * 1000)::bigint END AS deleted_at_ms, \
         f.name, \
         COALESCE(f.is_shared, false) AS is_shared, \
         COALESCE(f.has_media_trimmed, false) AS has_media_trimmed, \
         COALESCE(f.revn, 0)::bigint AS revn, \
         COALESCE(f.vern, 0) AS vern, \
+        f.version, \
+        CASE WHEN f.ignore_sync_until IS NULL THEN NULL \
+             ELSE (extract(epoch FROM f.ignore_sync_until) * 1000)::bigint END \
+             AS ignore_sync_until_ms, \
         COALESCE(f.comment_thread_seqn, 0)::bigint AS comment_thread_seqn, \
         f.features, \
         t.features AS team_features, \
@@ -392,13 +399,17 @@ impl FileStore for PgFileStore {
         Ok(Some(FileBundleRow {
             id: row.try_get("id").map_err(db::map_sqlx)?,
             project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
+            team_id: row.try_get("team_id").map_err(db::map_sqlx)?,
             created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
             modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+            deleted_at_ms: row.try_get("deleted_at_ms").map_err(db::map_sqlx)?,
             name: row.try_get("name").map_err(db::map_sqlx)?,
             is_shared: row.try_get("is_shared").map_err(db::map_sqlx)?,
             has_media_trimmed: row.try_get("has_media_trimmed").map_err(db::map_sqlx)?,
             revn: row.try_get("revn").map_err(db::map_sqlx)?,
             vern: row.try_get("vern").map_err(db::map_sqlx)?,
+            version: row.try_get("version").map_err(db::map_sqlx)?,
+            ignore_sync_until_ms: row.try_get("ignore_sync_until_ms").map_err(db::map_sqlx)?,
             comment_thread_seqn: row.try_get("comment_thread_seqn").map_err(db::map_sqlx)?,
             features: features.unwrap_or_default(),
             team_features: team_features.unwrap_or_default(),

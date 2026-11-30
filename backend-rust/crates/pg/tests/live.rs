@@ -23,6 +23,7 @@ use pg::{
 use rpc::auth::{AccessTokenStore, SessionStore};
 use rpc::commands::files::FileStore;
 use rpc::commands::projects::ProjectStore;
+use rpc::commands::viewer::{ViewerGrant, ViewerStore};
 use sqlx::Row;
 use storage::{
     Bucket, FsStore, ObjectStatus, StorageBackend, StorageGc, StorageMetadata, StorageObject,
@@ -1708,5 +1709,299 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
         .execute(database.pool())
         .await
         .expect("delete profile");
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end viewer read")]
+async fn viewer_permissions_members_and_library_rows() {
+    let database = database();
+    let owner = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let stranger = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let nested_library = Uuid::new_v4();
+    let share_a = Uuid::new_v4();
+    let share_b = Uuid::new_v4();
+    let page_a = Uuid::new_v4();
+    let font_id = Uuid::new_v4();
+    let font_variant = Uuid::new_v4();
+    let now_ms = Utc::now().timestamp_millis();
+    let blob = vec![0u8, 5, 0, 0, 0, 0, 1];
+
+    for (id, fullname) in [(owner, "owner"), (member, "member"), (stranger, "stranger")] {
+        sqlx::query(
+            "INSERT INTO profile (id, email, password, fullname) \
+             VALUES ($1, $2, '!', $3)",
+        )
+        .bind(id)
+        .bind(format!("rust-live-{id}@example.invalid"))
+        .bind(fullname)
+        .execute(database.pool())
+        .await
+        .expect("insert profile");
+    }
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-viewer')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query(
+        "INSERT INTO team_profile_rel \
+           (team_id, profile_id, is_owner, is_admin, can_edit) \
+         VALUES ($1, $2, true, true, true), ($1, $3, false, false, true)",
+    )
+    .bind(team)
+    .bind(owner)
+    .bind(member)
+    .execute(database.pool())
+    .await
+    .expect("insert team members");
+    sqlx::query(
+        "INSERT INTO project (id, team_id, name, created_at, modified_at) \
+         VALUES ($1, $2, 'Viewer', to_timestamp($3::bigint / 1000.0), \
+                 to_timestamp($3::bigint / 1000.0))",
+    )
+    .bind(project)
+    .bind(team)
+    .bind(now_ms)
+    .execute(database.pool())
+    .await
+    .expect("insert project");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, features, data) \
+         VALUES ($1, $2, 'Main', ARRAY['components/v2'], $3)",
+    )
+    .bind(file)
+    .bind(project)
+    .bind(blob.clone())
+    .execute(database.pool())
+    .await
+    .expect("insert file");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, features, data, is_shared, revn, vern) \
+         VALUES ($1, $2, 'Lib', ARRAY['components/v2'], $3, true, 7, 3)",
+    )
+    .bind(library)
+    .bind(project)
+    .bind(blob.clone())
+    .execute(database.pool())
+    .await
+    .expect("insert library");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, features, data, is_shared) \
+         VALUES ($1, $2, 'Nested', ARRAY['components/v2'], $3, true)",
+    )
+    .bind(nested_library)
+    .bind(project)
+    .bind(blob.clone())
+    .execute(database.pool())
+    .await
+    .expect("insert nested library");
+    sqlx::query(
+        "INSERT INTO file_library_rel (file_id, library_file_id) \
+         VALUES ($1, $2), ($2, $3)",
+    )
+    .bind(file)
+    .bind(library)
+    .bind(nested_library)
+    .execute(database.pool())
+    .await
+    .expect("link libraries");
+    sqlx::query(
+        "INSERT INTO file_library_sync (file_id, library_file_id, synced_at) \
+         VALUES ($1, $2, to_timestamp($3::bigint / 1000.0))",
+    )
+    .bind(file)
+    .bind(library)
+    .bind(now_ms)
+    .execute(database.pool())
+    .await
+    .expect("insert sync row");
+    sqlx::query(
+        "INSERT INTO share_link \
+           (id, file_id, owner_id, pages, who_comment, who_inspect) \
+         VALUES ($1, $2, $3, ARRAY[$4]::uuid[], 'team', 'team'), \
+                ($5, $2, $3, NULL, 'all', 'all')",
+    )
+    .bind(share_a)
+    .bind(file)
+    .bind(owner)
+    .bind(page_a)
+    .bind(share_b)
+    .execute(database.pool())
+    .await
+    .expect("insert share links");
+    sqlx::query(
+        "INSERT INTO team_font_variant \
+           (id, team_id, profile_id, font_id, font_family, font_weight, font_style) \
+         VALUES ($1, $2, $3, $4, 'Inter', 400, 'normal')",
+    )
+    .bind(font_variant)
+    .bind(team)
+    .bind(owner)
+    .bind(font_id)
+    .execute(database.pool())
+    .await
+    .expect("insert font variant");
+
+    let store = PgFileStore::new(database.clone());
+
+    let membership = store
+        .read_permissions(Some(owner), file, None)
+        .await
+        .expect("membership permissions")
+        .expect("owner grant");
+    assert!(membership.is_logged);
+    assert_eq!(
+        membership.grant,
+        ViewerGrant::Membership(rpc::commands::projects::RoleFlags {
+            is_owner: true,
+            is_admin: true,
+            can_edit: true,
+        })
+    );
+
+    let member_grant = store
+        .read_permissions(Some(member), file, None)
+        .await
+        .expect("member permissions")
+        .expect("member grant");
+    assert_eq!(
+        member_grant.grant,
+        ViewerGrant::Membership(rpc::commands::projects::RoleFlags {
+            is_owner: false,
+            is_admin: false,
+            can_edit: true,
+        })
+    );
+
+    assert!(
+        store
+            .read_permissions(Some(stranger), file, None)
+            .await
+            .expect("stranger permissions")
+            .is_none(),
+        "a profile outside the team has no grant"
+    );
+
+    let anonymous = store
+        .read_permissions(None, file, Some(share_a))
+        .await
+        .expect("share permissions")
+        .expect("share grant");
+    assert!(!anonymous.is_logged);
+    assert_eq!(
+        anonymous.grant,
+        ViewerGrant::ShareLink {
+            pages: vec![page_a],
+            who_comment: "team".to_owned(),
+            who_inspect: "team".to_owned(),
+        }
+    );
+
+    assert_eq!(
+        store
+            .read_permissions(Some(stranger), file, Some(share_a))
+            .await
+            .expect("logged share permissions"),
+        Some(rpc::commands::viewer::ViewerPermissions {
+            grant: ViewerGrant::ShareLink {
+                pages: vec![page_a],
+                who_comment: "team".to_owned(),
+                who_inspect: "team".to_owned(),
+            },
+            is_logged: true,
+        })
+    );
+
+    assert_eq!(
+        store
+            .read_permissions(Some(owner), file, Some(share_a))
+            .await
+            .expect("precedence"),
+        Some(membership),
+        "membership wins over a share link"
+    );
+
+    assert!(
+        store
+            .read_permissions(None, library, Some(share_a))
+            .await
+            .expect("cross-file share")
+            .is_none(),
+        "a share id for another file grants nothing"
+    );
+
+    let members = store.team_members(team).await.expect("members");
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0].profile_id, owner);
+    assert_eq!(
+        members[0].email,
+        format!("rust-live-{owner}@example.invalid")
+    );
+    assert!(members[0].is_owner && members[0].is_admin && members[0].can_edit);
+    assert_eq!(members[1].profile_id, member);
+    assert!(!members[1].is_owner && !members[1].is_admin && members[1].can_edit);
+    assert!(members.iter().all(|row| row.is_active));
+
+    let fonts = store.team_fonts(team).await.expect("fonts");
+    assert_eq!(fonts.len(), 1);
+    assert_eq!(fonts[0].id, font_variant);
+    assert_eq!(fonts[0].font_id, font_id);
+    assert_eq!(fonts[0].font_family, "Inter");
+    assert_eq!(fonts[0].font_weight, 400);
+    assert_eq!(fonts[0].font_style, "normal");
+
+    let links = store.share_links(file, None).await.expect("share links");
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].id, share_a);
+    assert_eq!(links[0].pages, vec![page_a]);
+    assert_eq!(links[0].owner_id, Some(owner));
+    assert_eq!(links[1].id, share_b);
+    assert!(links[1].pages.is_empty());
+    assert_eq!(links[1].who_comment, "all");
+
+    let only = store
+        .share_links(file, Some(share_b))
+        .await
+        .expect("one share link");
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].id, share_b);
+
+    assert!(
+        store
+            .share_links(library, Some(share_b))
+            .await
+            .expect("foreign share link")
+            .is_empty(),
+        "a share id is scoped to its file"
+    );
+
+    let libraries = store.file_libraries(file).await.expect("libraries");
+    assert_eq!(libraries.len(), 2);
+    let direct = libraries
+        .iter()
+        .find(|row| row.id == library)
+        .expect("direct library");
+    assert_eq!(direct.name, "Lib");
+    assert_eq!(direct.features, vec!["components/v2".to_owned()]);
+    assert_eq!(direct.revn, 7);
+    assert_eq!(direct.vern, 3);
+    assert!(direct.is_shared);
+    assert!(!direct.is_indirect);
+    assert_eq!(direct.synced_at_ms, Some(now_ms));
+    let nested = libraries
+        .iter()
+        .find(|row| row.id == nested_library)
+        .expect("nested library");
+    assert!(nested.is_indirect);
+    assert_eq!(nested.synced_at_ms, None);
+
+    delete_file_rows(&database, team, &[owner, member, stranger]).await;
     database.close().await;
 }

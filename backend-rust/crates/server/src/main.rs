@@ -6,7 +6,7 @@
 //! acceptance (`verify-token`), the M31 registration and email verification
 //! loop, the M32 password recovery flow, the M33 email-change flow, the M34
 //! comment slice, the M35 file opening reads, the M36 storage-backed file
-//! data reader, and the M37 conditional file read.
+//! data reader, the M37 conditional file read and the M39 viewer bundle.
 //!
 //! It wires the generic RPC router to PostgreSQL, reads the same token secret
 //! and cookie settings as the Clojure backend, and serves on port 6061 by
@@ -41,6 +41,7 @@ use rpc::commands::registration::{RegistrationCommands, RegistrationOptions};
 use rpc::commands::teams::TeamCommands;
 use rpc::commands::templates::TemplatesCommands;
 use rpc::commands::verify_token::VerifyTokenCommands;
+use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
 use rpc::{
     build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult, Options,
@@ -484,15 +485,16 @@ fn register_file_commands(
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
 ) {
-    FileCommands::new(
-        Arc::new(PgFileStore::new(database.clone())),
-        projects,
-        config.tenant(),
-        deletion_delay,
-    )
-    .with_blob_store(blob_store)
-    .with_enabled_features(config::enabled_features(config.flags()))
-    .register(registry);
+    let store = Arc::new(PgFileStore::new(database.clone()));
+    FileCommands::new(store.clone(), projects, config.tenant(), deletion_delay)
+        .with_blob_store(Arc::clone(&blob_store))
+        .with_enabled_features(config::enabled_features(config.flags()))
+        .register(registry);
+    let store: Arc<dyn ViewerStore> = store;
+    ViewerCommands::new(store)
+        .with_blob_store(blob_store)
+        .with_enabled_features(config::enabled_features(config.flags()))
+        .register(registry);
 }
 
 struct StorageFileBlobs {

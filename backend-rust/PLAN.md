@@ -1327,9 +1327,11 @@ complaint 判定、密码重置事务与两条改密邮件模板，并补上设�
 占用/静音/报告检查与确认信模板，M34 补了评论线程/评论的读写、状态与
 位置更新、删除和评论参与者查询，M35 补了只读 `crates/fdata` 与
 `get-file`/`get-file-fragment` 的文件打开纵切，M36 补了对象存储读取，
-M37 补了 ETag/304，M38 补了团队、客户端与文件的 feature 兼容检查。
-下一步可接老客户端 pointer/objects-map realize、share-link 访问或
-文件写入等纵切。
+M37 补了 ETag/304，M38 补了团队、客户端与文件的 feature 兼容检查，
+M39 补了 `get-view-only-bundle`：成员与匿名 share-link 两条读路径、
+九个键的信封、分享链接页面过滤与邮箱脱敏、顶层指针 realize 与
+链接库组件裁剪。下一步可接 objects-map 老形态 realize、文件写入
+或团队搜索等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

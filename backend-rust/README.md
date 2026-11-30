@@ -16,7 +16,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 `verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环、M33 资料邮箱
 变更闭环、M34 文件评论纵切、M35 文件打开只读纵切、M36 storage 文件
 数据读取、M37 文件 ETag/304、M38 文件 feature 兼容检查完成
-（2026-11-30）。**
+（2026-11-30），M39 只读查看器纵切完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -354,7 +354,18 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `file-in-components-v1`。客户端可省略 frontend-only 与
   backend-only feature。配置 crate 的 feature 分区表和团队并集也有
   CLJC 源码对齐测试。
-- 执行计划：`PLAN.md`（里程碑 M0–M38、已核对的契约事实、风险、红线）
+- M39 完成：只读查看器纵切。公开 `get-view-only-bundle` 支持
+  团队成员与匿名 share-link 两种读路径，先查文件成员关系再按
+  `(share-id, file-id)` 查分享链接；回 `users`、`profiles`、
+  `fonts`、`project`、`share-links`、`libraries`、`file`、`team`、
+  `permissions` 九个键。分享链接路径只回当前链接，主文件页面按
+  `pages` 过滤，成员邮箱脱敏，`permissions` 与 `team.permissions`
+  带 `in-team`，链接库只保留实例引用到的组件。分享链接路径先
+  realize `pages-index`/`components` 顶层指针，再按 main instance
+  子树递归收集组件引用。rpc 路由 5 条 + pg live 1 条（`#[ignore]`，
+  本机 5433 未监听，只做编译校验）；fmt/clippy 全绿。已知偏差：
+  objects-map 老形态与 `get-file`/`get-file-fragment` 复用未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M39、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

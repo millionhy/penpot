@@ -4831,6 +4831,40 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.137 本轮（2026-11-30，第一百三十六批：backend-rust M39 只读查看器纵切）
+
+- 目标：接上公开 `get-view-only-bundle`，让团队成员与匿名
+  share-link 两种读路径拿到同一形状的信封。
+- 命令与权限：参数为 `file-id`（必填）、`share-id`、`features`；
+  新增独立 `ViewerStore`，先查文件成员关系，再按
+  `(share-id, file-id)` 复合条件查分享链接，顺序同
+  `get-file-permissions`。拿别的文件的 share id 回 `object-not-found`。
+- 信封：`users`、`profiles`、`fonts`、`project`、`share-links`、
+  `libraries`、`file`、`team`、`permissions` 九个顶层键。成员路径
+  回完整成员、全部分享链接与完整链接库；分享链接路径只回当前
+  链接，主文件页面按 `pages` 过滤，成员邮箱脱敏，顶层
+  `permissions` 与 `team.permissions` 都带 `in-team`，链接库
+  清空页面、只保留主文件实例引用到的组件。
+- 指针与裁剪：分享链接路径先 realize 主文件与链接库的
+  `pages-index`、`components` 顶层指针，再按 main instance 子树
+  收集组件引用并递归跟随嵌套组件，最后裁掉未用组件。
+- 接线：`PgFileStore` 同时实现 `ViewerStore`；SQL 覆盖项目、
+  团队、成员、字体、分享链接、递归链接库与 fragment；`server`
+  复用同一个 `PgFileStore` 与 blob store 注册 `ViewerCommands`。
+  M38 的团队、客户端与文件 feature 检查在解码 blob 前执行。
+- 测试：rpc 路由 5 条（匿名 404、成员完整信封九键、分享链接
+  页面过滤/邮箱脱敏/单链接/链接库裁剪、跨文件 share id、
+  feature 不匹配）；pg live 1 条 `#[ignore]` 覆盖成员与分享
+  链接权限、跨文件拒绝、成员/字体/分享链接/链接库映射。
+  backend-rust workspace 全绿，fmt 与 clippy（all targets,
+  `-D warnings`）通过；本机 5433 未监听，live 用例只做编译校验。
+- 已知偏差：objects-map 老形态未 realize；`get-file` 与
+  `get-file-fragment` 未复用这组信封逻辑；分享链接路径的
+  团队权限只读 `in-team`，不回组织级成员关系。
+- 提交：未提交（等用户明确要求）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

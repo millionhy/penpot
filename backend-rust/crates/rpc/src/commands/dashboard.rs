@@ -501,7 +501,7 @@ fn search_file_map(row: &SearchFileRow) -> Value {
     ])
 }
 
-fn font_variant_map(row: &FontVariantRow) -> Value {
+pub(crate) fn font_variant_map(row: &FontVariantRow) -> Value {
     Value::map([
         (Value::kw("id"), Value::Uuid(row.id)),
         (Value::kw("team-id"), Value::Uuid(row.team_id)),
@@ -545,7 +545,7 @@ fn font_variant_map(row: &FontVariantRow) -> Value {
     ])
 }
 
-fn team_member_map(row: &TeamMemberRow) -> Value {
+pub(crate) fn team_member_map(row: &TeamMemberRow) -> Value {
     Value::map([
         (Value::kw("id"), Value::Uuid(row.id)),
         (Value::kw("team-id"), Value::Uuid(row.team_id)),

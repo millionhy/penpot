@@ -17,6 +17,7 @@ pub mod registration;
 pub mod teams;
 pub mod templates;
 pub mod verify_token;
+pub mod viewer;
 pub mod webhooks;
 
 /// Longest one-shot token accepted by the commands that mint their own
