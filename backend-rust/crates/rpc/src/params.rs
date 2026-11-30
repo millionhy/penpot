@@ -278,6 +278,11 @@ fn coerce(kind: &ParamKind, value: &Value) -> Result<Value, String> {
         },
         ParamKind::Instant => match value {
             Value::Instant(milliseconds) => Ok(Value::Instant(*milliseconds)),
+            // `ct/schema:inst` has `:decode/string inst`, so query-string
+            // callers may pass an RFC 3339 instant instead of a Transit one.
+            Value::Str(text) => chrono::DateTime::parse_from_rfc3339(text.trim())
+                .map(|instant| Value::Instant(instant.timestamp_millis()))
+                .map_err(|error| format!("expected an instant: {error}")),
             _ => Err("expected an instant".to_owned()),
         },
         ParamKind::Bool => match value {

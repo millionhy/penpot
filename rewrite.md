@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.204 本轮（2026-12-01，第二百零三批：backend-rust M106 错误报告浏览）
+
+- 目标：补 `get-error-reports` 与 `get-error-report`，让运维查询脱离
+  Java 后端。
+- 鉴权：两条命令都只接受 Access Token，要求 `error-reports:read`；
+  会话 cookie 回 `token-auth-required`。
+- 列表：`since`/`since-id`、`until`、`limit`（1–200，缺省 50）、
+  `source`（名字映射 1–5，未知名字忽略）、`profile-id`、`kind`、
+  `tenant`、`version` 与 `hint`（ILIKE）全部下推 SQL；按
+  `(created_at, id)` 升序，SQL 多取一行判断下一页，返回
+  `next-since`/`next-id`。
+- 详情：按 id 读原始 Transit content，按 Clojure 的
+  `merge → source->name → (assoc :kind (or kind origin)) →
+  (assoc :version content-version) → without-nils` 合成；缺行回
+  `not-found/report-not-found`。
+- 参数：`ParamKind::Instant` 现在也接受 RFC 3339 字符串，与
+  `ct/schema:inst` 的 `:decode/string` 一致，GET 游标可直接传 ISO
+  时间。
+- 装配：`pg::PgErrorReportStore` 读 `server_error_report`，server 注册
+  两条命令并打印路由。
+- 测试：rpc 8 条路由 + 2 条命令内单测 + pg 1 条 `#[ignore]` live；
+  workspace 1071 passed + 70 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。live 用例因本机未设
+  `PENPOT_TEST_DATABASE_URL` 未跑。
+- 已知偏差：`climit` 未接；详情内容不是合法 Transit 时回
+  `internal/invalid-error-report-content`，Clojure 直接抛解码异常。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.203 本轮（2026-12-01，第二百零二批：backend-rust M105 恢复文件快照）
 
 - 目标：补 `restore-file-snapshot`，让“恢复此版本”脱离 Java 后端。

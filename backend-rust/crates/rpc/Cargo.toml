@@ -12,6 +12,7 @@ async-trait.workspace = true
 axum = { workspace = true, features = ["tokio", "http1"] }
 base64.workspace = true
 blake2.workspace = true
+chrono.workspace = true
 config = { path = "../config" }
 errors = { path = "../errors" }
 fdata = { path = "../fdata" }

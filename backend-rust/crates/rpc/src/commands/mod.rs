@@ -10,6 +10,7 @@ pub mod comments;
 pub mod dashboard;
 pub mod email_change;
 pub mod environment;
+pub mod error_reports;
 pub mod feedback;
 pub mod file_create;
 pub mod files;

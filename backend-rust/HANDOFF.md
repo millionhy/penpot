@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.203 为 M105 恢复文件快照；§7.202 为 M104 创建文件快照 |
+| 最新记录 | §7.204 为 M106 错误报告浏览；§7.203 为 M105 恢复文件快照 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -159,6 +159,8 @@
 | 阶段 B（M104） | **M104 ✅（2026-12-01）**：`create-file-snapshot`。编辑权限 → `file_bundle` → 两份 live user 快照配额（`max-quote-reached` 带 target/quote/count）→ 解码并 realize → `fdata::encode` → 单事务写 `file_change` 与 `file_data`（`type = snapshot`、`backend = db`）。缺省 label 为 `snapshot-<毫秒时间>`；server 装配两条配额键。rpc 6 条路由 + 2 条标签单测 + pg 1 条 `#[ignore]` live；workspace 1056 passed + 68 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.202。已知偏差：`usage_quote` 档位覆盖、`file.migrations` 来源与 `session_id` 未接；配额计数同时看两列，Clojure 只数 `file_change.data`；live 未跑 |
 
 | 阶段 B（M105） | **M105 ✅（2026-12-01）**：`restore-file-snapshot`。先写 system 备份快照（`deleted_at = now + deletion-delay`），再在单事务 `FOR UPDATE` 锁文件并比对 revn（`conflict/file-modified`，缺行 `file-locked`）、复查快照可见、upsert 主 `file_data`、更新 file 行（revn+1、vern、version、features、`has_media_trimmed = false`）、标删两类缩略图，提交后广播 `file-restored`。rpc 4 条路由 + pg 1 条 `#[ignore]` live；workspace 1060 passed + 69 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.203。已知偏差：消息无 `session-id`、缩略图未 touch 存储、团队档位删除延迟未接、备份/主数据固定 `backend = db`、备份存 realize 后数据、`climit` 未接；live 未跑 |
+
+| 阶段 B（M106） | **M106 ✅（2026-12-01）**：`get-error-reports`/`get-error-report`。两条命令只接受 Access Token，要求 `error-reports:read`；列表按 `(created_at, id)` 游标分页，`source`/`profile-id`/`kind`/`tenant`/`version`/`hint` 与 since/until 全部下推 `server_error_report`，多取一行判定 `next-since`/`next-id`；详情读原始 Transit content，按 `merge → source->name → kind=or(kind,origin) → version` 合成，缺行回 `not-found/report-not-found`。`ParamKind::Instant` 兼容 RFC 3339 字符串。rpc 8 条路由 + 2 条命令内单测 + pg 1 条 `#[ignore]` live；workspace 1071 passed + 70 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.204。已知偏差：`climit` 未接；非法 Transit content 回 `internal/invalid-error-report-content`；live 未跑 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

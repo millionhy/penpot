@@ -260,6 +260,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M105 已有：`restore-file-snapshot`。先写 system 备份快照，再在单事务
   锁文件、比对 revn、替换主数据、更新 file 行并标删两类缩略图；提交后
   向文件 topic 广播 `file-restored`。
+- M106 已有：`get-error-reports`/`get-error-report`。两条命令只接受
+  Access Token 且要求 `error-reports:read`；列表按
+  `(created_at, id)` 游标分页，`source`、`profile-id`、`kind`、
+  `tenant`、`version`、`hint` 与时间窗全部下推 SQL；详情读原始
+  Transit content 后按 Clojure 的合并规则回 `kind`（缺省取
+  `origin`）与 `version`。GET 的 `since`/`until` 支持 RFC 3339。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

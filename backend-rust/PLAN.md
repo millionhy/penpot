@@ -1500,7 +1500,12 @@ stored ZIP 写入器打包，存 `tempfile` 桶 30 分钟并回
 缺省 label 为 `snapshot-<毫秒时间>`。下一步补快照恢复；
 `clone-template` 仍依赖 binfile。M105 补了 `restore-file-snapshot`：
 先写一份 system 备份快照，再在单事务里锁文件、比对 revn、替换主数据
-并标删两类缩略图，提交后广播 `file-restored`。下一步转向
+并标删两类缩略图，提交后广播 `file-restored`。M106 补了
+`get-error-reports`/`get-error-report`：只接受带
+`error-reports:read` 的 Access Token，列表按 `(created_at, id)`
+游标分页并把过滤条件下推 `server_error_report`，详情读原始 Transit
+content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
+同时接受 RFC 3339 字符串，GET 游标可直接传 ISO 时间。下一步转向
 `update-file` 与 binfile 依赖；`clone-template` 仍依赖 binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
