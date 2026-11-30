@@ -1182,6 +1182,19 @@ async fn file_writes_round_trip_and_enqueue_the_delete_task() {
     .expect("relation probe");
     assert_eq!(rels, 1, "a same-team move keeps the library link");
 
+    let consumer_counts = store
+        .file_library_counts(consumer)
+        .await
+        .expect("consumer library counts");
+    assert_eq!(consumer_counts.library_count, 1);
+    assert_eq!(consumer_counts.referenced_by_count, 0);
+    let library_counts = store
+        .file_library_counts(library)
+        .await
+        .expect("library reference counts");
+    assert_eq!(library_counts.library_count, 0);
+    assert_eq!(library_counts.referenced_by_count, 1);
+
     assert!(store.file_info(file).await.expect("file info").is_some());
 
     let deleted_at_ms = now_ms + 7 * 24 * 3600 * 1000;

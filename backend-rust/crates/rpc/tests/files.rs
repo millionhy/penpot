@@ -14,8 +14,8 @@ use rpc::commands::auth::{
 };
 use rpc::commands::files::{
     DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileEtagRow,
-    FileFragmentRow, FileInfoRow, FileProjectRow, FileStore, LibraryRow, RenamedFile,
-    FILE_NAME_MAX,
+    FileFragmentRow, FileInfoRow, FileLibraryCounts, FileProjectRow, FileStore, LibraryRow,
+    RenamedFile, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{LibraryCommands, LibraryReferenceRow, LibraryStore};
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
@@ -152,6 +152,7 @@ struct Files {
     fragment: Option<FileFragmentRow>,
     extra_fragments: Arc<BTreeMap<(Uuid, Uuid), FileFragmentRow>>,
     share_links: Vec<(Uuid, Uuid, Vec<Uuid>)>,
+    library_counts: FileLibraryCounts,
     libraries: Vec<LibraryRow>,
     library_references: Vec<LibraryReferenceRow>,
     library_usage: i64,
@@ -207,6 +208,7 @@ impl Files {
             fragment: None,
             extra_fragments: Arc::new(BTreeMap::new()),
             share_links: Vec::new(),
+            library_counts: FileLibraryCounts::default(),
             libraries: Vec::new(),
             library_references: Vec::new(),
             library_usage: 0,
@@ -342,6 +344,10 @@ impl FileStore for Files {
             .iter()
             .find(|(id, file, _)| *id == share_id && *file == file_id)
             .map(|(_, _, pages)| pages.clone()))
+    }
+
+    async fn file_library_counts(&self, _file_id: Uuid) -> Result<FileLibraryCounts, Cause> {
+        Ok(self.library_counts)
     }
 
     async fn team_deleted_files(
@@ -1334,6 +1340,79 @@ fn feature_set(features: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
+fn shape(shape_type: &str) -> Value {
+    Value::map([(Value::kw("type"), Value::kw(shape_type))])
+}
+
+fn resource_map(ids: &[u128]) -> Value {
+    Value::map(
+        ids.iter()
+            .map(|id| (Value::Uuid(Uuid::from_u128(*id)), Value::map([]))),
+    )
+}
+
+fn stats_files() -> Files {
+    let fragment = Uuid::from_u128(180);
+    let page_a = Uuid::from_u128(181);
+    let page_b = Uuid::from_u128(182);
+    let pages = Value::map([
+        (
+            Value::Uuid(page_a),
+            Value::map([(
+                Value::kw("objects"),
+                Value::ObjectsMap(
+                    [
+                        (Value::Uuid(Uuid::nil()), shape("frame")),
+                        (Value::Uuid(Uuid::from_u128(183)), shape("rect")),
+                        (Value::Uuid(Uuid::from_u128(184)), shape("frame")),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+            )]),
+        ),
+        (
+            Value::Uuid(page_b),
+            Value::map([(
+                Value::kw("objects"),
+                Value::map([(Value::Uuid(Uuid::from_u128(191)), shape("frame"))]),
+            )]),
+        ),
+    ]);
+    let data = Value::map([
+        (
+            Value::kw("pages-index"),
+            Value::Pointer {
+                id: Box::new(Value::Uuid(fragment)),
+                meta: None,
+            },
+        ),
+        (Value::kw("components"), resource_map(&[185, 186])),
+        (Value::kw("deleted-components"), resource_map(&[187])),
+        (Value::kw("colors"), resource_map(&[188, 189])),
+        (Value::kw("typographies"), resource_map(&[190])),
+    ]);
+
+    let mut files = Files::editor();
+    files.library_counts = FileLibraryCounts {
+        library_count: 4,
+        referenced_by_count: 5,
+    };
+    files.bundle = Some(bundle_row(FileDataBackend::Db, Some(blob_value(&data))));
+    files.extra_fragments = Arc::new(BTreeMap::from([(
+        (FILE_A, fragment),
+        FileFragmentRow {
+            id: fragment,
+            file_id: FILE_A,
+            created_at_ms: NOW - 500,
+            backend: FileDataBackend::Db,
+            data: Some(blob_value(&pages)),
+            storage_ref_id: None,
+        },
+    )]));
+    files
+}
+
 #[tokio::test]
 async fn get_file_requires_a_session() {
     let files = Files::editor();
@@ -1345,6 +1424,109 @@ async fn get_file_requires_a_session() {
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(code(&body(response).await), Some("authentication-required"));
+}
+
+#[tokio::test]
+async fn get_file_stats_counts_the_realized_file_and_library_links() {
+    let router = app(stats_files(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-stats",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let stats = body(response).await;
+    assert_eq!(
+        stats.get_kw("file-id").and_then(Value::as_uuid),
+        Some(FILE_A)
+    );
+    assert_eq!(stats.get_kw("page-count").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        stats.get_kw("component-count").and_then(Value::as_i64),
+        Some(2)
+    );
+    assert_eq!(
+        stats
+            .get_kw("deleted-component-count")
+            .and_then(Value::as_i64),
+        Some(1)
+    );
+    assert_eq!(stats.get_kw("color-count").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        stats.get_kw("typography-count").and_then(Value::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        stats.get_kw("library-count").and_then(Value::as_i64),
+        Some(4)
+    );
+    assert_eq!(
+        stats.get_kw("referenced-by-count").and_then(Value::as_i64),
+        Some(5)
+    );
+    assert_eq!(stats.get_kw("revn").and_then(Value::as_i64), Some(7));
+    assert_eq!(
+        stats.get_kw("updated-at").and_then(Value::as_i64),
+        Some(NOW - 1_000)
+    );
+
+    let shape_counts = stats
+        .get_kw("shape-counts")
+        .and_then(Value::as_map)
+        .expect("shape counts");
+    assert_eq!(
+        shape_counts.get_kw("total").and_then(Value::as_i64),
+        Some(3)
+    );
+    let by_type = shape_counts
+        .get_kw("by-type")
+        .and_then(Value::as_map)
+        .expect("shape types");
+    assert_eq!(
+        by_type.get(&Value::kw("rect")).and_then(Value::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        by_type.get(&Value::kw("frame")).and_then(Value::as_i64),
+        Some(2)
+    );
+}
+
+#[tokio::test]
+async fn get_file_stats_requires_a_session_and_hides_a_foreign_file() {
+    let mut files = Files::editor();
+    let router = app(files.clone(), Projects::same_team());
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-stats",
+            None,
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-stats",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
 }
 
 #[tokio::test]

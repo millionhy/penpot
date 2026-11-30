@@ -46,6 +46,7 @@ use crate::response::{CommandResult, SseEvent};
 
 use super::projects::{ProjectStore, RoleFlags};
 use super::realize::{self, PointerLoader};
+use super::stats;
 use super::{authentication_required, cause, not_found, params_validation};
 
 /// File migrations are outside this slice. Keep the `ETag` stable across
@@ -199,6 +200,13 @@ pub struct DeletedFileRow {
     pub team_id: Uuid,
 }
 
+/// `sql:file-stats-library-counts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileLibraryCounts {
+    pub library_count: i64,
+    pub referenced_by_count: i64,
+}
+
 /// File permission reads plus metadata writes and the team trash.
 #[async_trait]
 pub trait FileStore: Send + Sync {
@@ -263,6 +271,9 @@ pub trait FileStore: Send + Sync {
         share_id: Uuid,
         file_id: Uuid,
     ) -> Result<Option<Vec<Uuid>>, Cause>;
+
+    /// Inbound and outbound library counts of one file.
+    async fn file_library_counts(&self, file_id: Uuid) -> Result<FileLibraryCounts, Cause>;
 
     /// Soft-deleted files in a team, including files under a soft-deleted
     /// project. Rows follow `sql:team-deleted-files`.
@@ -506,6 +517,18 @@ impl FileCommands {
                 ParamSpec::optional("object-id", ParamKind::Any),
                 ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
             ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let blob_store = self.blob_store.clone();
+        registry.register(
+            Command::new("get-file-stats", move |ctx| {
+                get_file_stats(Arc::clone(&store), blob_store.clone(), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "id",
+                ParamKind::Uuid,
+            )])),
         );
     }
 }
@@ -857,6 +880,66 @@ fn get_file_fragment(
             (Value::kw("file-id"), Value::Uuid(row.file_id)),
             (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
             (Value::kw("data"), data),
+        ])))
+    })
+}
+
+fn get_file_stats(
+    store: Arc<dyn FileStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "id")?;
+        if store.file_permissions(profile_id, file_id).await?.is_none() {
+            return Err(not_found());
+        }
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let data = decode_file_blob(
+            row.backend,
+            row.data.as_deref(),
+            row.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
+        let loader = FilePointers {
+            store: store.as_ref(),
+            blob_store: blob_store.as_deref(),
+            file_id,
+        };
+        let data = realize::realize_pointers(data, &loader).await?;
+        let stats = stats::calc_file_stats(&data).ok_or_else(corrupt_file_data)?;
+        let libraries = store.file_library_counts(file_id).await?;
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("file-id"), Value::Uuid(file_id)),
+            (Value::kw("page-count"), Value::Integer(stats.page_count)),
+            (Value::kw("shape-counts"), stats.shape_counts_value()),
+            (
+                Value::kw("component-count"),
+                Value::Integer(stats.component_count),
+            ),
+            (
+                Value::kw("deleted-component-count"),
+                Value::Integer(stats.deleted_component_count),
+            ),
+            (Value::kw("color-count"), Value::Integer(stats.color_count)),
+            (
+                Value::kw("typography-count"),
+                Value::Integer(stats.typography_count),
+            ),
+            (
+                Value::kw("library-count"),
+                Value::Integer(libraries.library_count),
+            ),
+            (
+                Value::kw("referenced-by-count"),
+                Value::Integer(libraries.referenced_by_count),
+            ),
+            (Value::kw("revn"), Value::Integer(row.revn)),
+            (Value::kw("updated-at"), Value::Instant(row.modified_at_ms)),
         ])))
     })
 }

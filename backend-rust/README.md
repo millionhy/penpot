@@ -18,8 +18,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 数据读取、M37 文件 ETag/304、M38 文件 feature 兼容检查完成
 （2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize、M41
 主模块环境与 `logout` 探针、M42 分享链接写操作、M43 页面读取与分享
-链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作
-完成（2026-11-30）。**
+链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
+文件统计完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -413,7 +413,13 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `unlink-file-from-library` 与 `update-file-library-sync-status` 各自回
   204。rpc 5 条 + `libraries_live` 扩展（`#[ignore]`）。fmt/clippy 全绿。
   已知偏差：审计/webhook、`set-file-shared` 与 ignore-sync 未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M45、已核对的契约事实、风险、红线）
+- M46 完成：文件统计。`get-file-stats` 需登录与文件读关系，读取
+  `file_bundle` 后支持三种数据后端，先还原指针页面再统计页面、图形
+  （跳过根对象）、组件、颜色、字体与双向库引用计数；纯函数在
+  `commands/stats.rs`，库计数接真实 PG。stats 2 条 + rpc 2 条 +
+  `files_live` 扩展（`#[ignore]`）。fmt/clippy 全绿。已知偏差：
+  bundle 与库计数分两次读，文件迁移与审计/webhook 未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M46、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

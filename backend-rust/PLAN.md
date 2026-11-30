@@ -1338,9 +1338,9 @@ cookie 清空、`get-project` 与 `get-team` 的完整行读取，M42 补了
 `get-page`（首页/指定页、pointer 页解码、去缩略图、object 子树裁剪）
 与 `get-file-fragment` 的分享链接作用域，M44 补了四条文件库只读命令
 （库列表、引用、usage 与 `has-file-libraries`），M45 补了库关联写操作
-（link/unlink 与同步状态，含同团队和环依赖校验）。下一步可接
-`get-file-summary`、`get-file-stats`、`set-file-shared` 或 `update-file`
-等纵切。
+（link/unlink 与同步状态，含同团队和环依赖校验），M46 补了
+`get-file-stats`（pointer 页面还原、图形分类计数与双向库引用计数）。
+下一步接 `get-file-summary`、`set-file-shared` 或 `update-file` 等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

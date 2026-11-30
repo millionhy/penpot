@@ -5035,6 +5035,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.144 本轮（2026-11-30，第一百四十三批：backend-rust M46 文件统计）
+
+- 目标：承接 `get-file-stats`，一次返回页面、图形、组件、颜色、字体与
+  双向库引用计数，避免只取指标时拉整份 `get-file`。
+- 纯函数：新增 `commands/stats.rs`，按 `calc-file-stats` 走
+  `pages-index`；页面数取索引长度，图形总数跳过顶层根对象
+  `Uuid::nil()`，`by-type` 只统计带 keyword `type` 的图形；
+  components/deleted-components/colors/typographies 按容器长度计数。
+- 命令：`get-file-stats` 参数为 `id`，需登录与文件读关系；读取
+  `file_bundle` 后支持 `db`/`legacy-db`/`storage` 三种后端，并用
+  `FilePointers` 还原顶层指针和 `pages-index` 每页指针，再做统计。
+  响应回 `file-id`、`revn`、`updated-at` 与完整计数。`PgFileStore`
+  新增 `file_library_counts`，SQL 与 Clojure 的
+  `sql:file-stats-library-counts` 一致，排除软删库文件。
+- 测试：stats 纯函数 2 条；rpc 2 条（pointer 页面还原与完整计数、
+  未登录/无关系隐藏）；`files_live` 扩展消费方与库方的双向计数断言
+  （`#[ignore]`）。backend-rust workspace 798 passed + 47 ignored；
+  fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：bundle 与库计数分两次读，未包进 Clojure 命令级事务；
+  文件迁移与审计/webhook 仍未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

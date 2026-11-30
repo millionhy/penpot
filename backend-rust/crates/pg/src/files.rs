@@ -22,7 +22,7 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
     DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow,
-    FileProjectRow, FileStore, RenamedFile,
+    FileLibraryCounts, FileProjectRow, FileStore, RenamedFile,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::shares::ShareStore;
@@ -133,6 +133,21 @@ const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
     AND id = $2 \
     AND type = 'fragment' \
     AND deleted_at IS NULL";
+
+/// `sql:file-stats-library-counts`.
+const SQL_FILE_STATS_LIBRARY_COUNTS: &str = "SELECT \
+        (SELECT COUNT(*) \
+           FROM file_library_rel AS flr \
+           JOIN file AS fl ON (fl.id = flr.library_file_id) \
+          WHERE flr.file_id = $1 \
+            AND (fl.deleted_at IS NULL OR fl.deleted_at > now())) \
+            AS library_count, \
+        (SELECT COUNT(*) \
+           FROM file_library_rel AS flr \
+           JOIN file AS fl ON (fl.id = flr.file_id) \
+          WHERE flr.library_file_id = $1 \
+            AND (fl.deleted_at IS NULL OR fl.deleted_at > now())) \
+            AS referenced_by_count";
 
 /// `sql:move-files`.
 const SQL_MOVE_FILES: &str = "UPDATE file SET project_id = $1 WHERE id = ANY($2)";
@@ -477,6 +492,18 @@ impl FileStore for PgFileStore {
         };
         let pages: Option<Vec<Uuid>> = row.try_get("pages").map_err(db::map_sqlx)?;
         Ok(Some(pages.unwrap_or_default()))
+    }
+
+    async fn file_library_counts(&self, file_id: Uuid) -> Result<FileLibraryCounts, Cause> {
+        let row = sqlx::query(SQL_FILE_STATS_LIBRARY_COUNTS)
+            .bind(file_id)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(FileLibraryCounts {
+            library_count: row.try_get("library_count").map_err(db::map_sqlx)?,
+            referenced_by_count: row.try_get("referenced_by_count").map_err(db::map_sqlx)?,
+        })
     }
 
     async fn team_deleted_files(
