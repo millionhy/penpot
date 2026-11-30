@@ -14,8 +14,8 @@ use db::Database;
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
 use pg::{
-    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgFileGcScheduler, PgObjectsGc,
-    PgSessionGc, PgStorageGcRepository, PgStorageGcTasks, PgTaskRepository, PgTasksGc,
+    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgFileGc, PgFileGcScheduler,
+    PgObjectsGc, PgSessionGc, PgStorageGcRepository, PgStorageGcTasks, PgTaskRepository, PgTasksGc,
     PgTelemetryTasks, PgWebhookRunner,
 };
 use session::CookiePolicy;
@@ -112,6 +112,7 @@ async fn task_services(
         telemetry_excluded: config.telemetry_excluded(),
         demo_purge: Arc::new(PgDemoPurge::new(database.clone(), tenant.to_owned())),
         file_gc_scheduler: Arc::new(PgFileGcScheduler::new(database.clone(), tenant.to_owned())),
+        file_gc: Arc::new(PgFileGc::new(database.clone())),
         file_clean_delay: config
             .duration("file-clean-delay")
             .unwrap_or_else(|| Duration::from_hours(48)),

@@ -31,8 +31,8 @@ pub const TASK_FILE_GC: &str = "file-gc";
 /// Enqueue `file-gc` for every idle file.
 pub const TASK_FILE_GC_SCHEDULER: &str = "file-gc-scheduler";
 
-/// Handlers that do not require the Fressian file-data layer.
-pub const PENPOT_TASK_NAMES: [&str; 14] = [
+/// Task names owned by the Rust worker.
+pub const PENPOT_TASK_NAMES: [&str; 15] = [
     TASK_SENDMAIL,
     TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
@@ -46,6 +46,7 @@ pub const PENPOT_TASK_NAMES: [&str; 14] = [
     TASK_AUDIT_LOG_GC,
     TASK_TELEMETRY,
     TASK_DEMO_PURGE,
+    TASK_FILE_GC,
     TASK_FILE_GC_SCHEDULER,
 ];
 

@@ -116,6 +116,8 @@
 
 | 阶段 B（M83） | **M83 ✅（2026-12-01）**：`file-gc-scheduler`。`worker::file_gc` 新增调度 trait 与处理器，读 `min-age` 属性或装配阈值；`PgFileGcScheduler` 按 Clojure 原查询 `FOR UPDATE OF f SKIP LOCKED` 取闲置文件，逐行入队 `file-gc`（优先级 10、0 次重试、延迟 10 秒）。cron 每天 02:00 注册，任务名表扩到 14 条；`file-clean-delay` 提为已知键（默认 `2d`）；`WorkerRuntime` 抽出 `task_services` 装配。worker 4 条新测试；workspace 951 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.181。已知偏差：`file-gc` 处理器待下一批，未跑 PG live |
 
+| 阶段 B（M84） | **M84 ✅（2026-12-01）**：`file-gc` 处理器。`FileGcTasks`/`FileGcHandler` 转发 `file-id` 与 `revn`；`PgFileGc` 单事务锁文件，`revn` 不符或文件已删即跳过。按 Clojure 口径汇总当前数据与全部快照的媒体引用，再标删 `file_media_object` 未用行、`file_thumbnail` 旧版本、`file_tagged_object_thumbnail` 未引用帧，最后置 `has_media_trimmed` 并更新 `modified_at`。storage 后端或缺内联数据时整次跳过。worker 2 条 + pg 3 条新测试；workspace 956 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.182。已知偏差：binfile 清理、已删组件、`file_data` 分片未移植，未跑真实 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

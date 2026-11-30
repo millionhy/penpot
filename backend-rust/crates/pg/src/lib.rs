@@ -90,7 +90,7 @@ pub use dashboard::PgDashboardStore;
 pub use delete_object::PgDeleteObject;
 pub use demo::PgDemoPurge;
 pub use email_change::PgEmailChangeStore;
-pub use file_gc::PgFileGcScheduler;
+pub use file_gc::{PgFileGc, PgFileGcScheduler};
 pub use files::PgFileStore;
 pub use invitation::PgInvitationStore;
 pub use objects_gc::PgObjectsGc;

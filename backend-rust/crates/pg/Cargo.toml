@@ -13,6 +13,7 @@ base64.workspace = true
 chrono.workspace = true
 db = { path = "../db" }
 errors = { path = "../errors" }
+fdata = { path = "../fdata" }
 httpclient = { path = "../httpclient" }
 password = { path = "../password" }
 rpc = { path = "../rpc" }

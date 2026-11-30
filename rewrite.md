@@ -6005,6 +6005,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.182 本轮（2026-12-01，第一百八十一批：backend-rust M84 file-gc 处理器）
+
+- 目标：补 `app/tasks/file_gc.clj` 的清理主体。
+- worker：新增 `FileGcTasks` 与 `FileGcHandler`。处理器要求 `file-id`
+  为 UUID，`revn` 可选；服务返回是否真的清理了该文件。
+- PG：`PgFileGc` 在单事务里 `FOR UPDATE OF f` 锁文件；`revn` 与任务
+  属性不一致、文件已删或不存在时直接跳过。数据按 `file_data.backend`
+  选择 `file.data` 或 `file_data.data`，用 `fdata::decode` 解码。
+- 媒体集合按 Clojure `collect-used-media` 的口径汇总：页面与组件的
+  每个 shape 取 `fill-image`、`metadata`、`fills[].fill-image`、
+  `strokes[].stroke-image` 与 `content` 子树的 `fills`，再加
+  `media` 的键。快照数据（含已删快照）也参与汇总，避免误删仍被
+  快照引用的媒体。
+- 清理：`file_media_object` 中标删不在集合内的行；`file_thumbnail`
+  标删 `revn` 小于当前版本的行；`file_tagged_object_thumbnail` 按
+  页面帧对象格式 `<file>/<page>/<frame>/{frame,component}` 标删
+  未引用行；最后把 `file.has_media_trimmed` 置真并更新
+  `modified_at`。
+- 安全边界：文件或任一快照数据不在库内（storage 后端）时整次跳过，
+  留待带对象存储的路径处理；解码失败按错误返回，交给任务记录。
+- 测试：worker 2 条处理器测试；pg 3 条纯函数测试覆盖各位置的媒体
+  引用、帧对象 id 与异常输入；workspace 956 passed + 66 ignored；
+  fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：`binfile.cleaner`、已删组件与未引用 `file_data` 分片未
+  清理（数据不改写），storage 后端跳过；未跑真实 PG live 用例。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.181 本轮（2026-12-01，第一百八十批：backend-rust M83 file-gc 调度器）
 
 - 目标：补 `app/tasks/file_gc_scheduler.clj`，让闲置文件进入

@@ -1421,7 +1421,10 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 清除计数；Redis 出错一律放行。下一步补 `file-gc` 清理链，再接
 `offload-file-data`。M83 补了调度端：`file-gc-scheduler` 每天 02:00
 按 `file-clean-delay`（默认 2 天）取闲置文件，逐行入队 `file-gc`
-（优先级 10、延迟 10 秒、不重试）。下一步补 `file-gc` 处理器本身。
+（优先级 10、延迟 10 秒、不重试）。M84 补了处理器：锁文件、校验
+`revn`、汇总当前数据与快照的媒体引用，标删未用媒体、旧缩略图与
+未引用帧缩略图，最后置 `has_media_trimmed`。下一步补
+`offload-file-data` 与 `file_data` 分片清理。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

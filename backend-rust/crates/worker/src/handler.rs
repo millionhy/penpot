@@ -8,11 +8,11 @@ use transit::{Map, Value};
 use crate::{
     audit::{AuditLogArchiveHandler, AuditLogGcHandler},
     demo::{DemoPurgeHandler, DemoPurgeTasks},
-    file_gc::{FileGcSchedulerHandler, FileGcSchedulerTasks},
+    file_gc::{FileGcHandler, FileGcSchedulerHandler, FileGcSchedulerTasks, FileGcTasks},
     telemetry::TelemetryHandler,
     AuditArchiveSink, AuditLogTasks, HandlerFailure, HandlerResult, ServiceError, Task,
     TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
-    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
+    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE, TASK_FILE_GC,
     TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
     TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
     TASK_TELEMETRY, TELEMETRY_START_DELAY_MS,
@@ -180,11 +180,14 @@ pub struct PenpotTaskServices {
     pub demo_purge: Arc<dyn DemoPurgeTasks>,
     /// `file-gc-scheduler` handler.
     pub file_gc_scheduler: Arc<dyn FileGcSchedulerTasks>,
+    /// `file-gc` handler.
+    pub file_gc: Arc<dyn FileGcTasks>,
     /// Minimum file age before `file-gc-scheduler` queues a file.
     pub file_clean_delay: Duration,
 }
 
 /// Build the thirteen handlers registered by the Clojure worker.
+#[allow(clippy::too_many_lines, reason = "explicit task wiring")]
 #[must_use]
 pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
     let mut registry = TaskRegistry::new();
@@ -279,6 +282,12 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         FileGcSchedulerHandler {
             service: services.file_gc_scheduler,
             default_min_age: services.file_clean_delay,
+        },
+    );
+    registry.register(
+        TASK_FILE_GC,
+        FileGcHandler {
+            service: services.file_gc,
         },
     );
     registry

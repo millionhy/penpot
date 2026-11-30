@@ -9,13 +9,13 @@ use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{
     penpot_registry, AuditArchiveSink, AuditLogEvent, AuditLogTasks, DeleteObject, DemoPurgeTasks,
-    FileGcSchedulerTasks, HandlerResult, LegacyStats, Mailer, ObjectsGc, PenpotTaskServices,
-    ServiceError, SessionGc, StorageGcTasks, SubmitOptions, Task, TasksGc, TelemetryEvent,
-    TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks, WebhookRunner,
-    TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
-    TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
-    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
-    TASK_TELEMETRY,
+    FileGcSchedulerTasks, FileGcTasks, HandlerResult, LegacyStats, Mailer, ObjectsGc,
+    PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks, SubmitOptions, Task, TasksGc,
+    TelemetryEvent, TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
+    WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE,
+    TASK_FILE_GC, TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_RUN_WEBHOOK, TASK_SENDMAIL,
+    TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC,
+    TASK_TASKS_GC, TASK_TELEMETRY,
 };
 
 #[derive(Default)]
@@ -309,6 +309,26 @@ struct FakeFileGcScheduler {
     min_ages: Mutex<Vec<Duration>>,
 }
 
+#[derive(Default)]
+struct FakeFileGc {
+    calls: Mutex<Vec<(Uuid, Option<i64>)>>,
+}
+
+#[async_trait]
+impl FileGcTasks for FakeFileGc {
+    async fn clean(
+        &self,
+        file_id: Uuid,
+        revn: Option<i64>,
+    ) -> std::result::Result<bool, ServiceError> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((file_id, revn));
+        Ok(true)
+    }
+}
+
 #[async_trait]
 impl FileGcSchedulerTasks for FakeFileGcScheduler {
     async fn schedule(&self, min_age: Duration) -> std::result::Result<u64, ServiceError> {
@@ -333,6 +353,7 @@ struct Services {
     telemetry: Arc<FakeTelemetry>,
     demo_purge: Arc<FakeDemoPurge>,
     file_gc_scheduler: Arc<FakeFileGcScheduler>,
+    file_gc: Arc<FakeFileGc>,
 }
 
 impl Services {
@@ -350,6 +371,7 @@ impl Services {
             telemetry: Arc::new(FakeTelemetry::default()),
             demo_purge: Arc::new(FakeDemoPurge::default()),
             file_gc_scheduler: Arc::new(FakeFileGcScheduler::default()),
+            file_gc: Arc::new(FakeFileGc::default()),
         }
     }
 
@@ -373,6 +395,7 @@ impl Services {
             telemetry_excluded: false,
             demo_purge: self.demo_purge.clone(),
             file_gc_scheduler: self.file_gc_scheduler.clone(),
+            file_gc: self.file_gc.clone(),
             file_clean_delay: Duration::from_hours(48),
         }
     }
@@ -424,6 +447,7 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
             TASK_AUDIT_LOG_GC,
             TASK_DELETE_OBJECT,
             TASK_DEMO_PURGE,
+            TASK_FILE_GC,
             TASK_FILE_GC_SCHEDULER,
             TASK_OBJECTS_GC,
             TASK_RUN_WEBHOOK,
@@ -604,6 +628,7 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         telemetry_excluded: false,
         demo_purge: Arc::new(FakeDemoPurge::default()),
         file_gc_scheduler: Arc::new(FakeFileGcScheduler::default()),
+        file_gc: Arc::new(FakeFileGc::default()),
         file_clean_delay: Duration::from_hours(48),
     };
     let registry = penpot_registry(services);
