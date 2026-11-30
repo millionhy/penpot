@@ -10,6 +10,9 @@
 //! not ported. Permission failures follow the Clojure commands: object reads
 //! answer `not-found`, while member and invitation writes use the command's
 //! specific validation code.
+//!
+//! M63 adds `get-member-teams` and `get-owned-teams`, the two compact team
+//! lists used by the management shell.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -133,6 +136,23 @@ pub struct TeamStats {
     pub files: i64,
 }
 
+/// One row of `sql:get-member-teams`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberTeam {
+    pub id: Uuid,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// One row of `sql:get-owned-teams`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedTeam {
+    pub id: Uuid,
+    pub name: String,
+    pub total_members: i64,
+    pub total_editors: i64,
+}
+
 /// One row of `sql:team-users`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamUserRow {
@@ -191,6 +211,14 @@ pub trait TeamStore: Send + Sync {
 
     /// `sql:team-stats`: project and file totals of one team.
     async fn team_stats(&self, team_id: Uuid) -> Result<TeamStats, Cause>;
+
+    /// `sql:get-member-teams`: compact rows for every live team the profile
+    /// belongs to.
+    async fn member_teams(&self, profile_id: Uuid) -> Result<Vec<MemberTeam>, Cause>;
+
+    /// `sql:get-owned-teams`: non-default teams owned by the profile, with
+    /// member and editor totals.
+    async fn owned_teams(&self, profile_id: Uuid) -> Result<Vec<OwnedTeam>, Cause>;
 
     /// The live project's team, or `None` when the project or team is gone.
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause>;
@@ -296,6 +324,22 @@ impl TeamCommands {
         registry.register(
             Command::new("get-teams", move |ctx| get_teams(Arc::clone(&store), ctx))
                 .params(ParamSchema::new([])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-member-teams", move |ctx| {
+                get_member_teams(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-owned-teams", move |ctx| {
+                get_owned_teams(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([])),
         );
 
         let store = Arc::clone(&self.store);
@@ -532,6 +576,41 @@ fn get_teams(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
         Ok(CommandResult::ok(Value::vector(
             teams.iter().map(team_detail_map),
         )))
+    })
+}
+
+fn get_member_teams(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let teams = store.member_teams(profile_id).await?;
+        Ok(CommandResult::ok(Value::vector(teams.iter().map(|team| {
+            Value::map([
+                (Value::kw("id"), Value::Uuid(team.id)),
+                (Value::kw("name"), Value::str(team.name.clone())),
+                (Value::kw("is-default"), Value::Bool(team.is_default)),
+            ])
+        }))))
+    })
+}
+
+fn get_owned_teams(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let teams = store.owned_teams(profile_id).await?;
+        Ok(CommandResult::ok(Value::vector(teams.iter().map(|team| {
+            Value::map([
+                (Value::kw("id"), Value::Uuid(team.id)),
+                (Value::kw("name"), Value::str(team.name.clone())),
+                (
+                    Value::kw("total-members"),
+                    Value::Integer(team.total_members),
+                ),
+                (
+                    Value::kw("total-editors"),
+                    Value::Integer(team.total_editors),
+                ),
+            ])
+        }))))
     })
 }
 

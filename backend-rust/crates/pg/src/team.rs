@@ -17,8 +17,8 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
-    non_deletable_team, CreatedTeam, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStats,
-    TeamStore, TeamUserRow,
+    non_deletable_team, CreatedTeam, MemberTeam, OwnedTeam, TeamDetail, TeamInfo,
+    TeamInvitationRow, TeamRole, TeamStats, TeamStore, TeamUserRow,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -87,6 +87,26 @@ const SQL_TEAM_STATS: &str = "SELECT \
         (SELECT count(*) FROM file AS f \
            JOIN project AS p ON (p.id = f.project_id) \
           WHERE p.team_id = $1)::bigint AS files";
+
+/// `sql:get-member-teams`.
+const SQL_MEMBER_TEAMS: &str = "SELECT t.id, t.name, t.is_default \
+   FROM team AS t \
+   JOIN team_profile_rel AS tpr ON (t.id = tpr.team_id) \
+  WHERE tpr.profile_id = $1 \
+    AND t.deleted_at IS NULL";
+
+/// `sql:get-owned-teams`.
+const SQL_OWNED_TEAMS: &str = "SELECT t.id, t.name, \
+        (SELECT count(*) FROM team_profile_rel \
+          WHERE team_id = t.id)::bigint AS total_members, \
+        (SELECT count(*) FROM team_profile_rel \
+          WHERE team_id = t.id AND can_edit = true)::bigint AS total_editors \
+   FROM team AS t \
+   JOIN team_profile_rel AS tpr ON (t.id = tpr.team_id) \
+  WHERE t.is_default IS false \
+    AND tpr.is_owner IS true \
+    AND tpr.profile_id = $1 \
+    AND t.deleted_at IS NULL";
 
 /// `sql:team-users`: team members, project members and file members.
 const SQL_TEAM_USERS: &str = "SELECT pf.id, pf.fullname, pf.photo_id, pf.email \
@@ -276,6 +296,41 @@ impl TeamStore for PgTeamStore {
             projects: row.try_get("projects").map_err(db::map_sqlx)?,
             files: row.try_get("files").map_err(db::map_sqlx)?,
         })
+    }
+
+    async fn member_teams(&self, profile_id: Uuid) -> Result<Vec<MemberTeam>, Cause> {
+        let rows = sqlx::query(SQL_MEMBER_TEAMS)
+            .bind(profile_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(MemberTeam {
+                    id: row.try_get("id").map_err(db::map_sqlx)?,
+                    name: row.try_get("name").map_err(db::map_sqlx)?,
+                    is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn owned_teams(&self, profile_id: Uuid) -> Result<Vec<OwnedTeam>, Cause> {
+        let rows = sqlx::query(SQL_OWNED_TEAMS)
+            .bind(profile_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OwnedTeam {
+                    id: row.try_get("id").map_err(db::map_sqlx)?,
+                    name: row.try_get("name").map_err(db::map_sqlx)?,
+                    total_members: row.try_get("total_members").map_err(db::map_sqlx)?,
+                    total_editors: row.try_get("total_editors").map_err(db::map_sqlx)?,
+                })
+            })
+            .collect()
     }
 
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {

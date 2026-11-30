@@ -13,8 +13,8 @@ use rpc::commands::auth::{
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
-    CreatedTeam, TeamCommands, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStats,
-    TeamStore, TeamUserRow,
+    CreatedTeam, MemberTeam, OwnedTeam, TeamCommands, TeamDetail, TeamInfo, TeamInvitationRow,
+    TeamRole, TeamStats, TeamStore, TeamUserRow,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -138,6 +138,8 @@ struct Store {
     member_count: i64,
     teams: Vec<TeamDetail>,
     stats: TeamStats,
+    member_teams: Vec<MemberTeam>,
+    owned_teams: Vec<OwnedTeam>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -168,6 +170,8 @@ impl Store {
                 projects: 3,
                 files: 7,
             },
+            member_teams: Vec::new(),
+            owned_teams: Vec::new(),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -231,6 +235,22 @@ impl TeamStore for Store {
     async fn team_stats(&self, team_id: Uuid) -> Result<TeamStats, Cause> {
         assert_eq!(team_id, TEAM);
         Ok(self.stats)
+    }
+
+    async fn member_teams(&self, profile_id: Uuid) -> Result<Vec<MemberTeam>, Cause> {
+        Ok(if profile_id == PROFILE {
+            self.member_teams.clone()
+        } else {
+            Vec::new()
+        })
+    }
+
+    async fn owned_teams(&self, profile_id: Uuid) -> Result<Vec<OwnedTeam>, Cause> {
+        Ok(if profile_id == PROFILE {
+            self.owned_teams.clone()
+        } else {
+            Vec::new()
+        })
     }
 
     async fn team_users(&self, team_id: Uuid) -> Result<Vec<TeamUserRow>, Cause> {
@@ -1386,6 +1406,97 @@ async fn get_teams_requires_a_session() {
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(code(&body(response).await), Some("authentication-required"));
+}
+
+#[tokio::test]
+async fn get_member_teams_answers_compact_rows() {
+    let mut store = Store::owner();
+    store.member_teams = vec![
+        MemberTeam {
+            id: TEAM,
+            name: "Acme".to_owned(),
+            is_default: true,
+        },
+        MemberTeam {
+            id: NEW_TEAM,
+            name: "Side".to_owned(),
+            is_default: false,
+        },
+    ];
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-member-teams",
+            Some(&cookie),
+            Value::map([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let teams = body(response).await;
+    let teams = teams.items().expect("member team vector");
+    assert_eq!(teams.len(), 2);
+    assert_eq!(teams[0].get_kw("id").and_then(Value::as_uuid), Some(TEAM));
+    assert_eq!(
+        teams[0].get_kw("name").and_then(Value::as_str),
+        Some("Acme")
+    );
+    assert!(matches!(
+        teams[0].get_kw("is-default"),
+        Some(Value::Bool(true))
+    ));
+    assert_eq!(
+        teams[1].get_kw("id").and_then(Value::as_uuid),
+        Some(NEW_TEAM)
+    );
+    assert!(matches!(
+        teams[1].get_kw("is-default"),
+        Some(Value::Bool(false))
+    ));
+}
+
+#[tokio::test]
+async fn get_owned_teams_answers_member_and_editor_totals() {
+    let mut store = Store::owner();
+    store.owned_teams = vec![OwnedTeam {
+        id: NEW_TEAM,
+        name: "Studio".to_owned(),
+        total_members: 4,
+        total_editors: 3,
+    }];
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-owned-teams",
+            Some(&cookie),
+            Value::map([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let teams = body(response).await;
+    let teams = teams.items().expect("owned team vector");
+    assert_eq!(teams.len(), 1);
+    assert_eq!(
+        teams[0].get_kw("id").and_then(Value::as_uuid),
+        Some(NEW_TEAM)
+    );
+    assert_eq!(
+        teams[0].get_kw("name").and_then(Value::as_str),
+        Some("Studio")
+    );
+    assert_eq!(
+        teams[0].get_kw("total-members").and_then(Value::as_i64),
+        Some(4)
+    );
+    assert_eq!(
+        teams[0].get_kw("total-editors").and_then(Value::as_i64),
+        Some(3)
+    );
 }
 
 #[tokio::test]

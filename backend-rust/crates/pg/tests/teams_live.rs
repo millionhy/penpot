@@ -152,6 +152,19 @@ async fn teams_round_trip() {
             .expect("member count"),
         2
     );
+    let member_teams = store
+        .member_teams(member_id)
+        .await
+        .expect("member team list");
+    assert_eq!(member_teams.len(), 1);
+    assert_eq!(member_teams[0].id, created.id);
+    assert_eq!(member_teams[0].name, "Studio");
+    assert!(!member_teams[0].is_default);
+    let owned_teams = store.owned_teams(owner_id).await.expect("owned team list");
+    assert_eq!(owned_teams.len(), 1);
+    assert_eq!(owned_teams[0].id, created.id);
+    assert_eq!(owned_teams[0].total_members, 2);
+    assert_eq!(owned_teams[0].total_editors, 1);
     let users = store.team_users(created.id).await.expect("team users");
     assert_eq!(users.len(), 2);
     assert!(users.iter().any(|row| row.id == owner_id));

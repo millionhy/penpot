@@ -5448,6 +5448,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.161 本轮（2026-11-30，第一百六十批：backend-rust M63 团队概览查询）
+
+- 目标：补 `get-member-teams` 与 `get-owned-teams`，覆盖管理外壳需要
+  的紧凑团队列表。
+- `get-member-teams`：登录必需、无参数；查当前 profile 的
+  `team_profile_rel`，只回未软删团队的 `{id,name,is-default}`，
+  `is-default` 取 team 行本身。
+- `get-owned-teams`：登录必需、无参数；只取非默认、当前 profile
+  为 owner 的团队，回 `{id,name,total-members,total-editors}`；
+  总数统计团队关系，编辑数统计 `can_edit = true`。
+- 接线：`TeamStore` 增加 `member_teams` 与 `owned_teams`；PG 适配器
+  按 Clojure 的两条 SQL 复述，命令注册进现有团队读集合。
+- 测试：rpc 2 条（成员团队紧凑行；拥有团队与成员/编辑计数）；
+  `teams_live` 的端到端团队用例外扩两个查询。workspace 856 passed +
+  55 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：组织/Nitrate 分支、SSO 过滤与审计/webhook 未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |
