@@ -13,7 +13,8 @@ use rpc::commands::auth::{
 };
 use rpc::commands::dashboard::ProjectRow;
 use rpc::commands::projects::{
-    AllProjectRow, ProjectCommands, ProjectDetail, ProjectFileRow, ProjectStore, RoleFlags,
+    AllProjectRow, ProjectCommands, ProjectCopy, ProjectDetail, ProjectFileRow, ProjectStore,
+    RoleFlags,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -299,6 +300,10 @@ impl ProjectStore for Store {
             team_id,
         });
         Ok(())
+    }
+
+    async fn duplicate_project(&self, _copy: ProjectCopy) -> Result<ProjectRow, Cause> {
+        unimplemented!("not used by the project tests")
     }
 }
 

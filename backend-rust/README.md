@@ -194,6 +194,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   live；workspace 515 passed + 31 ignored；浏览器已验重命名、移动与删除。
   M94 又补了 `duplicate-file`：复制数据与引用媒体、重链文件/媒体
   引用后单独落库，仪表盘复制菜单不再依赖 Java 后端。
+  M95 补了 `duplicate-project`：逐个文件复制到新项目，保留原名与
+  共享标记，项目与全部文件在同一事务落库。
 - M23 已有：团队回收站。`get-team-deleted-files` 要团队读权限，按
   `sql:team-deleted-files` 回项目或文件软删行、缩略图与项目分区行号；
   `permanently-delete-team-files` 与 `restore-deleted-team-files` 要编辑

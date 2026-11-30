@@ -12,7 +12,8 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::dashboard::ProjectRow;
 use rpc::commands::projects::{
-    non_deletable_project, AllProjectRow, ProjectDetail, ProjectFileRow, ProjectStore, RoleFlags,
+    non_deletable_project, AllProjectRow, ProjectCopy, ProjectDetail, ProjectFileRow, ProjectStore,
+    RoleFlags,
 };
 use sqlx::Row;
 use transit::Value;
@@ -112,9 +113,9 @@ const SQL_ALL_PROJECTS: &str = "SELECT p.id, p.name, p.team_id, p.is_default, \
 /// `teams/create-project` insert, returning the row `project_map` wants.
 const SQL_INSERT_PROJECT: &str = "INSERT INTO project \
         (id, team_id, name, is_default, created_at, modified_at) \
-   VALUES ($1, $2, $3, false, \
-           to_timestamp($4::bigint::double precision / 1000.0), \
-           to_timestamp($5::bigint::double precision / 1000.0)) \
+   VALUES ($1, $2, $3, $4, \
+           to_timestamp($5::bigint::double precision / 1000.0), \
+           to_timestamp($6::bigint::double precision / 1000.0)) \
   RETURNING id, name, team_id, is_default, \
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
         (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms";
@@ -306,6 +307,7 @@ impl ProjectStore for PgProjectStore {
             .bind(project_id)
             .bind(team_id)
             .bind(name)
+            .bind(false)
             .bind(now_ms)
             .bind(now_ms)
             .fetch_one(&mut *tx)
@@ -344,6 +346,52 @@ impl ProjectStore for PgProjectStore {
             created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
             modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
             // A freshly inserted project is never soft deleted.
+            deleted_at_ms: None,
+        })
+    }
+
+    async fn duplicate_project(&self, copy: ProjectCopy) -> Result<ProjectRow, Cause> {
+        let mut tx = self.database.begin().await?;
+        let project_id = Uuid::new_v4();
+        let row = sqlx::query(SQL_INSERT_PROJECT)
+            .bind(project_id)
+            .bind(copy.team_id)
+            .bind(&copy.name)
+            .bind(copy.is_default)
+            .bind(copy.now_ms)
+            .bind(copy.now_ms)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        sqlx::query(SQL_INSERT_PROJECT_OWNER)
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(copy.profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        // `duplicate-file` is called once per source file inside the same
+        // transaction, so a failed copy leaves no half project behind.
+        for file in &copy.files {
+            let mut file = file.clone();
+            file.project_id = project_id;
+            crate::files::insert_file_copy(&mut tx, &file).await?;
+        }
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+
+        Ok(ProjectRow {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            name: row.try_get("name").map_err(db::map_sqlx)?,
+            team_id: row.try_get("team_id").map_err(db::map_sqlx)?,
+            is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+            is_pinned: false,
+            count: 0,
+            total_count: 0,
+            created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
             deleted_at_ms: None,
         })
     }

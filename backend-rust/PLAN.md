@@ -1466,7 +1466,11 @@ M94 补了 `duplicate-file`：读取并 realize 源数据，复制引用到的�
 行，按 `relink-refs`/`relink-media` 重链文件与媒体引用后重编码；
 PG 一个事务写文件、主 data、owner、库关系副本与媒体行。
 `collect_used_media` 提到 `rpc::commands::media_refs` 与 file-gc
-共用。下一步补 `duplicate-project`。
+共用。M95 补了 `duplicate-project`：只校验源团队编辑权限，逐文件
+复用 `prepare_file_copy` 保留原名与 `is-shared`，PG 一个事务写新
+项目、owner 与全部文件（单文件写入抽成 `insert_file_copy`）；不再
+写 `team_project_profile_rel` 固定行，与 Clojure `create-project`
+一致。下一步盘管理命令剩余缺口，再决定是否补 webhook/审计。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

@@ -33,7 +33,9 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
-use super::files::{check_file_features, feature_error};
+use super::files::{
+    check_file_features, feature_error, prepare_file_copy, FileBlobStore, FileCopy, FileStore,
+};
 use super::{authentication_required, cause, not_found, params_validation};
 
 /// `[:string {:min 1 :max 250}]` of the create/rename schemas.
@@ -96,6 +98,18 @@ pub struct ProjectDetail {
     pub created_at_ms: i64,
     pub modified_at_ms: i64,
     pub deleted_at_ms: Option<i64>,
+}
+
+/// Everything `duplicate-project` inserts in one transaction. The store picks
+/// the new project id and rewrites every `files[*].project_id` to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCopy {
+    pub team_id: Uuid,
+    pub name: String,
+    pub is_default: bool,
+    pub profile_id: Uuid,
+    pub now_ms: i64,
+    pub files: Vec<FileCopy>,
 }
 
 /// Team and project permission reads plus the four project mutations.
@@ -171,6 +185,10 @@ pub trait ProjectStore: Send + Sync {
     /// Lock the project, repoint it to `team_id` and delete the library
     /// relations the new team breaks, all in one transaction.
     async fn move_project(&self, project_id: Uuid, team_id: Uuid) -> Result<(), Cause>;
+
+    /// Insert the copied project, the caller's owner relation and every
+    /// prepared file copy in one transaction.
+    async fn duplicate_project(&self, copy: ProjectCopy) -> Result<ProjectRow, Cause>;
 }
 
 /// Registers the M21 commands behind the default authenticated policy.
@@ -180,6 +198,10 @@ pub struct ProjectCommands {
     pub queue: String,
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
+    /// File and blob stores used by `duplicate-project`; both are optional so
+    /// the other project commands stay usable without them.
+    file_store: Option<Arc<dyn FileStore>>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
     /// Global enabled features, used by `move-project` compatibility checks.
     enabled_features: BTreeSet<String>,
     clock: Clock,
@@ -192,9 +214,23 @@ impl ProjectCommands {
             store,
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
+            file_store: None,
+            blob_store: None,
             enabled_features: BTreeSet::new(),
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Wire the stores `duplicate-project` needs to read and encode files.
+    #[must_use]
+    pub fn with_file_store(
+        mut self,
+        file_store: Arc<dyn FileStore>,
+        blob_store: Option<Arc<dyn FileBlobStore>>,
+    ) -> Self {
+        self.file_store = Some(file_store);
+        self.blob_store = blob_store;
+        self
     }
 
     /// Set the global enabled features used by `move-project`.
@@ -268,6 +304,8 @@ impl ProjectCommands {
             )])),
         );
 
+        self.register_duplicate_project(registry);
+
         let store = Arc::clone(&self.store);
         let enabled_features = self.enabled_features.clone();
         registry.register(
@@ -308,6 +346,30 @@ impl ProjectCommands {
                 "id",
                 ParamKind::Uuid,
             )])),
+        );
+    }
+
+    /// `duplicate-project` needs the file and blob stores; the other project
+    /// commands do not.
+    fn register_duplicate_project(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let file_store = self.file_store.clone();
+        let blob_store = self.blob_store.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("duplicate-project", move |ctx| {
+                duplicate_project(
+                    Arc::clone(&store),
+                    file_store.clone(),
+                    blob_store.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("project-id", ParamKind::Uuid),
+                ParamSpec::optional("name", ParamKind::Str),
+            ])),
         );
     }
 }
@@ -399,6 +461,70 @@ fn delete_project(
             .delete_project(project_id, deleted_at_ms, now_ms, &queue)
             .await?;
         Ok(CommandResult::empty())
+    })
+}
+
+/// `app.rpc.commands.management/duplicate-project`: copy the project and every
+/// live file in it. Clojure checks the team edition rights only, not a project
+/// relation, and copies files with their shared flag untouched.
+fn duplicate_project(
+    store: Arc<dyn ProjectStore>,
+    file_store: Option<Arc<dyn FileStore>>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let project_id = required_uuid(&ctx, "project-id")?;
+        let requested_name = optional_project_name(&ctx)?;
+        let Some(files) = file_store else {
+            return Err(cause(
+                "internal",
+                "file-store-not-configured",
+                Some("duplicate-project is not wired to a file store"),
+            ));
+        };
+        let Some(project) = store.project_detail(project_id).await? else {
+            return Err(not_found());
+        };
+        match store.team_permissions(profile_id, project.team_id).await? {
+            Some(flags) if flags.edits() => {}
+            Some(_) | None => return Err(not_found()),
+        }
+
+        let now_ms = clock();
+        let mut copies = Vec::new();
+        for row in store.project_files(project_id).await? {
+            let Some(bundle) = files.file_bundle(row.id).await? else {
+                return Err(not_found());
+            };
+            copies.push(
+                prepare_file_copy(
+                    files.as_ref(),
+                    blob_store.as_deref(),
+                    bundle,
+                    None,
+                    false,
+                    Some(profile_id),
+                    now_ms,
+                )
+                .await?,
+            );
+        }
+
+        let name = requested_name.unwrap_or(project.name).trim().to_owned();
+        let row = store
+            .duplicate_project(ProjectCopy {
+                team_id: project.team_id,
+                name,
+                is_default: project.is_default,
+                profile_id,
+                now_ms,
+                files: copies,
+            })
+            .await?;
+        Ok(CommandResult::ok(project_map(&row)))
     })
 }
 
@@ -560,6 +686,23 @@ fn project_name(ctx: &CommandContext) -> Result<String, Cause> {
         return Err(params_validation());
     }
     Ok(raw.trim().to_owned())
+}
+
+/// `schema:duplicate-project` takes an optional name with the same 250-unit
+/// cap but no minimum; `teams/create-project` then trims it.
+fn optional_project_name(ctx: &CommandContext) -> Result<Option<String>, Cause> {
+    match ctx.param("name") {
+        None | Some(Value::Nil) => Ok(None),
+        Some(value) => {
+            let Some(raw) = value.as_str() else {
+                return Err(params_validation());
+            };
+            if raw.encode_utf16().count() > PROJECT_NAME_MAX {
+                return Err(params_validation());
+            }
+            Ok(Some(raw.trim().to_owned()))
+        }
+    }
 }
 
 fn project_file_map(row: &ProjectFileRow) -> Value {

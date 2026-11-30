@@ -138,6 +138,8 @@
 
 | 阶段 B（M94） | **M94 ✅（2026-12-01）**：`duplicate-file`。读取源 `file_bundle`，要求项目编辑权限；按 features realize pointer/objects map，`collect_used_media` 取媒体行并换新 id，按 `relink-refs`/`relink-media` 重链形状、颜色与媒体引用，设置新 `:id` 并写 v4 blob。PG 一个事务插 `file`、主 `file_data`、owner、库关系副本/同步行与媒体行。`collect_used_media` 移到 `rpc::commands::media_refs` 与 file-gc 共用。rpc 4 条新测试；workspace 995 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.192。已知偏差：未接 feature 迁移、缩略图重建、审计/webhook，未跑 PG live |
 
+| 阶段 B（M95） | **M95 ✅（2026-12-01）**：`duplicate-project`。`ProjectCommands` 可装配 `FileStore`/`FileBlobStore`；命令校验源团队编辑权限，逐个 live 文件复用 `prepare_file_copy`（保留原名与 `is-shared`），PG 一个事务写新项目、owner 与全部文件，单文件写入抽成 `pg::files::insert_file_copy` 与 `duplicate-file` 共用。rpc 4 条新测试；workspace 999 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.193。已知偏差：不写固定行、未接 feature 迁移/缩略图/审计/webhook，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

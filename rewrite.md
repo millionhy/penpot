@@ -6031,6 +6031,34 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.193 本轮（2026-12-01，第一百九十二批：backend-rust M95 duplicate-project）
+
+- 目标：补 `duplicate-project`，让仪表盘的项目复制可用。
+- rpc：`ProjectCommands` 新增可选的 `FileStore`/`FileBlobStore` 装配与
+  `duplicate-project` 命令。参数为必填 `project-id` 与可选 `name`
+  （≤250 UTF-16 单元，trim）；读源项目后按
+  `teams/check-edition-permissions!` 只校验源团队编辑权限，不要求
+  项目关系。逐个取项目内的 live 文件（`bfc/get-project-files` 口径），
+  复用 M94 抽出的 `prepare_file_copy`：realize pointer/object map、
+  复制引用媒体、重链后再编码；文件保留原名与 `is-shared`
+  （`reset-shared-flag false`）。
+- PG：`ProjectStore::duplicate_project` 一个事务插新项目（沿用源
+  `is-default`，`created-at`/`modified-at` 取当前时间）、owner 关系，
+  再逐个写文件、主 data、owner、库关系与媒体行；单文件写入抽成
+  `pg::files::insert_file_copy`，`duplicate-file` 改为共用。任一步失败
+  整个事务回滚，不会留下半个项目。
+- 测试：rpc 新增 4 条（复制文件并保留共享标记、默认沿用源名、无团队
+  编辑权、名字超长）；`cargo test -p rpc --test files duplicate_project`
+  4 条通过；workspace 999 passed + 66 ignored；fmt 与 clippy（all
+  targets，`-D warnings`）通过。
+- 已知偏差：Clojure 的 `create-project` 不写
+  `team_project_profile_rel` 固定行，这里保持一致，所以新项目按未置顶
+  处理；未接 feature 迁移、缩略图重建、审计与 webhook；软删源项目按
+  not-found 处理（Clojure 的 `db/get-by-id` 仍会复制）；未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.192 本轮（2026-12-01，第一百九十一批：backend-rust M94 duplicate-file）
 
 - 目标：补 `duplicate-file`，让仪表盘的文件复制可用。

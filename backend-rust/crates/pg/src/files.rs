@@ -497,6 +497,76 @@ impl PgFileStore {
     }
 }
 
+/// Insert one prepared `FileCopy` on a caller-owned transaction. Shared by
+/// `duplicate-file` and `duplicate-project`, so a project copy commits its
+/// project row and every file row together.
+pub(crate) async fn insert_file_copy(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    copy: &FileCopy,
+) -> Result<(), Cause> {
+    sqlx::query(SQL_INSERT_DUPLICATED_FILE)
+        .bind(copy.id)
+        .bind(copy.project_id)
+        .bind(&copy.name)
+        .bind(copy.revn)
+        .bind(copy.vern)
+        .bind(copy.version)
+        .bind(copy.is_shared)
+        .bind(&copy.features)
+        .bind(copy.has_media_trimmed)
+        .bind(copy.comment_thread_seqn)
+        .bind(copy.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    sqlx::query(SQL_INSERT_DUPLICATED_DATA)
+        .bind(copy.id)
+        .bind(&copy.data)
+        .bind(copy.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    if let Some(profile_id) = copy.profile_id {
+        sqlx::query(SQL_INSERT_OWNER)
+            .bind(copy.id)
+            .bind(profile_id)
+            .bind(copy.now_ms)
+            .execute(&mut **tx)
+            .await
+            .map_err(db::map_sqlx)?;
+    }
+    sqlx::query(SQL_COPY_FILE_LIBRARY_REL)
+        .bind(copy.source_id)
+        .bind(copy.id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    sqlx::query(SQL_COPY_FILE_LIBRARY_SYNC)
+        .bind(copy.source_id)
+        .bind(copy.id)
+        .bind(copy.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    for media in &copy.media {
+        sqlx::query(SQL_INSERT_DUPLICATED_MEDIA)
+            .bind(media.id)
+            .bind(copy.id)
+            .bind(media.is_local)
+            .bind(&media.name)
+            .bind(media.media_id)
+            .bind(media.thumbnail_id)
+            .bind(media.width)
+            .bind(media.height)
+            .bind(&media.mtype)
+            .bind(copy.now_ms)
+            .execute(&mut **tx)
+            .await
+            .map_err(db::map_sqlx)?;
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl FileStore for PgFileStore {
     async fn file_permissions(
@@ -1057,66 +1127,7 @@ impl FileStore for PgFileStore {
 
     async fn duplicate_file(&self, copy: FileCopy) -> Result<(), Cause> {
         let mut tx = self.database.begin().await?;
-        sqlx::query(SQL_INSERT_DUPLICATED_FILE)
-            .bind(copy.id)
-            .bind(copy.project_id)
-            .bind(&copy.name)
-            .bind(copy.revn)
-            .bind(copy.vern)
-            .bind(copy.version)
-            .bind(copy.is_shared)
-            .bind(&copy.features)
-            .bind(copy.has_media_trimmed)
-            .bind(copy.comment_thread_seqn)
-            .bind(copy.now_ms)
-            .execute(&mut *tx)
-            .await
-            .map_err(db::map_sqlx)?;
-        sqlx::query(SQL_INSERT_DUPLICATED_DATA)
-            .bind(copy.id)
-            .bind(&copy.data)
-            .bind(copy.now_ms)
-            .execute(&mut *tx)
-            .await
-            .map_err(db::map_sqlx)?;
-        if let Some(profile_id) = copy.profile_id {
-            sqlx::query(SQL_INSERT_OWNER)
-                .bind(copy.id)
-                .bind(profile_id)
-                .bind(copy.now_ms)
-                .execute(&mut *tx)
-                .await
-                .map_err(db::map_sqlx)?;
-        }
-        sqlx::query(SQL_COPY_FILE_LIBRARY_REL)
-            .bind(copy.source_id)
-            .bind(copy.id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db::map_sqlx)?;
-        sqlx::query(SQL_COPY_FILE_LIBRARY_SYNC)
-            .bind(copy.source_id)
-            .bind(copy.id)
-            .bind(copy.now_ms)
-            .execute(&mut *tx)
-            .await
-            .map_err(db::map_sqlx)?;
-        for media in &copy.media {
-            sqlx::query(SQL_INSERT_DUPLICATED_MEDIA)
-                .bind(media.id)
-                .bind(copy.id)
-                .bind(media.is_local)
-                .bind(&media.name)
-                .bind(media.media_id)
-                .bind(media.thumbnail_id)
-                .bind(media.width)
-                .bind(media.height)
-                .bind(&media.mtype)
-                .bind(copy.now_ms)
-                .execute(&mut *tx)
-                .await
-                .map_err(db::map_sqlx)?;
-        }
+        insert_file_copy(&mut tx, &copy).await?;
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(())
     }

@@ -1339,94 +1339,117 @@ fn duplicate_file(
             Some(_) | None => return Err(not_found()),
         }
 
-        let mut data = decode_file_blob(
-            row.backend,
-            row.data.as_deref(),
-            row.storage_ref_id.as_deref(),
+        let copy = prepare_file_copy(
+            store.as_ref(),
             blob_store.as_deref(),
+            row,
+            requested_name,
+            true,
+            Some(profile_id),
+            clock(),
         )
         .await?;
-        if row
-            .features
-            .iter()
-            .any(|feature| feature == "fdata/pointer-map")
-        {
-            let loader = FilePointers {
-                store: store.as_ref(),
-                blob_store: blob_store.as_deref(),
-                file_id,
-            };
-            data = realize::realize_pointers(data, &loader).await?;
-        }
-        if row
-            .features
-            .iter()
-            .any(|feature| feature == "fdata/objects-map")
-        {
-            data = realize::realize_objects(data);
-        }
+        let summary = Value::map([
+            (Value::kw("id"), Value::Uuid(copy.id)),
+            (Value::kw("name"), Value::str(copy.name.clone())),
+            (Value::kw("project-id"), Value::Uuid(copy.project_id)),
+            (Value::kw("revn"), Value::Integer(copy.revn)),
+            (Value::kw("vern"), Value::Integer(i64::from(copy.vern))),
+            (Value::kw("is-shared"), Value::Bool(copy.is_shared)),
+            (Value::kw("created-at"), Value::Instant(copy.now_ms)),
+            (Value::kw("modified-at"), Value::Instant(copy.now_ms)),
+        ]);
+        store.duplicate_file(copy).await?;
+        Ok(CommandResult::ok(summary))
+    })
+}
 
-        let media_ids: Vec<Uuid> = collect_used_media(&data).into_iter().collect();
-        let media_rows = store.file_media_objects(&media_ids).await?;
-        let mut index: BTreeMap<Uuid, Uuid> = BTreeMap::new();
-        index.insert(file_id, Uuid::new_v4());
-        let mut media = Vec::with_capacity(media_rows.len());
-        for media_row in media_rows {
-            let new_id = Uuid::new_v4();
-            index.insert(media_row.id, new_id);
-            media.push(DuplicatedMedia {
-                id: new_id,
-                name: media_row.name,
-                width: media_row.width,
-                height: media_row.height,
-                mtype: media_row.mtype,
-                is_local: media_row.is_local,
-                media_id: media_row.media_id,
-                thumbnail_id: media_row.thumbnail_id,
-            });
-        }
+/// Build one `FileCopy` from a source bundle. Shared by `duplicate-file` and
+/// `duplicate-project`; both callers run it before the write transaction, and
+/// the store sets the target `project_id` again for a project copy. The copy
+/// starts in the source project.
+pub(crate) async fn prepare_file_copy(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    row: FileBundleRow,
+    name: Option<String>,
+    reset_shared: bool,
+    profile_id: Option<Uuid>,
+    now_ms: i64,
+) -> Result<FileCopy, Cause> {
+    let file_id = row.id;
+    let mut data = decode_file_blob(
+        row.backend,
+        row.data.as_deref(),
+        row.storage_ref_id.as_deref(),
+        blob_store,
+    )
+    .await?;
+    if row
+        .features
+        .iter()
+        .any(|feature| feature == "fdata/pointer-map")
+    {
+        let loader = FilePointers {
+            store,
+            blob_store,
+            file_id,
+        };
+        data = realize::realize_pointers(data, &loader).await?;
+    }
+    if row
+        .features
+        .iter()
+        .any(|feature| feature == "fdata/objects-map")
+    {
+        data = realize::realize_objects(data);
+    }
 
-        let new_id = index[&file_id];
-        let data = copy_file_data(data, new_id, &index);
-        let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
-            cause(
-                "internal",
-                "file-data-encode-failed",
-                Some("the duplicated file data could not be encoded"),
-            )
-        })?;
-        let now_ms = clock();
-        let name = requested_name.unwrap_or_else(|| row.name.clone());
-        store
-            .duplicate_file(FileCopy {
-                id: new_id,
-                source_id: file_id,
-                project_id: row.project_id,
-                name: name.clone(),
-                revn: row.revn,
-                vern: row.vern,
-                version: row.version,
-                is_shared: row.is_shared,
-                features: row.features,
-                has_media_trimmed: row.has_media_trimmed,
-                comment_thread_seqn: row.comment_thread_seqn,
-                data: encoded,
-                media,
-                profile_id: Some(profile_id),
-                now_ms,
-            })
-            .await?;
+    let media_ids: Vec<Uuid> = collect_used_media(&data).into_iter().collect();
+    let media_rows = store.file_media_objects(&media_ids).await?;
+    let mut index: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+    index.insert(file_id, Uuid::new_v4());
+    let mut media = Vec::with_capacity(media_rows.len());
+    for media_row in media_rows {
+        let new_id = Uuid::new_v4();
+        index.insert(media_row.id, new_id);
+        media.push(DuplicatedMedia {
+            id: new_id,
+            name: media_row.name,
+            width: media_row.width,
+            height: media_row.height,
+            mtype: media_row.mtype,
+            is_local: media_row.is_local,
+            media_id: media_row.media_id,
+            thumbnail_id: media_row.thumbnail_id,
+        });
+    }
 
-        Ok(CommandResult::ok(Value::map([
-            (Value::kw("id"), Value::Uuid(new_id)),
-            (Value::kw("name"), Value::str(name)),
-            (Value::kw("project-id"), Value::Uuid(row.project_id)),
-            (Value::kw("revn"), Value::Integer(row.revn)),
-            (Value::kw("vern"), Value::Integer(i64::from(row.vern))),
-            (Value::kw("is-shared"), Value::Bool(row.is_shared)),
-            (Value::kw("created-at"), Value::Instant(now_ms)),
-            (Value::kw("modified-at"), Value::Instant(now_ms)),
-        ])))
+    let new_id = index[&file_id];
+    let data = copy_file_data(data, new_id, &index);
+    let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
+        cause(
+            "internal",
+            "file-data-encode-failed",
+            Some("the duplicated file data could not be encoded"),
+        )
+    })?;
+    Ok(FileCopy {
+        id: new_id,
+        source_id: file_id,
+        project_id: row.project_id,
+        name: name.unwrap_or_else(|| row.name.clone()),
+        revn: row.revn,
+        vern: row.vern,
+        version: row.version,
+        is_shared: if reset_shared { false } else { row.is_shared },
+        features: row.features,
+        has_media_trimmed: row.has_media_trimmed,
+        comment_thread_seqn: row.comment_thread_seqn,
+        data: encoded,
+        media,
+        profile_id,
+        now_ms,
     })
 }
 

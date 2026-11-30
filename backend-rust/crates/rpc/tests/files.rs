@@ -13,6 +13,7 @@ use httpclient::{BinaryTransport, FetchRequest, FetchResponse, TransportError};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
+use rpc::commands::dashboard::ProjectRow;
 use rpc::commands::file_create::{CreateFileCommands, FileCreateStore, NewFile};
 use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileCopy,
@@ -23,7 +24,10 @@ use rpc::commands::files::{
 use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
 };
-use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
+use rpc::commands::projects::{
+    AllProjectRow, ProjectCommands, ProjectCopy, ProjectDetail, ProjectFileRow, ProjectStore,
+    RoleFlags,
+};
 use rpc::commands::snapshots::{
     SnapshotBundleRow, SnapshotCommands, SnapshotRef, SnapshotRow, SnapshotStore,
 };
@@ -1318,6 +1322,9 @@ struct Projects {
     dest_team: Uuid,
     source_features: Vec<String>,
     dest_features: Vec<String>,
+    detail: Option<ProjectDetail>,
+    file_rows: Vec<ProjectFileRow>,
+    duplicate: Arc<Mutex<Vec<ProjectCopy>>>,
 }
 
 impl Projects {
@@ -1330,7 +1337,14 @@ impl Projects {
             dest_team: TEAM,
             source_features: vec!["components/v2".to_owned()],
             dest_features: vec!["components/v2".to_owned()],
+            detail: None,
+            file_rows: Vec::new(),
+            duplicate: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    fn duplicate_calls(&self) -> Vec<ProjectCopy> {
+        self.duplicate.lock().expect("duplicate").clone()
     }
 }
 
@@ -1373,16 +1387,21 @@ impl ProjectStore for Projects {
 
     async fn project_detail(
         &self,
-        _project_id: Uuid,
+        project_id: Uuid,
     ) -> Result<Option<rpc::commands::projects::ProjectDetail>, Cause> {
-        Ok(None)
+        Ok(self.detail.clone().filter(|detail| detail.id == project_id))
     }
 
     async fn project_files(
         &self,
-        _project_id: Uuid,
+        project_id: Uuid,
     ) -> Result<Vec<rpc::commands::projects::ProjectFileRow>, Cause> {
-        Ok(Vec::new())
+        Ok(self
+            .file_rows
+            .iter()
+            .filter(|row| row.project_id == project_id)
+            .cloned()
+            .collect())
     }
 
     async fn all_projects(&self, _profile_id: Uuid) -> Result<Vec<AllProjectRow>, Cause> {
@@ -1425,6 +1444,22 @@ impl ProjectStore for Projects {
 
     async fn move_project(&self, _project_id: Uuid, _team_id: Uuid) -> Result<(), Cause> {
         unimplemented!("not used by the file tests")
+    }
+
+    async fn duplicate_project(&self, copy: ProjectCopy) -> Result<ProjectRow, Cause> {
+        self.duplicate.lock().expect("duplicate").push(copy.clone());
+        Ok(ProjectRow {
+            id: Uuid::from_u128(4_242),
+            name: copy.name.clone(),
+            team_id: copy.team_id,
+            is_default: copy.is_default,
+            is_pinned: false,
+            count: 0,
+            total_count: 0,
+            created_at_ms: copy.now_ms,
+            modified_at_ms: copy.now_ms,
+            deleted_at_ms: None,
+        })
     }
 
     async fn team_features(&self, team_id: Uuid) -> Result<Vec<String>, Cause> {
@@ -1600,11 +1635,20 @@ fn app_full(
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(projects);
     let store = Arc::new(files);
+    let file_store: Arc<dyn FileStore> = store.clone();
     let create_store: Arc<dyn FileCreateStore> = store.clone();
     let library_store: Arc<dyn LibraryStore> = store.clone();
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
+    ProjectCommands::new(
+        Arc::clone(&projects),
+        TENANT,
+        Duration::from_millis((7 * DAY_MS) as u64),
+    )
+    .with_file_store(Arc::clone(&file_store), blobs.clone())
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
     let mut files = FileCommands::new(
-        store,
+        file_store.clone(),
         Arc::clone(&projects),
         TENANT,
         Duration::from_millis((7 * DAY_MS) as u64),
@@ -2369,6 +2413,165 @@ async fn duplicate_file_hides_a_missing_source() {
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+fn duplicate_project_params(name: Option<&str>) -> Value {
+    let mut entries = vec![(Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT))];
+    if let Some(name) = name {
+        entries.push((Value::kw("name"), Value::str(name)));
+    }
+    Value::map(entries)
+}
+
+/// One editable source project with a single shared file in it.
+fn project_fixture() -> Projects {
+    let mut projects = Projects::same_team();
+    projects.detail = Some(ProjectDetail {
+        id: SOURCE_PROJECT,
+        team_id: TEAM,
+        name: "Landing".to_owned(),
+        is_default: false,
+        created_at_ms: NOW - 9_000,
+        modified_at_ms: NOW - 8_000,
+        deleted_at_ms: None,
+    });
+    projects.file_rows = vec![ProjectFileRow {
+        id: FILE_A,
+        project_id: SOURCE_PROJECT,
+        team_id: TEAM,
+        name: "Landing".to_owned(),
+        revn: 7,
+        vern: 3,
+        is_shared: true,
+        thumbnail_id: None,
+        created_at_ms: NOW - 2_000,
+        modified_at_ms: NOW - 1_000,
+    }];
+    projects
+}
+
+#[tokio::test]
+async fn duplicate_project_copies_every_file_and_keeps_shared() {
+    let media = Uuid::from_u128(300);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&duplicate_file_data(media))),
+    ));
+    files
+        .media_objects
+        .insert(media, duplicate_media_row(media));
+    let projects = project_fixture();
+    let router = app(files.clone(), projects.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-project",
+            Some(&cookie),
+            duplicate_project_params(Some("Landing Copy")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let summary = body(response).await;
+    assert_eq!(
+        summary.get_kw("id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(4_242))
+    );
+    assert_eq!(
+        summary.get_kw("team-id").and_then(Value::as_uuid),
+        Some(TEAM)
+    );
+    assert_eq!(
+        summary.get_kw("name").and_then(Value::as_str),
+        Some("Landing Copy")
+    );
+
+    let calls = projects.duplicate_calls();
+    assert_eq!(calls.len(), 1);
+    let copy = &calls[0];
+    assert_eq!(copy.team_id, TEAM);
+    assert_eq!(copy.name, "Landing Copy");
+    assert!(!copy.is_default);
+    assert_eq!(copy.profile_id, PROFILE);
+    assert_eq!(copy.now_ms, NOW);
+    assert_eq!(copy.files.len(), 1);
+    let file = &copy.files[0];
+    assert_eq!(file.name, "Landing");
+    assert!(file.is_shared, "a project copy keeps the shared flag");
+    assert_eq!(file.project_id, SOURCE_PROJECT, "the store remaps it");
+    let copied = fdata::decode(&file.data, &fdata::Limits::default()).expect("copied blob");
+    assert_eq!(copied.get_kw("id").and_then(Value::as_uuid), Some(file.id));
+}
+
+#[tokio::test]
+async fn duplicate_project_defaults_to_the_source_name() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&duplicate_file_data(Uuid::from_u128(300)))),
+    ));
+    let projects = project_fixture();
+    let router = app(files, projects.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-project",
+            Some(&cookie),
+            duplicate_project_params(None),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("name").and_then(Value::as_str),
+        Some("Landing")
+    );
+    assert_eq!(projects.duplicate_calls()[0].name, "Landing");
+}
+
+#[tokio::test]
+async fn duplicate_project_needs_team_edition_rights() {
+    let mut projects = project_fixture();
+    projects.team_flags = Some(RoleFlags::default());
+    let router = app(Files::editor(), projects.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-project",
+            Some(&cookie),
+            duplicate_project_params(None),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(projects.duplicate_calls().is_empty());
+}
+
+#[tokio::test]
+async fn duplicate_project_rejects_a_name_over_250_characters() {
+    let router = app(Files::editor(), project_fixture());
+    let cookie = login_cookie(&router).await;
+    let name = "a".repeat(rpc::commands::projects::PROJECT_NAME_MAX + 1);
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-project",
+            Some(&cookie),
+            duplicate_project_params(Some(&name)),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
 }
 
 #[tokio::test]
