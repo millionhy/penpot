@@ -5221,6 +5221,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.152 本轮（2026-11-30，第一百五十一批：backend-rust M54 团队列表）
+
+- 目标：承接 `get-teams`，给仪表盘侧栏与团队切换器提供当前账号的团队列表。
+- 命令：无参数，需登录；按 `sql:get-teams-with-permissions` 取
+  `team_profile_rel` 里属于该 profile 且团队未软删的行，按关系
+  `created_at` 升序；`is-default` 用 `profile.default_team_id` 比对。
+- 回包：复用 `get-team` 的行映射：`id`/`name`/`is-default`/`features`/
+  `photo-id`/时间与 `permissions`（owner/admin 折叠成 `can-edit`）。
+- 偏差：`subscriptions` flag 的订阅摘要（owner profile props）、
+  `admin-console` 的组织信息与过期许可过滤未接。
+- 测试：rpc 2 条（列表顺序与权限折叠、未登录拒绝），`teams` 测试
+  22 passed；新增 `teams_live` 1 条 `#[ignore]`，覆盖软删过滤、
+  默认团队与关系排序；backend-rust workspace 829 passed + 49 ignored；
+  fmt 与 clippy（all targets, `-D warnings`）通过。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

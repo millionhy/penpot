@@ -21,7 +21,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
 文件统计、M47 文件摘要、M48 文件共享开关、M49 团队共享文件完成
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
-M53 快照预览完成（2026-11-30）。**
+M53 快照预览、M54 团队列表完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -464,7 +464,11 @@ M53 快照预览完成（2026-11-30）。**
   `data`/`revn`/`version`/`features` 并回同形文件包。rpc 4 条 +
   `snapshots_live` 扩展（`#[ignore]`）。fmt/clippy 全绿。已知偏差：
   `vern` 用时钟值、预览无 ETag、`features` 参数未参与计算、创建/恢复未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M53、已核对的契约事实、风险、红线）
+- M54 完成：团队列表。`get-teams` 需登录，按成员关系时间升序取未删
+  团队，回 `get-team` 同形行与折叠权限。rpc 2 条 + 新增
+  `teams_live` 1 条（`#[ignore]`）。fmt/clippy 全绿。已知偏差：
+  订阅摘要、`admin-console` 组织信息与过期许可过滤未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M54、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

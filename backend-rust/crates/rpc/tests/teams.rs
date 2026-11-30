@@ -136,6 +136,7 @@ struct Store {
     invitations: Vec<TeamInvitationRow>,
     member_flags: Option<RoleFlags>,
     member_count: i64,
+    teams: Vec<TeamDetail>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -161,6 +162,7 @@ impl Store {
                 can_edit: true,
             }),
             member_count: 2,
+            teams: Vec::new(),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -211,6 +213,14 @@ impl TeamStore for Store {
 
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
         Ok((file_id == FILE).then_some(self.file_team).flatten())
+    }
+
+    async fn teams_for_profile(&self, profile_id: Uuid) -> Result<Vec<TeamDetail>, Cause> {
+        Ok(if profile_id == PROFILE {
+            self.teams.clone()
+        } else {
+            Vec::new()
+        })
     }
 
     async fn team_users(&self, team_id: Uuid) -> Result<Vec<TeamUserRow>, Cause> {
@@ -1276,4 +1286,94 @@ async fn get_team_resolves_a_file_and_hides_unknown_teams() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+fn team_detail(id: Uuid, name: &str, is_default: bool, flags: RoleFlags) -> TeamDetail {
+    TeamDetail {
+        id,
+        name: name.to_owned(),
+        is_default,
+        features: vec!["variants/v1".to_owned()],
+        photo_id: None,
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+        flags,
+    }
+}
+
+#[tokio::test]
+async fn get_teams_lists_each_membership_with_permissions() {
+    let mut store = Store::owner();
+    store.teams = vec![
+        team_detail(
+            TEAM,
+            "Acme",
+            true,
+            RoleFlags {
+                is_owner: true,
+                is_admin: false,
+                can_edit: false,
+            },
+        ),
+        team_detail(
+            NEW_TEAM,
+            "Side",
+            false,
+            RoleFlags {
+                is_owner: false,
+                is_admin: true,
+                can_edit: false,
+            },
+        ),
+    ];
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post("/api/main/methods/get-teams", Some(&cookie), Value::map([])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let teams = body(response).await;
+    let teams = teams.items().expect("team vector");
+    assert_eq!(teams.len(), 2);
+    assert_eq!(teams[0].get_kw("id").and_then(Value::as_uuid), Some(TEAM));
+    assert_eq!(
+        teams[0].get_kw("name").and_then(Value::as_str),
+        Some("Acme")
+    );
+    assert!(matches!(
+        teams[0].get_kw("is-default"),
+        Some(Value::Bool(true))
+    ));
+    let permissions = teams[0].get_kw("permissions").expect("permissions");
+    assert_eq!(
+        permissions.get_kw("type").and_then(Value::as_keyword),
+        Some("membership")
+    );
+    assert!(matches!(
+        permissions.get_kw("is-owner"),
+        Some(Value::Bool(true))
+    ));
+    assert!(matches!(
+        permissions.get_kw("is-admin"),
+        Some(Value::Bool(true))
+    ));
+    assert!(matches!(
+        permissions.get_kw("can-edit"),
+        Some(Value::Bool(true))
+    ));
+    assert!(matches!(teams[1].get_kw("features"), Some(Value::Set(items)) if items.len() == 1));
+}
+
+#[tokio::test]
+async fn get_teams_requires_a_session() {
+    let router = app(Store::owner());
+    let response = send(
+        &router,
+        post("/api/main/methods/get-teams", None, Value::map([])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body(response).await), Some("authentication-required"));
 }

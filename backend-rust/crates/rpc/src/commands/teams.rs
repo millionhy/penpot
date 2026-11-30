@@ -178,6 +178,10 @@ pub trait TeamStore: Send + Sync {
         team_id: Uuid,
     ) -> Result<Option<TeamDetail>, Cause>;
 
+    /// `sql:get-teams-with-permissions`: every live team of one profile,
+    /// oldest membership first.
+    async fn teams_for_profile(&self, profile_id: Uuid) -> Result<Vec<TeamDetail>, Cause>;
+
     /// The live project's team, or `None` when the project or team is gone.
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause>;
 
@@ -278,6 +282,12 @@ impl TeamCommands {
     }
 
     fn register_reads(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-teams", move |ctx| get_teams(Arc::clone(&store), ctx))
+                .params(ParamSchema::new([])),
+        );
+
         let store = Arc::clone(&self.store);
         registry.register(
             Command::new("get-team-info", move |ctx| {
@@ -491,6 +501,16 @@ fn get_team(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
             return Ok(CommandResult::empty());
         };
         Ok(CommandResult::ok(team_detail_map(&team)))
+    })
+}
+
+fn get_teams(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let teams = store.teams_for_profile(profile_id).await?;
+        Ok(CommandResult::ok(Value::vector(
+            teams.iter().map(team_detail_map),
+        )))
     })
 }
 

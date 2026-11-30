@@ -66,6 +66,21 @@ const SQL_TEAM_DETAIL: &str = "SELECT t.id, t.name, t.features, t.photo_id, \
   WHERE t.id = $1 \
     AND t.deleted_at IS NULL";
 
+/// `sql:get-teams-with-permissions`: every live team of one profile.
+const SQL_TEAMS_FOR_PROFILE: &str = "SELECT t.id, t.name, t.features, t.photo_id, \
+        (t.id = p.default_team_id) AS is_default, \
+        (extract(epoch FROM t.created_at) * 1000)::bigint AS created_at_ms, \
+        (extract(epoch FROM t.modified_at) * 1000)::bigint AS modified_at_ms, \
+        COALESCE(tpr.is_owner, false) AS is_owner, \
+        COALESCE(tpr.is_admin, false) AS is_admin, \
+        COALESCE(tpr.can_edit, false) AS can_edit \
+   FROM team AS t \
+   JOIN profile AS p ON (p.id = $1) \
+   JOIN team_profile_rel AS tpr \
+     ON (tpr.team_id = t.id AND tpr.profile_id = $1) \
+  WHERE t.deleted_at IS NULL \
+  ORDER BY tpr.created_at ASC";
+
 /// `sql:team-users`: team members, project members and file members.
 const SQL_TEAM_USERS: &str = "SELECT pf.id, pf.fullname, pf.photo_id, pf.email \
    FROM profile AS pf \
@@ -215,6 +230,33 @@ impl TeamStore for PgTeamStore {
                 can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
             },
         }))
+    }
+
+    async fn teams_for_profile(&self, profile_id: Uuid) -> Result<Vec<TeamDetail>, Cause> {
+        let rows = sqlx::query(SQL_TEAMS_FOR_PROFILE)
+            .bind(profile_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let mut teams = Vec::with_capacity(rows.len());
+        for row in rows {
+            let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+            teams.push(TeamDetail {
+                id: row.try_get("id").map_err(db::map_sqlx)?,
+                name: row.try_get("name").map_err(db::map_sqlx)?,
+                is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+                features: features.unwrap_or_default(),
+                photo_id: row.try_get("photo_id").map_err(db::map_sqlx)?,
+                created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+                modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+                flags: RoleFlags {
+                    is_owner: row.try_get("is_owner").map_err(db::map_sqlx)?,
+                    is_admin: row.try_get("is_admin").map_err(db::map_sqlx)?,
+                    can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
+                },
+            });
+        }
+        Ok(teams)
     }
 
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
