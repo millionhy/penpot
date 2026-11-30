@@ -5239,6 +5239,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.153 本轮（2026-11-30，第一百五十二批：backend-rust M55 团队统计与 SSO 探针）
+
+- 目标：补齐团队统计只读命令与登录页的公开 SSO 域名探针。
+- `get-team-stats`：参数 `team-id`，需登录与团队读关系；复述
+  `sql:team-stats`，回项目数与文件数。与 Clojure 一样，两个计数都不额外
+  过滤软删项目或文件。
+- `get-sso-provider`：公开命令，参数 `email`；取最后一个 `@` 后的域名，
+  trim 后转小写，按 `sso_provider.domain` 查一条，只回 `{id}`。未命中
+  回 204，不检查 `is_enabled`，保持与 Clojure 的 `db/get*` 口径一致。
+- 接线：新增 `commands/sso.rs`、`pg/src/sso.rs` 与 `SsoStore`；
+  `server` 复用同一个 `PgProfileStore` 注册 SSO 命令。
+- 测试：团队统计 rpc 2 条；SSO 路由 3 条（公开命中与规范化、未命中 204、
+  非法邮箱）；域名提取单测 2 条；新增 `sso_live` 1 条 `#[ignore]`，
+  覆盖禁用行仍命中与未知域。backend-rust workspace 836 passed +
+  51 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：SSO 只支持 OIDC 行且仍只回 id；团队统计没有额外软删过滤，
+  这是参考实现的现有行为。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

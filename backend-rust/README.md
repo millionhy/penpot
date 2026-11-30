@@ -21,7 +21,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
 文件统计、M47 文件摘要、M48 文件共享开关、M49 团队共享文件完成
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
-M53 快照预览、M54 团队列表完成（2026-11-30）。**
+M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针完成
+（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -468,7 +469,13 @@ M53 快照预览、M54 团队列表完成（2026-11-30）。**
   团队，回 `get-team` 同形行与折叠权限。rpc 2 条 + 新增
   `teams_live` 1 条（`#[ignore]`）。fmt/clippy 全绿。已知偏差：
   订阅摘要、`admin-console` 组织信息与过期许可过滤未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M54、已核对的契约事实、风险、红线）
+- M55 完成：团队统计与 SSO 探针。`get-team-stats` 需登录与团队读
+  关系，复述 `sql:team-stats` 的项目/文件计数；公开
+  `get-sso-provider` 取邮箱最后一段域名、trim 后转小写，只回
+  `{id}`，未命中 204 且不检查 `is_enabled`。团队统计 rpc 2 条、
+  SSO 路由 3 条、域名单测 2 条 + `sso_live` 1 条（`#[ignore]`）。
+  fmt/clippy 全绿。已知偏差：团队统计沿用参考实现的软删计数口径。
+- 执行计划：`PLAN.md`（里程碑 M0–M55、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

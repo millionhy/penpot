@@ -126,6 +126,13 @@ pub struct TeamDetail {
     pub flags: RoleFlags,
 }
 
+/// One `sql:team-stats` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeamStats {
+    pub projects: i64,
+    pub files: i64,
+}
+
 /// One row of `sql:team-users`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamUserRow {
@@ -181,6 +188,9 @@ pub trait TeamStore: Send + Sync {
     /// `sql:get-teams-with-permissions`: every live team of one profile,
     /// oldest membership first.
     async fn teams_for_profile(&self, profile_id: Uuid) -> Result<Vec<TeamDetail>, Cause>;
+
+    /// `sql:team-stats`: project and file totals of one team.
+    async fn team_stats(&self, team_id: Uuid) -> Result<TeamStats, Cause>;
 
     /// The live project's team, or `None` when the project or team is gone.
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause>;
@@ -286,6 +296,17 @@ impl TeamCommands {
         registry.register(
             Command::new("get-teams", move |ctx| get_teams(Arc::clone(&store), ctx))
                 .params(ParamSchema::new([])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-team-stats", move |ctx| {
+                get_team_stats(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "team-id",
+                ParamKind::Uuid,
+            )])),
         );
 
         let store = Arc::clone(&self.store);
@@ -511,6 +532,19 @@ fn get_teams(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
         Ok(CommandResult::ok(Value::vector(
             teams.iter().map(team_detail_map),
         )))
+    })
+}
+
+fn get_team_stats(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let team_id = required_uuid(&ctx, "team-id")?;
+        require_read(store.as_ref(), profile_id, team_id).await?;
+        let stats = store.team_stats(team_id).await?;
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("projects"), Value::Integer(stats.projects)),
+            (Value::kw("files"), Value::Integer(stats.files)),
+        ])))
     })
 }
 

@@ -13,8 +13,8 @@ use rpc::commands::auth::{
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
-    CreatedTeam, TeamCommands, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStore,
-    TeamUserRow,
+    CreatedTeam, TeamCommands, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStats,
+    TeamStore, TeamUserRow,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -137,6 +137,7 @@ struct Store {
     member_flags: Option<RoleFlags>,
     member_count: i64,
     teams: Vec<TeamDetail>,
+    stats: TeamStats,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -163,6 +164,10 @@ impl Store {
             }),
             member_count: 2,
             teams: Vec::new(),
+            stats: TeamStats {
+                projects: 3,
+                files: 7,
+            },
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -221,6 +226,11 @@ impl TeamStore for Store {
         } else {
             Vec::new()
         })
+    }
+
+    async fn team_stats(&self, team_id: Uuid) -> Result<TeamStats, Cause> {
+        assert_eq!(team_id, TEAM);
+        Ok(self.stats)
     }
 
     async fn team_users(&self, team_id: Uuid) -> Result<Vec<TeamUserRow>, Cause> {
@@ -1376,4 +1386,42 @@ async fn get_teams_requires_a_session() {
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(code(&body(response).await), Some("authentication-required"));
+}
+
+#[tokio::test]
+async fn get_team_stats_answers_the_counts() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-stats",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let stats = body(response).await;
+    assert_eq!(stats.get_kw("projects").and_then(Value::as_i64), Some(3));
+    assert_eq!(stats.get_kw("files").and_then(Value::as_i64), Some(7));
+}
+
+#[tokio::test]
+async fn get_team_stats_requires_read_permission() {
+    let mut store = Store::owner();
+    store.flags = None;
+    let router = app(store);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-stats",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
 }

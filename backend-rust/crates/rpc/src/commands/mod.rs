@@ -19,6 +19,7 @@ pub mod recovery;
 pub mod registration;
 pub mod shares;
 pub mod snapshots;
+pub mod sso;
 mod stats;
 mod summary;
 pub mod teams;

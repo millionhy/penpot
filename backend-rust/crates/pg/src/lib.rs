@@ -62,6 +62,7 @@ mod project;
 mod recovery;
 mod registration;
 mod snapshots;
+mod sso;
 mod storage;
 mod storage_gc;
 mod task;

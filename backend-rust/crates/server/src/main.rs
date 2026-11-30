@@ -111,8 +111,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .public(),
     );
 
+    let profiles = Arc::new(PgProfileStore::new(database.clone()));
     AuthCommands {
-        profiles: Arc::new(PgProfileStore::new(database.clone())),
+        profiles: profiles.clone(),
         sessions: Arc::new(PgSessionCreator::new(database.clone())),
         token: token.clone(),
         cookie: cookie.clone(),
@@ -120,6 +121,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         login_enabled: flags.contains("login") || flags.contains("login-with-password"),
     }
     .register(&mut registry);
+
+    rpc::commands::sso::SsoCommands::new(profiles).register(&mut registry);
 
     register_environment_commands(&mut registry, &config, &database, cookie.clone());
 

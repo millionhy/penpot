@@ -17,8 +17,8 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
-    non_deletable_team, CreatedTeam, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStore,
-    TeamUserRow,
+    non_deletable_team, CreatedTeam, TeamDetail, TeamInfo, TeamInvitationRow, TeamRole, TeamStats,
+    TeamStore, TeamUserRow,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -80,6 +80,13 @@ const SQL_TEAMS_FOR_PROFILE: &str = "SELECT t.id, t.name, t.features, t.photo_id
      ON (tpr.team_id = t.id AND tpr.profile_id = $1) \
   WHERE t.deleted_at IS NULL \
   ORDER BY tpr.created_at ASC";
+
+/// `sql:team-stats`: project and file totals of one team.
+const SQL_TEAM_STATS: &str = "SELECT \
+        (SELECT count(*) FROM project WHERE team_id = $1)::bigint AS projects, \
+        (SELECT count(*) FROM file AS f \
+           JOIN project AS p ON (p.id = f.project_id) \
+          WHERE p.team_id = $1)::bigint AS files";
 
 /// `sql:team-users`: team members, project members and file members.
 const SQL_TEAM_USERS: &str = "SELECT pf.id, pf.fullname, pf.photo_id, pf.email \
@@ -257,6 +264,18 @@ impl TeamStore for PgTeamStore {
             });
         }
         Ok(teams)
+    }
+
+    async fn team_stats(&self, team_id: Uuid) -> Result<TeamStats, Cause> {
+        let row = sqlx::query(SQL_TEAM_STATS)
+            .bind(team_id)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(TeamStats {
+            projects: row.try_get("projects").map_err(db::map_sqlx)?,
+            files: row.try_get("files").map_err(db::map_sqlx)?,
+        })
     }
 
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
