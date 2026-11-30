@@ -44,7 +44,7 @@ use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::environment::EnvironmentCommands;
 use rpc::commands::files::{
     FileBlobStore, FileCommands, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
-    DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
+    DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE, DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
 };
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
@@ -622,6 +622,12 @@ fn register_file_commands(
             .i64("upload-max-chunk-size")
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(DEFAULT_UPLOAD_MAX_CHUNK_SIZE),
+    )
+    .with_upload_session_quota(
+        config
+            .i64("quotes-upload-sessions-per-profile")
+            .and_then(|value| i32::try_from(value).ok())
+            .unwrap_or(DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE),
     )
     .with_public_uri(config.public_uri())
     .with_enabled_features(config::enabled_features(config.flags()))

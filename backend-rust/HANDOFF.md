@@ -110,6 +110,8 @@
 
 | 阶段 B（M80） | **M80 ✅（2026-12-01）**：demo 清理任务。`DemoPurgeTasks`/`DemoPurgeHandler` 从 `profile-id` 取 UUID，缺失即失败；`PgDemoPurge` 单事务写 `profile.deleted_at` 并复用 `enqueue_delete_object` 入队 `profile` 级联。注册表扩到 13 条，`PENPOT_TASK_NAMES` 与 Clojure registry 契约同步；`PgTaskRepository::insert` 抽出通用 `insert_task` 供事务使用；server 按 tenant 装配。worker 3 条测试 + pg 1 条 `#[ignore]` live；workspace 941 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.178。已知偏差：重复清理会重复入队，与 Clojure 一致，真实 PG live 待跑 |
 
+| 阶段 B（M81） | **M81 ✅（2026-12-01）**：上传会话配额。`create-upload-session` 插入前统计 `upload_session` 中未删会话，达到 `quotes-upload-sessions-per-profile`（默认 5）就回 `max-quote-reached`，带 target/quote/count；`FileCommands` 新增 `with_upload_session_quota`。`quotes-upload-sessions-per-profile`、`quotes-upload-chunks-per-session`、`upload-max-chunk-size` 提升为已知配置键，默认 5/20/30 MiB；server 按配置装配。rpc 1 条新测试；workspace 942 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.179。已知偏差：检查与插入非原子，与 Clojure 一致 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

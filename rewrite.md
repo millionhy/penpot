@@ -5981,6 +5981,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.179 本轮（2026-12-01，第一百七十八批：backend-rust M81 上传会话配额）
+
+- 目标：补上 M66 留下的 `quotes-upload-sessions-per-profile` 缺口。
+- RPC：`create-upload-session` 在插入前调用
+  `FileStore::count_upload_sessions`，达到配置上限就回
+  `restriction/max-quote-reached`，`target` 为
+  `upload-sessions-per-profile`，并带 `quote` 与 `count`。默认上限 5。
+- PG：计数只算 `deleted_at IS NULL` 的会话，与
+  `quotes.clj` 的统计口径一致。检查与插入分开，保留 Clojure 的
+  先查后写行为。
+- 配置：`quotes-upload-sessions-per-profile`、
+  `quotes-upload-chunks-per-session` 和 `upload-max-chunk-size`
+  从待接入表提升为已知键，默认值分别为 5、20 与 30 MiB；此前这两项
+  分块配置在 Rust 侧读不到环境变量覆盖。
+- server：`FileCommands` 读配置装配会话上限；测试路由固定为 2。
+- 测试：rpc 新增“已有 2 个会话时拒绝新建”1 条；workspace
+  942 passed + 66 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：检查与插入不在同一事务，与 Clojure 一致；并发请求仍可能
+  同时越过上限。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

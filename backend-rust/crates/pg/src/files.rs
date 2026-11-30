@@ -258,6 +258,9 @@ const SQL_TOUCH_FILE_METADATA: &str = "UPDATE file \
 const SQL_INSERT_UPLOAD_SESSION: &str =
     "INSERT INTO upload_session (id, profile_id, total_chunks) VALUES ($1, $2, $3)";
 
+const SQL_COUNT_UPLOAD_SESSIONS: &str =
+    "SELECT count(*) FROM upload_session WHERE profile_id = $1 AND deleted_at IS NULL";
+
 /// `db/get ... :for-update true` of `check-upload-chunk-slot`.
 const SQL_LOCK_UPLOAD_SESSION: &str = "SELECT total_chunks, \
             (deleted_at IS NOT NULL) AS consumed \
@@ -1153,6 +1156,14 @@ impl FileStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?;
         Ok(())
+    }
+
+    async fn count_upload_sessions(&self, profile_id: Uuid) -> Result<i64, Cause> {
+        sqlx::query_scalar(SQL_COUNT_UPLOAD_SESSIONS)
+            .bind(profile_id)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)
     }
 
     async fn reserve_upload_chunk(

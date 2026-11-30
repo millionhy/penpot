@@ -339,6 +339,24 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "quotes-upload-chunks-per-session",
+        kind: ValueKind::Int,
+        default: Some("20"),
+        required: false,
+    },
+    KeySpec {
+        name: "quotes-upload-sessions-per-profile",
+        kind: ValueKind::Int,
+        default: Some("5"),
+        required: false,
+    },
+    KeySpec {
+        name: "upload-max-chunk-size",
+        kind: ValueKind::Int,
+        default: Some("31457280"),
+        required: false,
+    },
+    KeySpec {
         name: "smtp-default-from",
         kind: ValueKind::Str,
         default: Some("Penpot <no-reply@example.com>"),

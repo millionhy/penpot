@@ -286,6 +286,7 @@ struct Files {
     chunk_reservation: Option<ChunkReservation>,
     link_upload_chunk_ok: bool,
     upload_chunks: Option<UploadSessionChunks>,
+    upload_sessions: i64,
     insert_from_session_ok: bool,
     calls: Arc<Mutex<Vec<Call>>>,
 }
@@ -522,6 +523,7 @@ impl Files {
             chunk_reservation: None,
             link_upload_chunk_ok: true,
             upload_chunks: None,
+            upload_sessions: 0,
             insert_from_session_ok: true,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -857,6 +859,14 @@ impl FileStore for Files {
                 total_chunks,
             });
         Ok(())
+    }
+
+    async fn count_upload_sessions(&self, profile_id: Uuid) -> Result<i64, Cause> {
+        Ok(if profile_id == PROFILE {
+            self.upload_sessions
+        } else {
+            0
+        })
     }
 
     async fn reserve_upload_chunk(
@@ -3502,6 +3512,7 @@ fn chunk_router(
     )
     .with_media_store(Arc::new(media))
     .with_upload_limits(max_chunks, max_chunk_size)
+    .with_upload_session_quota(2)
     .with_clock(Arc::new(|| NOW));
     if let Some(blobs) = blobs {
         files = files.with_blob_store(blobs);
@@ -3628,6 +3639,35 @@ async fn create_upload_session_checks_the_chunk_limit_and_inserts_the_row() {
             total_chunks: 2,
         }]
     );
+}
+
+#[tokio::test]
+async fn create_upload_session_enforces_the_profile_quota() {
+    let mut files = Files::editor();
+    files.upload_sessions = 2;
+    let observed = files.clone();
+    let router = chunk_router(
+        files,
+        Media::new(UPLOAD_MEDIA_ID),
+        None,
+        20,
+        rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
+    );
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-upload-session",
+            Some(&cookie),
+            session_params(2),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("max-quote-reached"));
+    assert!(observed.calls().is_empty());
 }
 
 #[tokio::test]

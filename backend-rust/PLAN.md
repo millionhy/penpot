@@ -1412,7 +1412,11 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `file-gc-scheduler` 链路，再做浏览器两标签页联调。M80 补了
 `demo-purge`：读取 `profile-id` 后单事务软删 `profile` 并入队
 `delete-object`，注册表扩到 13 条。下一步仍是 `file-gc` 与
-`file-gc-scheduler` 的清理链，之后补 `offload-file-data`。
+`file-gc-scheduler` 的清理链，之后补 `offload-file-data`。M81 补了
+上传会话配额：`create-upload-session` 先统计未删会话，超过
+`quotes-upload-sessions-per-profile` 就拒绝；分块大小与会话上限三项
+配置从待接入表提升为已知键。下一步补登录锁定（Redis 计数）与
+`file-gc` 清理链。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

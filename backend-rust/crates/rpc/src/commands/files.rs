@@ -75,6 +75,9 @@ use super::stats;
 use super::summary;
 use super::{authentication_required, cause, not_found, params_validation};
 
+/// `quotes-upload-sessions-per-profile` default.
+pub const DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE: i32 = 5;
+
 /// File migrations are outside this slice. Keep the `ETag` stable across
 /// restarts and change this marker when the migration set is ported.
 const FILE_ETAG_MIGRATIONS: &str = "backend-rust-file-migrations-v1";
@@ -514,6 +517,9 @@ pub trait FileStore: Send + Sync {
         total_chunks: i32,
     ) -> Result<(), Cause>;
 
+    /// Count live upload sessions belonging to one profile.
+    async fn count_upload_sessions(&self, profile_id: Uuid) -> Result<i64, Cause>;
+
     /// Lock the session row, run the chunk validations and insert a mapping
     /// with a NULL object id, all in one transaction.
     async fn reserve_upload_chunk(
@@ -624,6 +630,7 @@ pub struct FileCommands {
     public_uri: String,
     media_max_file_size: usize,
     max_chunks_per_session: i32,
+    max_sessions_per_profile: i32,
     upload_max_chunk_size: usize,
     enabled_features: BTreeSet<String>,
     clock: Clock,
@@ -649,6 +656,7 @@ impl FileCommands {
             public_uri: "http://localhost:3449".to_owned(),
             media_max_file_size: DEFAULT_MEDIA_MAX_FILE_SIZE,
             max_chunks_per_session: DEFAULT_MAX_CHUNKS_PER_SESSION,
+            max_sessions_per_profile: DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE,
             upload_max_chunk_size: DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
             enabled_features: config::enabled_features(&config::FlagSet::default()),
             clock: Arc::new(system_now_ms),
@@ -697,6 +705,13 @@ impl FileCommands {
     pub fn with_upload_limits(mut self, max_chunks: i32, max_chunk_size: usize) -> Self {
         self.max_chunks_per_session = max_chunks;
         self.upload_max_chunk_size = max_chunk_size;
+        self
+    }
+
+    /// Override `quotes-upload-sessions-per-profile`.
+    #[must_use]
+    pub fn with_upload_session_quota(mut self, max_sessions: i32) -> Self {
+        self.max_sessions_per_profile = max_sessions;
         self
     }
 
@@ -1011,9 +1026,10 @@ impl FileCommands {
     fn register_chunked_upload(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let max_chunks = self.max_chunks_per_session;
+        let max_sessions = self.max_sessions_per_profile;
         registry.register(
             Command::new("create-upload-session", move |ctx| {
-                create_upload_session(Arc::clone(&store), max_chunks, ctx)
+                create_upload_session(Arc::clone(&store), max_chunks, max_sessions, ctx)
             })
             .params(ParamSchema::new([ParamSpec::required(
                 "total-chunks",
@@ -2404,6 +2420,7 @@ fn parse_chunk_upload(value: Option<&Value>) -> Result<ChunkUpload, Cause> {
 fn create_upload_session(
     store: Arc<dyn FileStore>,
     max_chunks: i32,
+    max_sessions: i32,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -2421,6 +2438,10 @@ fn create_upload_session(
         if total_chunks > max_chunks {
             return Err(max_quote_reached(max_chunks));
         }
+        let count = store.count_upload_sessions(profile_id).await?;
+        if count >= i64::from(max_sessions) {
+            return Err(session_quota_reached(max_sessions, count));
+        }
         let session_id = Uuid::new_v4();
         store
             .create_upload_session(session_id, profile_id, total_chunks)
@@ -2430,6 +2451,19 @@ fn create_upload_session(
             Value::Uuid(session_id),
         )])))
     })
+}
+
+fn session_quota_reached(quote: i32, count: i64) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("restriction")),
+        (Value::kw("code"), Value::kw("max-quote-reached")),
+        (
+            Value::kw("target"),
+            Value::str("upload-sessions-per-profile"),
+        ),
+        (Value::kw("quote"), Value::Integer(i64::from(quote))),
+        (Value::kw("count"), Value::Integer(count)),
+    ]))
 }
 
 fn max_quote_reached(max_chunks: i32) -> Cause {
