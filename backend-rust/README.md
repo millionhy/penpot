@@ -22,7 +22,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 文件统计、M47 文件摘要、M48 文件共享开关、M49 团队共享文件完成
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
-缩略图数据、M57 对象缩略图列表完成（2026-11-30）。**
+缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -490,7 +490,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `params-validation`）；把 `file_tagged_object_thumbnail` 读成
   object-id → media-id 映射并丢弃空 `media_id`。rpc 2 条 + `live` 扩展
   断言。fmt/clippy 全绿。已知偏差：`media-id` 按 UUID 值返回。
-- 执行计划：`PLAN.md`（里程碑 M0–M57、已核对的契约事实、风险、红线）
+- M58 完成：对象缩略图删除。`delete-file-object-thumbnail` 需文件编辑
+  关系，事务内 `FOR UPDATE` 取一行，先 touch 旧媒体对象再软删；
+  `delete-file-object-thumbnails` 校验 ≤200 条、每条 ≤250 字符，按
+  object-id 前段的文件 id 逐个查编辑权限，一条 `UPDATE ... RETURNING`
+  软删并 touch，空列表直接回 nil。rpc 2 条 + `live` 断言扩展。
+  fmt/clippy 全绿。已知偏差：无法解析的 object-id 跳过权限集合，单删取
+  第一条 tag 行，climit/重试/审计未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M58、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

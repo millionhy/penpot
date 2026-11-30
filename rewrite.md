@@ -5310,6 +5310,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.156 本轮（2026-11-30，第一百五十五批：backend-rust M58 对象缩略图删除）
+
+- 目标：补 `delete-file-object-thumbnail` 与 `delete-file-object-thumbnails`，
+  把对象缩略图的软删与媒体对象 touch 接上。
+- `delete-file-object-thumbnail`：参数 `file-id`、`object-id`（≤250 字符），
+  需文件编辑关系；事务内 `FOR UPDATE` 取一行（按 tag 定序取第一条），
+  先 `touched_at = now()` 标记旧媒体对象，再按下发 `deleted_at`。回 nil。
+- `delete-file-object-thumbnails`：参数 `object-ids`（≤200 条，每条
+  ≤250 字符），从每条的 `/<...>` 前段解析文件 id，逐个文件查编辑关系；
+  一条 `UPDATE ... RETURNING media_id` 软删全部命中行并 touch 返回的
+  媒体对象。空列表直接回 nil，不查库。
+- 接线：`FileStore` 增加 `delete_object_thumbnail` 与
+  `delete_object_thumbnails`；PG 适配器两个事务，touch 复用
+  `UPDATE storage_object SET touched_at = now()`（与 `sto/touch-object!`
+  同义）。注册从 `register` 拆出 `register_thumbnail_writes` 与
+  `register_trash`，避免单方法过长。
+- 测试：rpc 2 条（单删编辑权限与调用记录；批量编辑权限、空列表、201 条
+  越界、251 字符越界）；`live` 缩略图用例补两条空结果断言。
+  workspace 846 passed + 52 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：批量删除会跳过无法从 object-id 解析出的文件 id（参考实现会
+  把它们并入权限集合）；单删按 tag 取第一条（参考实现的 `db/get*` 在多
+  tag 行时会报错）。climit、重试与审计未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

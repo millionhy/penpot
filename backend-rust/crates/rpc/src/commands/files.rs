@@ -28,6 +28,8 @@
 //! path: it picks the page and frame to render, prunes the objects to that
 //! frame tree, and (by default) swaps frames that already have a stored
 //! thumbnail for `:thumbnail-id` with an empty `:shapes` vector.
+//! M57/M58 add the object thumbnail listing and its two soft-delete
+//! commands, which touch the previous media objects for the storage GC.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -309,6 +311,18 @@ pub trait FileStore: Send + Sync {
         tag: Option<&str>,
     ) -> Result<BTreeMap<String, Uuid>, Cause>;
 
+    /// Soft-delete one object thumbnail and touch its media object. Returns
+    /// the touched media id; `None` when no row matched.
+    async fn delete_object_thumbnail(
+        &self,
+        file_id: Uuid,
+        object_id: &str,
+    ) -> Result<Option<Uuid>, Cause>;
+
+    /// Soft-delete every live row whose object id is listed and touch their
+    /// media objects. Returns the touched media ids.
+    async fn delete_object_thumbnails(&self, object_ids: &[String]) -> Result<Vec<Uuid>, Cause>;
+
     /// One live `file_data` fragment row.
     async fn file_fragment(
         &self,
@@ -409,6 +423,8 @@ impl FileCommands {
     }
 
     pub fn register(&self, registry: &mut Registry) {
+        self.register_thumbnail_writes(registry);
+
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
         registry.register(
@@ -472,7 +488,11 @@ impl FileCommands {
         );
 
         self.register_file_reads(registry);
+        self.register_trash(registry);
+    }
 
+    /// The team trash reads and writes (M23).
+    fn register_trash(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let projects = Arc::clone(&self.projects);
         let clock = Arc::clone(&self.clock);
@@ -548,6 +568,31 @@ impl FileCommands {
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::optional("tag", ParamKind::Str),
             ])),
+        );
+    }
+
+    /// The two object thumbnail soft deletes (M58).
+    fn register_thumbnail_writes(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("delete-file-object-thumbnail", move |ctx| {
+                delete_file_object_thumbnail(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("object-id", ParamKind::Str),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("delete-file-object-thumbnails", move |ctx| {
+                delete_file_object_thumbnails(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "object-ids",
+                ParamKind::Vec(Box::new(ParamKind::Str)),
+            )])),
         );
     }
 
@@ -1366,6 +1411,75 @@ fn get_file_object_thumbnails(store: Arc<dyn FileStore>, ctx: CommandContext) ->
             |(object_id, media_id)| (Value::str(object_id), Value::Uuid(media_id)),
         ))))
     })
+}
+
+/// `::delete-file-object-thumbnail`: edition only, soft-delete one row.
+fn delete_file_object_thumbnail(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let Some(object_id) = ctx.param("object-id").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        if object_id.chars().count() > 250 {
+            return Err(params_validation());
+        }
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            _ => return Err(not_found()),
+        }
+        store.delete_object_thumbnail(file_id, object_id).await?;
+        Ok(CommandResult::ok(Value::Nil))
+    })
+}
+
+/// `::delete-file-object-thumbnails`: edition on every file named by the
+/// object ids, then one bulk soft delete.
+fn delete_file_object_thumbnails(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let Some(items) = ctx.param("object-ids").and_then(Value::items) else {
+            return Err(params_validation());
+        };
+        if items.len() > 200 {
+            return Err(params_validation());
+        }
+        let mut object_ids = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(object_id) = item.as_str() else {
+                return Err(params_validation());
+            };
+            if object_id.chars().count() > 250 {
+                return Err(params_validation());
+            }
+            object_ids.push(object_id.to_owned());
+        }
+        if object_ids.is_empty() {
+            return Ok(CommandResult::ok(Value::Nil));
+        }
+        let mut file_ids: Vec<Uuid> = object_ids
+            .iter()
+            .filter_map(|object_id| thumbnail_file_id(object_id))
+            .collect();
+        file_ids.sort_unstable();
+        file_ids.dedup();
+        for file_id in file_ids {
+            match store.file_permissions(profile_id, file_id).await? {
+                Some(flags) if flags.edits() => {}
+                _ => return Err(not_found()),
+            }
+        }
+        store.delete_object_thumbnails(&object_ids).await?;
+        Ok(CommandResult::ok(Value::Nil))
+    })
+}
+
+/// `thc/get-file-id`: the first `/` segment, when it is a uuid.
+fn thumbnail_file_id(object_id: &str) -> Option<Uuid> {
+    object_id
+        .split('/')
+        .next()
+        .and_then(|head| head.parse().ok())
 }
 
 fn thumbnail_response(file_id: Uuid, revn: i64, page: Value) -> Value {

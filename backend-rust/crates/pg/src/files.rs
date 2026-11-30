@@ -138,6 +138,26 @@ const SQL_FILE_OBJECT_THUMBNAILS_BY_TAG: &str = "SELECT object_id, media_id \
     AND ($2::text IS NULL OR tag = $2::text) \
     AND deleted_at IS NULL";
 
+/// `sql:get-file-object-thumbnail`, minus the tag (M58).
+const SQL_OBJECT_THUMBNAIL_FOR_DELETE: &str = "SELECT tag, media_id \
+   FROM file_tagged_object_thumbnail \
+  WHERE file_id = $1 \
+    AND object_id = $2 \
+  ORDER BY tag \
+  LIMIT 1 \
+    FOR UPDATE";
+
+/// `delete-file-object-thumbnails!`, one statement with RETURNING (M58).
+const SQL_DELETE_OBJECT_THUMBNAILS: &str = "UPDATE file_tagged_object_thumbnail \
+      SET deleted_at = now() \
+    WHERE object_id = ANY($1::text[]) \
+      AND deleted_at IS NULL \
+RETURNING media_id";
+
+/// `sto/touch-object!`; the storage GC re-checks touched rows.
+const SQL_TOUCH_STORAGE_OBJECTS: &str =
+    "UPDATE storage_object SET touched_at = now() WHERE id = ANY($1::uuid[])";
+
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
@@ -600,6 +620,76 @@ impl FileStore for PgFileStore {
             }
         }
         Ok(thumbnails)
+    }
+
+    async fn delete_object_thumbnail(
+        &self,
+        file_id: Uuid,
+        object_id: &str,
+    ) -> Result<Option<Uuid>, Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(SQL_OBJECT_THUMBNAIL_FOR_DELETE)
+            .bind(file_id)
+            .bind(object_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(None);
+        };
+        let tag: String = row.try_get("tag").map_err(db::map_sqlx)?;
+        let media_id: Option<Uuid> = row.try_get("media_id").map_err(db::map_sqlx)?;
+        if let Some(media_id) = media_id {
+            sqlx::query(SQL_TOUCH_STORAGE_OBJECTS)
+                .bind(vec![media_id])
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        sqlx::query(
+            "UPDATE file_tagged_object_thumbnail \
+                SET deleted_at = now() \
+              WHERE file_id = $1 \
+                AND object_id = $2 \
+                AND tag = $3",
+        )
+        .bind(file_id)
+        .bind(object_id)
+        .bind(tag)
+        .execute(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(media_id)
+    }
+
+    async fn delete_object_thumbnails(&self, object_ids: &[String]) -> Result<Vec<Uuid>, Cause> {
+        if object_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.database.begin().await?;
+        let rows = sqlx::query(SQL_DELETE_OBJECT_THUMBNAILS)
+            .bind(object_ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let mut media_ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            let media_id: Option<Uuid> = row.try_get("media_id").map_err(db::map_sqlx)?;
+            if let Some(media_id) = media_id {
+                media_ids.push(media_id);
+            }
+        }
+        if !media_ids.is_empty() {
+            sqlx::query(SQL_TOUCH_STORAGE_OBJECTS)
+                .bind(&media_ids)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(media_ids)
     }
 
     async fn file_fragment(

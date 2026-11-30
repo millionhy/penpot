@@ -167,6 +167,13 @@ enum Call {
     SnapshotUnlock {
         id: Uuid,
     },
+    DeleteObjectThumbnail {
+        file_id: Uuid,
+        object_id: String,
+    },
+    DeleteObjectThumbnails {
+        object_ids: Vec<String>,
+    },
 }
 
 fn editor() -> RoleFlags {
@@ -429,6 +436,34 @@ impl FileStore for Files {
                 })
             })
             .map(|(object_id, media_id)| (object_id.clone(), *media_id))
+            .collect())
+    }
+
+    async fn delete_object_thumbnail(
+        &self,
+        file_id: Uuid,
+        object_id: &str,
+    ) -> Result<Option<Uuid>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::DeleteObjectThumbnail {
+                file_id,
+                object_id: object_id.to_owned(),
+            });
+        Ok(self.object_thumbnails.get(object_id).copied())
+    }
+
+    async fn delete_object_thumbnails(&self, object_ids: &[String]) -> Result<Vec<Uuid>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::DeleteObjectThumbnails {
+                object_ids: object_ids.to_vec(),
+            });
+        Ok(object_ids
+            .iter()
+            .filter_map(|object_id| self.object_thumbnails.get(object_id).copied())
             .collect())
     }
 
@@ -3295,6 +3330,130 @@ async fn object_thumbnails_require_a_relation_and_a_short_tag() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(code(&body(response).await), Some("params-validation"));
+}
+
+#[tokio::test]
+async fn delete_object_thumbnail_requires_edition_and_records_the_call() {
+    let object_id = format!("{FILE_A}/page/{}/frame", Uuid::from_u128(380));
+    let files = Files::editor();
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-object-thumbnail",
+            Some(&cookie),
+            page_params([(Value::kw("object-id"), Value::str(object_id.clone()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body(response).await.is_nil());
+    assert_eq!(
+        observed.calls(),
+        vec![Call::DeleteObjectThumbnail {
+            file_id: FILE_A,
+            object_id,
+        }]
+    );
+
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-object-thumbnail",
+            Some(&cookie),
+            page_params([(Value::kw("object-id"), Value::str("thumb"))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(observed.calls().is_empty());
+}
+
+#[tokio::test]
+async fn delete_object_thumbnails_checks_every_file_and_validates_the_list() {
+    let first = format!("{FILE_A}/page/one/frame");
+    let second = format!("{FILE_B}/page/two/frame");
+    let files = Files::editor();
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let object_ids = vec![first.clone(), second.clone(), first.clone()];
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-object-thumbnails",
+            Some(&cookie),
+            Value::map([(
+                Value::kw("object-ids"),
+                Value::vector(object_ids.iter().cloned().map(Value::str)),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body(response).await.is_nil());
+    assert_eq!(
+        observed.calls(),
+        vec![Call::DeleteObjectThumbnails {
+            object_ids: object_ids.clone(),
+        }]
+    );
+
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-object-thumbnails",
+            Some(&cookie),
+            Value::map([(
+                Value::kw("object-ids"),
+                Value::vector([Value::str(first.clone())]),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(observed.calls().is_empty());
+
+    let files = Files::editor();
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let too_many: Vec<Value> = (0..201)
+        .map(|index| Value::str(format!("{FILE_A}/page/{index}/frame")))
+        .collect();
+    let cases = [
+        (Value::vector([]), StatusCode::OK),
+        (Value::vector(too_many), StatusCode::BAD_REQUEST),
+        (
+            Value::vector([Value::str("x".repeat(251))]),
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    for (object_ids, expected) in cases {
+        let response = send(
+            &router,
+            post(
+                "/api/main/methods/delete-file-object-thumbnails",
+                Some(&cookie),
+                Value::map([(Value::kw("object-ids"), object_ids)]),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+    }
+    assert!(observed.calls().is_empty());
 }
 
 #[tokio::test]

@@ -1770,6 +1770,16 @@ async fn object_thumbnail_lookup_honours_the_object_id_filter() {
         .await
         .expect("tagged object thumbnails")
         .is_empty());
+    assert!(store
+        .delete_object_thumbnail(file, &object_id)
+        .await
+        .expect("missing object thumbnail")
+        .is_none());
+    assert!(store
+        .delete_object_thumbnails(std::slice::from_ref(&object_id))
+        .await
+        .expect("missing object thumbnails")
+        .is_empty());
     database.close().await;
 }
 
