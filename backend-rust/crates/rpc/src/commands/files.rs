@@ -34,6 +34,8 @@
 //! `file-thumbnail` bucket and upserts `(file-id, revn)` in one transaction.
 //! M61 adds `create-file-object-thumbnail`, the same write for one tagged
 //! frame or component and the `file-object-thumbnail` bucket.
+//! M62 adds `clone-file-media-object`, which copies an existing media row
+//! into another file after checking both files' permissions.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -162,6 +164,22 @@ pub struct ObjectThumbnailRow {
     pub created_at_ms: i64,
     pub updated_at_ms: Option<i64>,
     pub deleted_at_ms: Option<i64>,
+}
+
+/// One `file_media_object` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMediaObjectRow {
+    pub id: Uuid,
+    pub file_id: Uuid,
+    pub created_at_ms: i64,
+    pub deleted_at_ms: Option<i64>,
+    pub name: String,
+    pub width: i64,
+    pub height: i64,
+    pub mtype: String,
+    pub is_local: bool,
+    pub media_id: Uuid,
+    pub thumbnail_id: Option<Uuid>,
 }
 
 /// Reads one `storage_object` blob by id.
@@ -396,6 +414,18 @@ pub trait FileStore: Send + Sync {
         now_ms: i64,
     ) -> Result<Option<ObjectThumbnailRow>, Cause>;
 
+    /// One media object row by id.
+    async fn file_media_object(&self, id: Uuid) -> Result<Option<FileMediaObjectRow>, Cause>;
+
+    /// Copy a media object row into `target_file_id` with a fresh id and
+    /// return the inserted row.
+    async fn clone_file_media_object(
+        &self,
+        source: &FileMediaObjectRow,
+        target_file_id: Uuid,
+        is_local: bool,
+    ) -> Result<FileMediaObjectRow, Cause>;
+
     /// One live `file_data` fragment row.
     async fn file_fragment(
         &self,
@@ -524,6 +554,7 @@ impl FileCommands {
 
     pub fn register(&self, registry: &mut Registry) {
         self.register_thumbnail_writes(registry);
+        self.register_media_writes(registry);
 
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
@@ -738,6 +769,21 @@ impl FileCommands {
                 "object-ids",
                 ParamKind::Vec(Box::new(ParamKind::Str)),
             )])),
+        );
+    }
+
+    /// `clone-file-media-object` (M62).
+    fn register_media_writes(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("clone-file-media-object", move |ctx| {
+                clone_file_media_object(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::required("is-local", ParamKind::Bool),
+                ParamSpec::required("id", ParamKind::Uuid),
+            ])),
         );
     }
 
@@ -1694,6 +1740,63 @@ fn object_thumbnail_response(row: ObjectThumbnailRow) -> Value {
         (
             Value::kw("deleted-at"),
             row.deleted_at_ms.map_or(Value::Nil, Value::Instant),
+        ),
+    ])
+}
+
+/// `::clone-file-media-object`: copy one media row into the target file.
+fn clone_file_media_object(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let source_id = required_uuid(&ctx, "id")?;
+        let is_local = match ctx.param("is-local") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(params_validation()),
+        };
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            _ => return Err(not_found()),
+        }
+        let Some(source) = store.file_media_object(source_id).await? else {
+            return Err(cause(
+                "not-found",
+                "object-not-found",
+                Some("source media object not found"),
+            ));
+        };
+        if store
+            .file_permissions(profile_id, source.file_id)
+            .await?
+            .is_none()
+        {
+            return Err(not_found());
+        }
+        let row = store
+            .clone_file_media_object(&source, file_id, is_local)
+            .await?;
+        Ok(CommandResult::ok(media_object_response(row)))
+    })
+}
+
+fn media_object_response(row: FileMediaObjectRow) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(row.id)),
+        (Value::kw("file-id"), Value::Uuid(row.file_id)),
+        (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+        (
+            Value::kw("deleted-at"),
+            row.deleted_at_ms.map_or(Value::Nil, Value::Instant),
+        ),
+        (Value::kw("name"), Value::str(row.name)),
+        (Value::kw("width"), Value::Integer(row.width)),
+        (Value::kw("height"), Value::Integer(row.height)),
+        (Value::kw("mtype"), Value::str(row.mtype)),
+        (Value::kw("is-local"), Value::Bool(row.is_local)),
+        (Value::kw("media-id"), Value::Uuid(row.media_id)),
+        (
+            Value::kw("thumbnail-id"),
+            row.thumbnail_id.map_or(Value::Nil, Value::Uuid),
         ),
     ])
 }

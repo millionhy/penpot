@@ -14,8 +14,9 @@ use rpc::commands::auth::{
 };
 use rpc::commands::files::{
     DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileEtagRow,
-    FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaStore, FileProjectRow, FileSharedRow,
-    FileStore, LibraryRow, ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, FILE_NAME_MAX,
+    FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow, FileMediaStore,
+    FileProjectRow, FileSharedRow, FileStore, LibraryRow, ObjectThumbnailRow, RenamedFile,
+    SetFileSharedOutcome, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{
     LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
@@ -45,6 +46,7 @@ const SOURCE_PROJECT: Uuid = Uuid::from_u128(5);
 const DEST_PROJECT: Uuid = Uuid::from_u128(6);
 const FILE_A: Uuid = Uuid::from_u128(7);
 const FILE_B: Uuid = Uuid::from_u128(8);
+const CLONE_MEDIA_ID: Uuid = Uuid::from_u128(990);
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -185,6 +187,11 @@ enum Call {
         tag: String,
         media_id: Uuid,
     },
+    CloneFileMediaObject {
+        source_id: Uuid,
+        target_file_id: Uuid,
+        is_local: bool,
+    },
 }
 
 fn editor() -> RoleFlags {
@@ -198,12 +205,14 @@ fn editor() -> RoleFlags {
 #[allow(clippy::struct_excessive_bools, reason = "router test fixture")]
 struct Files {
     permissions: Option<RoleFlags>,
+    denied: BTreeSet<Uuid>,
     rows: Vec<FileProjectRow>,
     file_alive: bool,
     info: Option<Uuid>,
     bundle: Option<FileBundleRow>,
     object_thumbnails: BTreeMap<String, Uuid>,
     object_thumbnail_tags: BTreeMap<String, String>,
+    media_objects: BTreeMap<Uuid, FileMediaObjectRow>,
     fragment: Option<FileFragmentRow>,
     extra_fragments: Arc<BTreeMap<(Uuid, Uuid), FileFragmentRow>>,
     share_links: Vec<(Uuid, Uuid, Vec<Uuid>)>,
@@ -309,6 +318,7 @@ impl Files {
     fn editor() -> Self {
         Self {
             permissions: Some(editor()),
+            denied: BTreeSet::new(),
             rows: vec![
                 FileProjectRow {
                     id: FILE_A,
@@ -324,6 +334,7 @@ impl Files {
             bundle: None,
             object_thumbnails: BTreeMap::new(),
             object_thumbnail_tags: BTreeMap::new(),
+            media_objects: BTreeMap::new(),
             fragment: None,
             extra_fragments: Arc::new(BTreeMap::new()),
             share_links: Vec::new(),
@@ -356,9 +367,9 @@ impl FileStore for Files {
     async fn file_permissions(
         &self,
         profile_id: Uuid,
-        _file_id: Uuid,
+        file_id: Uuid,
     ) -> Result<Option<RoleFlags>, Cause> {
-        Ok((profile_id == PROFILE)
+        Ok((profile_id == PROFILE && !self.denied.contains(&file_id))
             .then_some(self.permissions)
             .flatten())
     }
@@ -589,6 +600,32 @@ impl FileStore for Files {
             updated_at_ms: None,
             deleted_at_ms: None,
         }))
+    }
+
+    async fn file_media_object(&self, id: Uuid) -> Result<Option<FileMediaObjectRow>, Cause> {
+        Ok(self.media_objects.get(&id).cloned())
+    }
+
+    async fn clone_file_media_object(
+        &self,
+        source: &FileMediaObjectRow,
+        target_file_id: Uuid,
+        is_local: bool,
+    ) -> Result<FileMediaObjectRow, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::CloneFileMediaObject {
+                source_id: source.id,
+                target_file_id,
+                is_local,
+            });
+        Ok(FileMediaObjectRow {
+            id: CLONE_MEDIA_ID,
+            file_id: target_file_id,
+            is_local,
+            ..source.clone()
+        })
     }
 
     async fn file_fragment(
@@ -3181,6 +3218,154 @@ async fn create_file_object_thumbnail_validates_tag_object_and_edition() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(body(response).await.is_nil());
+    assert!(observed.calls().is_empty());
+}
+
+fn media_object(id: Uuid, file_id: Uuid) -> FileMediaObjectRow {
+    FileMediaObjectRow {
+        id,
+        file_id,
+        created_at_ms: NOW,
+        deleted_at_ms: None,
+        name: "logo".to_owned(),
+        width: 640,
+        height: 480,
+        mtype: "image/png".to_owned(),
+        is_local: false,
+        media_id: Uuid::from_u128(921),
+        thumbnail_id: Some(Uuid::from_u128(922)),
+    }
+}
+
+#[tokio::test]
+async fn clone_file_media_object_copies_the_row_into_the_target() {
+    let source_id = Uuid::from_u128(920);
+    let mut files = Files::editor();
+    files
+        .media_objects
+        .insert(source_id, media_object(source_id, FILE_B));
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/clone-file-media-object",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("is-local"), Value::Bool(true)),
+                (Value::kw("id"), Value::Uuid(source_id)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(
+        value.get_kw("id").and_then(Value::as_uuid),
+        Some(CLONE_MEDIA_ID)
+    );
+    assert_eq!(
+        value.get_kw("file-id").and_then(Value::as_uuid),
+        Some(FILE_A)
+    );
+    assert_eq!(
+        value.get_kw("media-id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(921))
+    );
+    assert_eq!(
+        value.get_kw("thumbnail-id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(922))
+    );
+    assert_eq!(value.get_kw("name").and_then(Value::as_str), Some("logo"));
+    assert_eq!(value.get_kw("width").and_then(Value::as_i64), Some(640));
+    assert_eq!(value.get_kw("height").and_then(Value::as_i64), Some(480));
+    let created_at = Value::Instant(NOW);
+    assert_eq!(value.get_kw("created-at"), Some(&created_at));
+    assert_eq!(
+        observed.calls(),
+        vec![Call::CloneFileMediaObject {
+            source_id,
+            target_file_id: FILE_A,
+            is_local: true,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn clone_file_media_object_checks_source_and_target_permissions() {
+    let source_id = Uuid::from_u128(930);
+    let mut files = Files::editor();
+    files
+        .media_objects
+        .insert(source_id, media_object(source_id, FILE_B));
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/clone-file-media-object",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("is-local"), Value::Bool(false)),
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(931))),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(observed.calls().is_empty());
+
+    let mut files = Files::editor();
+    files.denied.insert(FILE_B);
+    files
+        .media_objects
+        .insert(source_id, media_object(source_id, FILE_B));
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/clone-file-media-object",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("is-local"), Value::Bool(false)),
+                (Value::kw("id"), Value::Uuid(source_id)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(observed.calls().is_empty());
+
+    let mut files = Files::editor();
+    files.permissions = Some(RoleFlags::default());
+    files
+        .media_objects
+        .insert(source_id, media_object(source_id, FILE_B));
+    let observed = files.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/clone-file-media-object",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("is-local"), Value::Bool(false)),
+                (Value::kw("id"), Value::Uuid(source_id)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(observed.calls().is_empty());
 }
 

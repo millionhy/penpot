@@ -5426,6 +5426,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.160 本轮（2026-11-30，第一百五十九批：backend-rust M62 媒体对象克隆）
+
+- 目标：补 `clone-file-media-object`，让上传后的媒体行可以复制到另一个
+  文件，同时继续引用原 `storage_object`，不复制 blob。
+- 参数与权限：`file-id`、`is-local`、`id` 都是必填；先查目标文件编辑
+  关系，再按 id 查未软删的源媒体行，最后查源文件读关系。缺源行回
+  `object-not-found`，缺目标编辑或源读权限回 404。
+- 写库：生成新 UUID，复制 `name`、`media_id`、`thumbnail_id`、宽高与
+  mtype，`file_id` 写目标、`is_local` 取请求覆盖值；回完整媒体行，
+  时间转 transit instant。媒体引用计数共享，所以不 touch 旧对象。
+- 兼容：`db/get-by-id :file-media-object` 默认排除软删行，SQL 补
+  `deleted_at IS NULL`；UUID 用 v4，不追求 `uuid/next` 的顺序语义。
+- 测试：rpc 2 条（成功复制与字段/调用断言；缺源、源不可读、目标只读
+  三条拒绝）；`pg/tests/live.rs` 新增 1 条 `#[ignore]`（源查询、复制、
+  新 id、共享 media id、缺行与软删行回 `None`）。workspace 854 passed
+  + 55 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：处理器是按命令顺序多次查询，没有把整条 Clojure
+  `::db/transaction` 合成一个 Rust 事务；climit、审计与 webhook 未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

@@ -24,8 +24,8 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
     DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow,
-    FileLibraryCounts, FileProjectRow, FileSharedRow, FileStore, ObjectThumbnailRow, RenamedFile,
-    SetFileSharedOutcome,
+    FileLibraryCounts, FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore,
+    ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::shares::ShareStore;
@@ -209,6 +209,28 @@ const SQL_UPSERT_OBJECT_THUMBNAIL: &str = "INSERT INTO file_tagged_object_thumbn
            CASE WHEN deleted_at IS NULL THEN NULL \
                 ELSE (extract(epoch FROM deleted_at) * 1000)::bigint END \
                 AS deleted_at_ms";
+
+/// `db/get-by-id :file-media-object` (M62).
+const SQL_FILE_MEDIA_OBJECT: &str = "SELECT id, file_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        CASE WHEN deleted_at IS NULL THEN NULL \
+             ELSE (extract(epoch FROM deleted_at) * 1000)::bigint END \
+             AS deleted_at_ms, \
+        name, width, height, mtype, is_local, media_id, thumbnail_id \
+   FROM file_media_object \
+  WHERE id = $1 \
+    AND deleted_at IS NULL";
+
+/// `db/insert! :file-media-object` of `clone-file-media-object` (M62).
+const SQL_CLONE_FILE_MEDIA_OBJECT: &str = "INSERT INTO file_media_object \
+        (id, file_id, is_local, name, media_id, thumbnail_id, width, height, mtype) \
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+ RETURNING id, file_id, \
+           (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+           CASE WHEN deleted_at IS NULL THEN NULL \
+                ELSE (extract(epoch FROM deleted_at) * 1000)::bigint END \
+                AS deleted_at_ms, \
+           name, width, height, mtype, is_local, media_id, thumbnail_id";
 
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
@@ -866,6 +888,37 @@ impl FileStore for PgFileStore {
         Ok(Some(row))
     }
 
+    async fn file_media_object(&self, id: Uuid) -> Result<Option<FileMediaObjectRow>, Cause> {
+        let row = sqlx::query(SQL_FILE_MEDIA_OBJECT)
+            .bind(id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(media_object_from_row).transpose()
+    }
+
+    async fn clone_file_media_object(
+        &self,
+        source: &FileMediaObjectRow,
+        target_file_id: Uuid,
+        is_local: bool,
+    ) -> Result<FileMediaObjectRow, Cause> {
+        let row = sqlx::query(SQL_CLONE_FILE_MEDIA_OBJECT)
+            .bind(Uuid::new_v4())
+            .bind(target_file_id)
+            .bind(is_local)
+            .bind(&source.name)
+            .bind(source.media_id)
+            .bind(source.thumbnail_id)
+            .bind(source.width)
+            .bind(source.height)
+            .bind(&source.mtype)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        media_object_from_row(row)
+    }
+
     async fn file_fragment(
         &self,
         file_id: Uuid,
@@ -1114,5 +1167,21 @@ fn share_link_row(row: &sqlx::postgres::PgRow) -> Result<ShareLinkRow, Cause> {
         pages: pages.unwrap_or_default(),
         who_comment: row.try_get("who_comment").map_err(db::map_sqlx)?,
         who_inspect: row.try_get("who_inspect").map_err(db::map_sqlx)?,
+    })
+}
+
+fn media_object_from_row(row: sqlx::postgres::PgRow) -> Result<FileMediaObjectRow, Cause> {
+    Ok(FileMediaObjectRow {
+        id: row.try_get("id").map_err(db::map_sqlx)?,
+        file_id: row.try_get("file_id").map_err(db::map_sqlx)?,
+        created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+        deleted_at_ms: row.try_get("deleted_at_ms").map_err(db::map_sqlx)?,
+        name: row.try_get("name").map_err(db::map_sqlx)?,
+        width: row.try_get("width").map_err(db::map_sqlx)?,
+        height: row.try_get("height").map_err(db::map_sqlx)?,
+        mtype: row.try_get("mtype").map_err(db::map_sqlx)?,
+        is_local: row.try_get("is_local").map_err(db::map_sqlx)?,
+        media_id: row.try_get("media_id").map_err(db::map_sqlx)?,
+        thumbnail_id: row.try_get("thumbnail_id").map_err(db::map_sqlx)?,
     })
 }

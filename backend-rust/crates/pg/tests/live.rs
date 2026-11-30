@@ -2032,6 +2032,160 @@ async fn object_thumbnail_upsert_replaces_media_and_keeps_tags_apart() {
     database.close().await;
 }
 
+struct CloneMediaFixture {
+    profile: Uuid,
+    team: Uuid,
+    project: Uuid,
+    source_file: Uuid,
+    target_file: Uuid,
+    source_id: Uuid,
+    storage: Uuid,
+}
+
+async fn seed_clone_media_fixture(database: &db::Database) -> CloneMediaFixture {
+    let fixture = CloneMediaFixture {
+        profile: Uuid::new_v4(),
+        team: Uuid::new_v4(),
+        project: Uuid::new_v4(),
+        source_file: Uuid::new_v4(),
+        target_file: Uuid::new_v4(),
+        source_id: Uuid::new_v4(),
+        storage: Uuid::new_v4(),
+    };
+    sqlx::query(
+        "INSERT INTO profile (id, email, password, fullname) \
+         VALUES ($1, $2, '!', 'rust-live-clone-media')",
+    )
+    .bind(fixture.profile)
+    .bind(format!("rust-live-{}@example.invalid", fixture.profile))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-clone-media')")
+        .bind(fixture.team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'clone')")
+        .bind(fixture.project)
+        .bind(fixture.team)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+    for id in [fixture.source_file, fixture.target_file] {
+        sqlx::query(
+            "INSERT INTO file (id, project_id, name, revn, vern) VALUES ($1, $2, 'media', 1, 1)",
+        )
+        .bind(id)
+        .bind(fixture.project)
+        .execute(database.pool())
+        .await
+        .expect("insert file");
+    }
+    sqlx::query("INSERT INTO storage_object (id, backend) VALUES ($1, 'fs')")
+        .bind(fixture.storage)
+        .execute(database.pool())
+        .await
+        .expect("insert storage object");
+    sqlx::query(
+        "INSERT INTO file_media_object \
+            (id, file_id, name, width, height, mtype, is_local, media_id) \
+         VALUES ($1, $2, 'logo', 640, 480, 'image/png', false, $3)",
+    )
+    .bind(fixture.source_id)
+    .bind(fixture.source_file)
+    .bind(fixture.storage)
+    .execute(database.pool())
+    .await
+    .expect("insert media object");
+    fixture
+}
+
+async fn cleanup_clone_media_fixture(database: &db::Database, fixture: &CloneMediaFixture) {
+    let mut tx = database.begin().await.expect("cleanup transaction");
+    sqlx::query("SET LOCAL rules.deletion_protection = 'off'")
+        .execute(&mut *tx)
+        .await
+        .expect("lift deletion protection");
+    sqlx::query("DELETE FROM file_media_object WHERE file_id = ANY($1)")
+        .bind(vec![fixture.source_file, fixture.target_file])
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup media objects");
+    sqlx::query("DELETE FROM file WHERE id = ANY($1)")
+        .bind(vec![fixture.source_file, fixture.target_file])
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup files");
+    sqlx::query("DELETE FROM project WHERE id = $1")
+        .bind(fixture.project)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup project");
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(fixture.team)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup team");
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(fixture.profile)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup profile");
+    sqlx::query("DELETE FROM storage_object WHERE id = $1")
+        .bind(fixture.storage)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup storage object");
+    tx.commit().await.expect("cleanup commit");
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn clone_file_media_object_copies_the_source_row() {
+    let database = database();
+    let fixture = seed_clone_media_fixture(&database).await;
+    let store = PgFileStore::new(database.clone());
+    let source = store
+        .file_media_object(fixture.source_id)
+        .await
+        .expect("source media object")
+        .expect("source row");
+    assert_eq!(source.file_id, fixture.source_file);
+    assert_eq!(source.media_id, fixture.storage);
+    let clone = store
+        .clone_file_media_object(&source, fixture.target_file, true)
+        .await
+        .expect("clone media object");
+    assert_ne!(clone.id, source.id);
+    assert_eq!(clone.file_id, fixture.target_file);
+    assert_eq!(clone.name, "logo");
+    assert_eq!(clone.width, 640);
+    assert_eq!(clone.height, 480);
+    assert_eq!(clone.mtype, "image/png");
+    assert!(clone.is_local);
+    assert_eq!(clone.media_id, fixture.storage);
+    assert!(clone.created_at_ms > 0);
+    assert!(store
+        .file_media_object(Uuid::new_v4())
+        .await
+        .expect("missing media object")
+        .is_none());
+    sqlx::query("UPDATE file_media_object SET deleted_at = clock_timestamp() WHERE id = $1")
+        .bind(fixture.source_id)
+        .execute(database.pool())
+        .await
+        .expect("soft delete media object");
+    assert!(store
+        .file_media_object(fixture.source_id)
+        .await
+        .expect("deleted media object")
+        .is_none());
+
+    cleanup_clone_media_fixture(&database, &fixture).await;
+    database.close().await;
+}
+
 #[tokio::test]
 #[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
 async fn object_thumbnail_lookup_honours_the_object_id_filter() {
