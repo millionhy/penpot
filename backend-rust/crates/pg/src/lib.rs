@@ -55,6 +55,7 @@ mod dashboard;
 mod email_change;
 mod files;
 mod invitation;
+mod libraries;
 mod objects_gc;
 mod profile;
 mod project;

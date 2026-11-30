@@ -36,6 +36,7 @@ use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::environment::EnvironmentCommands;
 use rpc::commands::files::{FileBlobStore, FileCommands};
 use rpc::commands::invitations::InvitationCommands;
+use rpc::commands::libraries::{LibraryCommands, LibraryStore};
 use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::{ProjectCommands, ProjectStore};
 use rpc::commands::recovery::{RecoveryCommands, RecoveryOptions};
@@ -514,6 +515,8 @@ fn register_file_commands(
         .with_blob_store(blob_store)
         .with_enabled_features(config::enabled_features(config.flags()))
         .register(registry);
+    let library_store: Arc<dyn LibraryStore> = store.clone();
+    LibraryCommands::new(library_store).register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
 }

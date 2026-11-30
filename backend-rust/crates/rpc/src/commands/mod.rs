@@ -11,6 +11,7 @@ pub mod email_change;
 pub mod environment;
 pub mod files;
 pub mod invitations;
+pub mod libraries;
 pub mod profile;
 pub mod projects;
 pub mod realize;

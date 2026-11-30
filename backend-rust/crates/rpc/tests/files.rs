@@ -14,8 +14,10 @@ use rpc::commands::auth::{
 };
 use rpc::commands::files::{
     DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileEtagRow,
-    FileFragmentRow, FileInfoRow, FileProjectRow, FileStore, RenamedFile, FILE_NAME_MAX,
+    FileFragmentRow, FileInfoRow, FileProjectRow, FileStore, LibraryRow, RenamedFile,
+    FILE_NAME_MAX,
 };
+use rpc::commands::libraries::{LibraryCommands, LibraryReferenceRow, LibraryStore};
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
 use rpc::errors::Cause;
 use rpc::{
@@ -136,6 +138,10 @@ struct Files {
     fragment: Option<FileFragmentRow>,
     extra_fragments: Arc<BTreeMap<(Uuid, Uuid), FileFragmentRow>>,
     share_links: Vec<(Uuid, Uuid, Vec<Uuid>)>,
+    libraries: Vec<LibraryRow>,
+    library_references: Vec<LibraryReferenceRow>,
+    library_usage: i64,
+    has_libraries: bool,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -185,6 +191,10 @@ impl Files {
             fragment: None,
             extra_fragments: Arc::new(BTreeMap::new()),
             share_links: Vec::new(),
+            libraries: Vec::new(),
+            library_references: Vec::new(),
+            library_usage: 0,
+            has_libraries: false,
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -360,6 +370,28 @@ impl FileStore for Files {
     }
 }
 
+#[async_trait::async_trait]
+impl LibraryStore for Files {
+    async fn file_libraries(&self, _file_id: Uuid) -> Result<Vec<LibraryRow>, Cause> {
+        Ok(self.libraries.clone())
+    }
+
+    async fn library_file_references(
+        &self,
+        _file_id: Uuid,
+    ) -> Result<Vec<LibraryReferenceRow>, Cause> {
+        Ok(self.library_references.clone())
+    }
+
+    async fn library_usage(&self, _file_id: Uuid) -> Result<i64, Cause> {
+        Ok(self.library_usage)
+    }
+
+    async fn has_file_libraries(&self, _file_id: Uuid) -> Result<bool, Cause> {
+        Ok(self.has_libraries)
+    }
+}
+
 #[derive(Clone)]
 struct Projects {
     source_flags: Option<RoleFlags>,
@@ -522,6 +554,7 @@ fn app_with_features(
         login_enabled: true,
     }
     .register(&mut registry);
+    let library_store: Arc<dyn LibraryStore> = Arc::new(files.clone());
     let mut files = FileCommands::new(
         Arc::new(files),
         Arc::new(projects),
@@ -534,6 +567,7 @@ fn app_with_features(
         files = files.with_blob_store(blobs);
     }
     files.register(&mut registry);
+    LibraryCommands::new(library_store).register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -2191,4 +2225,172 @@ async fn get_file_fragment_limits_share_links_to_their_pages() {
         .await;
         assert_eq!(response.status(), status);
     }
+}
+
+fn library_row() -> LibraryRow {
+    LibraryRow {
+        id: Uuid::from_u128(250),
+        features: vec!["components/v2".to_owned()],
+        project_id: SOURCE_PROJECT,
+        team_id: TEAM,
+        created_at_ms: NOW - 3_000,
+        modified_at_ms: NOW - 2_000,
+        deleted_at_ms: None,
+        name: "Shared".to_owned(),
+        revn: 4,
+        vern: 2,
+        is_shared: true,
+        version: Some(3),
+        synced_at_ms: Some(NOW - 1_000),
+        is_indirect: true,
+    }
+}
+
+#[tokio::test]
+async fn get_file_libraries_answers_the_row_and_needs_read_access() {
+    let mut files = Files::editor();
+    files.libraries = vec![library_row()];
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-libraries",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let libraries = body(response).await;
+    let items = libraries.items().expect("vector");
+    assert_eq!(items.len(), 1);
+    let library = items[0];
+    assert_eq!(
+        library.get_kw("id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(250))
+    );
+    assert_eq!(
+        library.get_kw("name").and_then(Value::as_str),
+        Some("Shared")
+    );
+    assert_eq!(
+        library.get_kw("is-indirect").and_then(|value| match value {
+            Value::Bool(value) => Some(*value),
+            _ => None,
+        }),
+        Some(true)
+    );
+    assert_eq!(
+        library.get_kw("synced-at").and_then(Value::as_i64),
+        Some(NOW - 1_000)
+    );
+    assert!(library
+        .get_kw("features")
+        .and_then(Value::items)
+        .is_some_and(|features| features
+            .iter()
+            .any(|feature| feature.as_str() == Some("components/v2"))));
+
+    let mut files = Files::editor();
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-libraries",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn library_reads_need_a_live_file() {
+    let mut files = Files::editor();
+    files.info = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/has-file-libraries",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+#[tokio::test]
+async fn get_library_file_references_lists_using_files() {
+    let mut files = Files::editor();
+    files.library_references = vec![LibraryReferenceRow {
+        id: FILE_B,
+        name: "Uses the library".to_owned(),
+    }];
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-library-file-references",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let references = body(response).await;
+    let items = references.items().expect("vector");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].get_kw("id").and_then(Value::as_uuid), Some(FILE_B));
+    assert_eq!(
+        items[0].get_kw("name").and_then(Value::as_str),
+        Some("Uses the library")
+    );
+}
+
+#[tokio::test]
+async fn get_library_usage_answers_used_in() {
+    let mut files = Files::editor();
+    files.library_usage = 3;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-library-usage",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let usage = body(response).await;
+    assert_eq!(usage.get_kw("used-in").and_then(Value::as_i64), Some(3));
+}
+
+#[tokio::test]
+async fn has_file_libraries_answers_a_bare_boolean() {
+    let mut files = Files::editor();
+    files.has_libraries = true;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/has-file-libraries",
+            Some(&cookie),
+            Value::map([(Value::kw("file-id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Bool(true));
 }

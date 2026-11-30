@@ -4980,6 +4980,34 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.142 本轮（2026-11-30，第一百四十一批：backend-rust M44 文件库引用只读命令）
+
+- 目标：补齐库面板与导出/删除流程要用的四条只读命令：
+  `get-file-libraries`、`get-library-file-references`、
+  `get-library-usage`、`has-file-libraries`。
+- 新增 `commands/libraries.rs`：`LibraryStore: FileStore` 四个读方法 +
+  `LibraryCommands`。四条命令统一走 `bfc/check-file-exists` +
+  `check-read-permissions!`：先查 live file 行，再查成员关系，任一缺失
+  回 `object-not-found`。
+- 返回形态对齐 Clojure 实现：库列表回 `sql:get-file-libraries` 的整行
+  （features 为集合，含 `synced-at` 与 `is-indirect`）；引用列表回
+  `{:id :name}` 向量；`get-library-usage` 按实现回 `{:used-in n}`
+  （schema 写的是 int，按源码为准）；`has-file-libraries` 回裸布尔。
+- 类型与适配器：`LibraryRow` 从 `viewer` 移到 `files` 并由 `viewer`
+  重导出；`PgFileStore` 的 `file_libraries` 复用查看器递归查询，其余三条
+  各写一条 SQL；`server` 用同一个 `PgFileStore` 注册 `LibraryCommands`。
+- 测试：rpc 5 条（库列表与权限、live 文件缺失、引用列表、usage 形态、
+  裸布尔）；新增 `libraries_live` 1 条（`#[ignore]`，覆盖直连库、
+  usage、引用与 `is-indirect`）；backend-rust workspace
+  789 passed + 47 ignored；fmt 与 clippy（all targets, `-D warnings`）
+  通过。
+- 已知偏差：`get-library-usage` 保留 Clojure 实现的 map 形态而非 schema
+  的整数；库行的 `library-summary`、组织级成员关系与库同步状态写入
+  不在本片。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

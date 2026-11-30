@@ -128,24 +128,7 @@ pub struct ShareLinkRow {
     pub who_inspect: String,
 }
 
-/// One row of `sql:get-file-libraries`; the file body is loaded separately.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibraryRow {
-    pub id: Uuid,
-    pub features: Vec<String>,
-    pub project_id: Uuid,
-    pub team_id: Uuid,
-    pub created_at_ms: i64,
-    pub modified_at_ms: i64,
-    pub deleted_at_ms: Option<i64>,
-    pub name: String,
-    pub revn: i64,
-    pub vern: i32,
-    pub is_shared: bool,
-    pub version: Option<i32>,
-    pub synced_at_ms: Option<i64>,
-    pub is_indirect: bool,
-}
+pub use super::files::LibraryRow;
 
 /// Viewer reads. The permission method owns the membership-then-share-link
 /// precedence of `app.binfile.common/get-file-permissions`.

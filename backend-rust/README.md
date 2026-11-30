@@ -18,7 +18,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 数据读取、M37 文件 ETag/304、M38 文件 feature 兼容检查完成
 （2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize、M41
 主模块环境与 `logout` 探针、M42 分享链接写操作、M43 页面读取与分享
-链接读路径
+链接读路径、M44 文件库引用只读命令
 完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
@@ -402,7 +402,13 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   自身与后代。`get-file-fragment` 的 `share-id` 现在校验 fragment 是
   否被授权页引用。rpc 5 条 + `shares_live` 扩 3 条断言（`#[ignore]`）。
   fmt/clippy 全绿。已知偏差：不跑 migration，分享链接不读组织级成员。
-- 执行计划：`PLAN.md`（里程碑 M0–M43、已核对的契约事实、风险、红线）
+- M44 完成：文件库引用只读命令。`get-file-libraries` 回递归库整行，
+  `get-library-file-references` 回 `{id,name}` 向量，
+  `get-library-usage` 回 `{:used-in n}`，`has-file-libraries` 回裸
+  布尔；四条都要 live 文件与读权限。rpc 5 条 + `libraries_live` 1 条
+  （`#[ignore]`）。fmt/clippy 全绿。已知偏差：usage 保留 map 形态，
+  库摘要与同步写入未接。
+- 执行计划：`PLAN.md`（里程碑 M0–M44、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）
