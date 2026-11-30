@@ -10,7 +10,7 @@ MCP key、M27 的团队 webhook 设置、M28 的团队/成员/邀请管理与 M2
 团队邀请创建和邀请邮件、M30 的邀请接受 `verify-token`、M31 的注册与
 邮箱验证闭环、M32 的密码恢复、M33 的资料邮箱变更、M34 的文件评论、
 M35 的文件打开只读纵切、M36 的 storage 文件数据读取、M37 的文件
-ETag/304 与 M38 的文件 feature 兼容检查也已接上；M39–M58 的查看器、
+ETag/304 与 M38 的文件 feature 兼容检查也已接上；M39–M59 的查看器、
 文件库、快照、团队列表与 SSO 切片已接上
 （2026-11-30），live SMTP 验证与 M8 仍
 不交付。换机器后的上下文快照见
@@ -1354,8 +1354,9 @@ M48 补了 `set-file-shared`（共享开关；有消费方时拒走未移植的
 `get-file-data-for-thumbnail`（缩略图页选择、frame 子树裁剪、存量缩略图
 替换与 children-bounds），M57 补了 `get-file-object-thumbnails`
 （对象缩略图映射与可选 tag），M58 补了两条对象缩略图软删（含媒体对象
-touch）。下一步接 multipart 媒体上传与其上的 `create-file-thumbnail`、
-`create-file-object-thumbnail`，再进 `update-file` 写纵切。
+touch），M59 补了路由的 multipart 解析（文本字段 + 文件字节）。下一步
+接 media 写入存储与 `create-file-thumbnail`、`create-file-object-thumbnail`，
+再进 `update-file` 写纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

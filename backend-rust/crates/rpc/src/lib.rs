@@ -34,9 +34,10 @@
 //! # Not yet
 //!
 //! * sqlx-backed stores and transactions. [`TransactionHook`] is the seam.
-//! * `multipart/form-data` (axum's multipart feature needs the `multer` crate,
-//!   which is not in the offline cache). The route rejects non-transit bodies
-//!   with a `:params-validation` error instead of guessing.
+//! * Streaming `multipart/form-data`. Since M59 the router parses simple
+//!   form-data bodies in one shot (text fields plus file parts described as
+//!   `{filename,size,mtype,path}`, where `path` carries the bytes); `multer`
+//!   is still not in the offline cache, so chunked uploads are not ported.
 //! * Wiring [`Options::cors_allowed_origins`] from `PENPOT_ALLOWED_ORIGINS`.
 //!   `config` still lists `allowed-origins` in `PENDING_KEYS`, so the sample
 //!   binary runs with CORS off.

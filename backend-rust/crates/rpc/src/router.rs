@@ -383,12 +383,25 @@ async fn read_params(
             .to_ascii_lowercase()
             .starts_with("application/transit+json")
     });
-    if !is_transit {
-        return Err(BodyError::Invalid(ValidationError::new(
-            "request body must be application/transit+json",
-        )));
+    if is_transit {
+        return decode_transit_params(&bytes);
     }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
+    let is_multipart = content_type.is_some_and(|value| {
+        value
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("multipart/form-data")
+    });
+    if is_multipart {
+        return parse_multipart(&bytes, content_type.unwrap_or_default());
+    }
+    Err(BodyError::Invalid(ValidationError::new(
+        "request body must be application/transit+json or multipart/form-data",
+    )))
+}
+
+fn decode_transit_params(bytes: &[u8]) -> Result<Value, BodyError> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
         return Err(BodyError::Invalid(ValidationError::new(
             "request body is not UTF-8",
         )));
@@ -402,6 +415,123 @@ async fn read_params(
             "malformed transit request body: {error}"
         )))),
     }
+}
+
+/// Parse a `multipart/form-data` body into RPC params.
+///
+/// Text fields stay strings (the schema coerces them, like query values).
+/// File parts become `{filename,size,mtype,path}` maps; `path` holds the raw
+/// bytes because this backend keeps uploads in memory instead of temp files.
+fn parse_multipart(bytes: &[u8], content_type: &str) -> Result<Value, BodyError> {
+    let boundary = multipart_boundary(content_type)
+        .ok_or_else(|| multipart_error("missing boundary in content-type"))?;
+    let delimiter = format!("--{boundary}");
+    let terminator = format!("\r\n--{boundary}");
+    let mut params = transit::Map::new();
+    let mut rest = bytes;
+    loop {
+        let start = find_bytes(rest, delimiter.as_bytes())
+            .ok_or_else(|| multipart_error("missing part delimiter"))?;
+        rest = &rest[start + delimiter.len()..];
+        if rest.starts_with(b"--") {
+            return Ok(Value::Map(params));
+        }
+        rest = rest
+            .strip_prefix(b"\r\n".as_slice())
+            .or_else(|| rest.strip_prefix(b"\n".as_slice()))
+            .ok_or_else(|| multipart_error("delimiter is not followed by a line break"))?;
+        let header_end = find_bytes(rest, b"\r\n\r\n")
+            .ok_or_else(|| multipart_error("part headers are not terminated"))?;
+        let (headers, after_headers) = (&rest[..header_end], &rest[header_end + 4..]);
+        let body_end = find_bytes(after_headers, terminator.as_bytes())
+            .ok_or_else(|| multipart_error("part body is not terminated"))?;
+        parse_part(headers, &after_headers[..body_end], &mut params)?;
+        rest = &after_headers[body_end + 2..];
+    }
+}
+
+fn multipart_boundary(content_type: &str) -> Option<String> {
+    content_type
+        .split(';')
+        .skip(1)
+        .find_map(|item| {
+            let (name, value) = item.trim().split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case("boundary")
+                .then(|| value.trim().trim_matches('"').to_owned())
+        })
+        .filter(|boundary| !boundary.is_empty())
+}
+
+fn parse_part(headers: &[u8], content: &[u8], params: &mut transit::Map) -> Result<(), BodyError> {
+    let Ok(text) = std::str::from_utf8(headers) else {
+        return Err(multipart_error("part headers are not UTF-8"));
+    };
+    let mut disposition = None;
+    let mut mtype = None;
+    for line in text.split("\r\n").flat_map(|line| line.split('\n')) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(multipart_error("part header without a colon"));
+        };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-disposition" => disposition = Some(value.trim().to_owned()),
+            "content-type" => mtype = Some(value.trim().to_owned()),
+            _ => {}
+        }
+    }
+    let disposition =
+        disposition.ok_or_else(|| multipart_error("part without content-disposition"))?;
+    let name = header_param(&disposition, "name")
+        .ok_or_else(|| multipart_error("part without a form field name"))?;
+    if let Some(filename) = header_param(&disposition, "filename") {
+        let size =
+            i64::try_from(content.len()).map_err(|_| multipart_error("file part is too large"))?;
+        let media = Value::map([
+            (Value::kw("filename"), Value::str(filename)),
+            (Value::kw("size"), Value::Integer(size)),
+            (
+                Value::kw("mtype"),
+                Value::str(mtype.unwrap_or_else(|| "application/octet-stream".to_owned())),
+            ),
+            (Value::kw("path"), Value::Binary(content.to_vec())),
+        ]);
+        params.insert(Value::str(name), media);
+    } else {
+        let Ok(value) = std::str::from_utf8(content) else {
+            return Err(multipart_error("form field is not UTF-8"));
+        };
+        params.insert(Value::str(name), Value::str(value));
+    }
+    Ok(())
+}
+
+/// Read one `; key=value` pair from a `Content-Disposition` value. Quoted
+/// values that contain a semicolon are not supported.
+fn header_param(value: &str, key: &str) -> Option<String> {
+    value.split(';').skip(1).find_map(|item| {
+        let (name, raw) = item.trim().split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case(key)
+            .then(|| raw.trim().trim_matches('"').to_owned())
+    })
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn multipart_error(message: &str) -> BodyError {
+    BodyError::Invalid(ValidationError::new(format!(
+        "malformed multipart request body: {message}"
+    )))
 }
 
 fn check_shared_key(headers: &HeaderMap, keys: &SharedKeys) -> Option<String> {

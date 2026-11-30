@@ -120,6 +120,17 @@ fn registry() -> Registry {
         .params(params_schema()),
     );
     registry.register(
+        Command::new("get-upload", |ctx| {
+            Box::pin(async move { Ok(context_snapshot(&ctx)) })
+        })
+        .public()
+        .params(ParamSchema::new([
+            ParamSpec::required("file-id", ParamKind::Uuid),
+            ParamSpec::required("revn", ParamKind::Int),
+            ParamSpec::required("media", ParamKind::Any),
+        ])),
+    );
+    registry.register(
         Command::new("get-nil", |_| {
             Box::pin(async { Ok(CommandResult::empty()) })
         })
@@ -205,6 +216,15 @@ fn post(uri: &str, body: &str) -> Request<Body> {
         .method(Method::POST)
         .uri(uri)
         .header(header::CONTENT_TYPE, "application/transit+json")
+        .body(Body::from(body.to_owned()))
+        .expect("request")
+}
+
+fn multipart_post(uri: &str, content_type: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, content_type)
         .body(Body::from(body.to_owned()))
         .expect("request")
 }
@@ -449,6 +469,67 @@ async fn post_bodies_are_transit_maps_merged_with_the_query() {
         params.get_kw("mode").and_then(Value::as_keyword),
         Some("slow")
     );
+}
+
+#[tokio::test]
+async fn multipart_parts_become_params_with_file_bytes() {
+    let boundary = "penpotBoundary";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file-id\"\r\n\r\n{FILE}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"revn\"\r\n\r\n7\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"media\"; filename=\"thumb.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--{boundary}--\r\n"
+    );
+    let content_type = format!("multipart/form-data; boundary=\"{boundary}\"");
+    let request = multipart_post("/api/main/methods/get-upload", &content_type, &body);
+    let (status, _, response) = send(&app(), request).await;
+    assert_eq!(status, StatusCode::OK);
+    let params = decoded(&response)
+        .get_kw("params")
+        .cloned()
+        .expect("params");
+    assert_eq!(
+        params.get_kw("file-id").and_then(Value::as_uuid),
+        Uuid::parse_str(FILE).ok()
+    );
+    assert_eq!(params.get_kw("revn"), Some(&Value::Integer(7)));
+    let media = params.get_kw("media").cloned().expect("media");
+    assert_eq!(
+        media.get_kw("filename").and_then(Value::as_str),
+        Some("thumb.png")
+    );
+    assert_eq!(
+        media.get_kw("mtype").and_then(Value::as_str),
+        Some("image/png")
+    );
+    assert_eq!(media.get_kw("size").and_then(Value::as_i64), Some(7));
+    assert!(
+        matches!(media.get_kw("path"), Some(Value::Binary(bytes)) if bytes == b"PNGDATA"),
+        "the file bytes travel as a binary value"
+    );
+}
+
+#[tokio::test]
+async fn malformed_multipart_bodies_are_400() {
+    let request = multipart_post("/api/main/methods/get-upload", "multipart/form-data", "x");
+    let (status, _, body) = send(&app(), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&decoded(&body)), Some("params-validation"));
+
+    let request = multipart_post(
+        "/api/main/methods/get-upload",
+        "multipart/form-data; boundary=b",
+        "--b\r\nContent-Disposition: form-data; name=\"revn\"\r\n\r\n7",
+    );
+    let (status, _, body) = send(&app(), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&decoded(&body)), Some("params-validation"));
+
+    let request = multipart_post(
+        "/api/main/methods/get-upload",
+        "multipart/form-data; boundary=b",
+        "--b\r\nX-No-Colon\r\n\r\nvalue\r\n--b--\r\n",
+    );
+    let (status, _, body) = send(&app(), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&decoded(&body)), Some("params-validation"));
 }
 
 #[tokio::test]

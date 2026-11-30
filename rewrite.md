@@ -5337,6 +5337,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.157 本轮（2026-11-30，第一百五十六批：backend-rust M59 multipart 上传解析）
+
+- 目标：让 RPC 路由接受 `multipart/form-data`，为缩略图上传等带文件的
+  命令铺路（`multer` 不在离线缓存里，自己解析一次性 body）。
+- 解析规则：从 content-type 取 `boundary`（允许引号）；按
+  `--boundary` 切段，读段头（`Content-Disposition`/`Content-Type`），
+  普通字段进 `Value::Str`，文件字段转
+  `{filename,size,mtype,path}`，`path` 存原始字节（`Value::Binary`）。
+  文本字段沿用既有 schema 强转（uuid/int/bool 都接受字符串）。
+- 错误：缺 boundary、段未闭合、段头缺冒号、文本字段非 UTF-8 都回
+  `params-validation`；非 transit 且非 multipart 的 content-type 同样拒绝。
+- 测试：router 2 条（file-id/revn/media 三字段解析与文件字节；三种畸形
+  body）。workspace 848 passed + 52 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：一次性解析，无流式/分块上传；请求体上限仍是 16 MiB；
+  带引号且含 `;` 的文件名不支持。上传命令本身在 M60 接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

@@ -22,7 +22,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 文件统计、M47 文件摘要、M48 文件共享开关、M49 团队共享文件完成
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
-缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除完成（2026-11-30）。**
+缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
+上传解析完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -497,7 +498,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   软删并 touch，空列表直接回 nil。rpc 2 条 + `live` 断言扩展。
   fmt/clippy 全绿。已知偏差：无法解析的 object-id 跳过权限集合，单删取
   第一条 tag 行，climit/重试/审计未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M58、已核对的契约事实、风险、红线）
+- M59 完成：multipart 上传解析。RPC 路由接受 `multipart/form-data`，
+  解析 boundary 与段头；文本字段沿用 schema 强转，文件字段转
+  `{filename,size,mtype,path}`（`path` 为原始字节）；缺 boundary、段未
+  闭合、段头缺冒号、文本非 UTF-8 回 `params-validation`。router 2 条。
+  fmt/clippy 全绿。已知偏差：一次性解析、16 MiB 上限、无分块上传。
+- 执行计划：`PLAN.md`（里程碑 M0–M59、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）
