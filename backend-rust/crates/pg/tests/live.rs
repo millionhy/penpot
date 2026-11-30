@@ -1738,6 +1738,33 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
 
 #[tokio::test]
 #[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn object_thumbnail_lookup_honours_the_object_id_filter() {
+    let database = database();
+    let store = PgFileStore::new(database.clone());
+    let file = Uuid::new_v4();
+    let page = Uuid::new_v4();
+    let frame = Uuid::new_v4();
+    let object_id = format!("{file}/{page}/{frame}/frame");
+
+    let thumbnails = store
+        .file_object_thumbnails(file, std::slice::from_ref(&object_id))
+        .await
+        .expect("object thumbnails");
+    assert!(
+        thumbnails.is_empty(),
+        "a random file has no stored frame thumbnail"
+    );
+    assert!(!thumbnails.contains_key(&object_id));
+    assert!(store
+        .file_object_thumbnails(file, &[])
+        .await
+        .expect("empty object id list")
+        .is_empty());
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
 #[allow(clippy::too_many_lines, reason = "one end-to-end viewer read")]
 async fn viewer_permissions_members_and_library_rows() {
     let database = database();

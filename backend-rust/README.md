@@ -21,8 +21,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 链接读路径、M44 文件库引用只读命令、M45 文件库关联写操作、M46
 文件统计、M47 文件摘要、M48 文件共享开关、M49 团队共享文件完成
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
-M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针完成
-（2026-11-30）。**
+M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
+缩略图数据完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -475,7 +475,17 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针完成
   `{id}`，未命中 204 且不检查 `is_enabled`。团队统计 rpc 2 条、
   SSO 路由 3 条、域名单测 2 条 + `sso_live` 1 条（`#[ignore]`）。
   fmt/clippy 全绿。已知偏差：团队统计沿用参考实现的软删计数口径。
-- 执行计划：`PLAN.md`（里程碑 M0–M55、已核对的契约事实、风险、红线）
+- M56 完成：仪表盘缩略图数据。`get-file-data-for-thumbnail` 需登录与
+  文件读关系，接受可选 `revn` 与 `strip-frames-with-thumbnails`；按
+  `pages-index` 顺序找标记帧（`use-for-thumbnail`/旧字段），命中时写
+  `thumbnail-frame-id` 并只留该帧子树，未命中时取 `pages` 首页；默认
+  `true` 用 `file_tagged_object_thumbnail` 的存量缩略图替换 frame
+  （写 `thumbnail-id`、清空 `shapes`、无命中删旧 `thumbnail`，按
+  `show-content` 算 `children-bounds`），`false` 时原样保留帧内容。
+  rpc 6 条 + `live` 1 条（`#[ignore]`）。fmt/clippy 全绿。已知偏差：
+  只读未软删文件（参考实现 `include-deleted? true`），`revn` 只做参数
+  兼容不参与计算。
+- 执行计划：`PLAN.md`（里程碑 M0–M56、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

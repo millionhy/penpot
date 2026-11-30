@@ -29,7 +29,7 @@ use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
 use tower::ServiceExt;
-use transit::Value;
+use transit::{Map, Value};
 use uuid::Uuid;
 
 const NOW: i64 = 1_700_000_000_000;
@@ -184,6 +184,7 @@ struct Files {
     file_alive: bool,
     info: Option<Uuid>,
     bundle: Option<FileBundleRow>,
+    object_thumbnails: BTreeMap<String, Uuid>,
     fragment: Option<FileFragmentRow>,
     extra_fragments: Arc<BTreeMap<(Uuid, Uuid), FileFragmentRow>>,
     share_links: Vec<(Uuid, Uuid, Vec<Uuid>)>,
@@ -245,6 +246,7 @@ impl Files {
             file_alive: true,
             info: Some(FILE_A),
             bundle: None,
+            object_thumbnails: BTreeMap::new(),
             fragment: None,
             extra_fragments: Arc::new(BTreeMap::new()),
             share_links: Vec::new(),
@@ -394,6 +396,19 @@ impl FileStore for Files {
 
     async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause> {
         Ok(self.bundle.clone().filter(|row| row.id == file_id))
+    }
+
+    async fn file_object_thumbnails(
+        &self,
+        _file_id: Uuid,
+        object_ids: &[String],
+    ) -> Result<BTreeMap<String, Uuid>, Cause> {
+        Ok(self
+            .object_thumbnails
+            .iter()
+            .filter(|(object_id, _)| object_ids.iter().any(|id| id == *object_id))
+            .map(|(object_id, media_id)| (object_id.clone(), *media_id))
+            .collect())
     }
 
     async fn file_fragment(
@@ -2766,6 +2781,383 @@ async fn get_page_resolves_a_pointer_page_through_the_fragment() {
         page_value.get_kw("name").and_then(Value::as_str),
         Some("Page-1")
     );
+}
+
+#[tokio::test]
+async fn thumbnail_data_returns_the_marked_frame_subtree_without_stripping() {
+    let page = Uuid::from_u128(300);
+    let frame = Uuid::from_u128(301);
+    let child = Uuid::from_u128(302);
+    let other = Uuid::from_u128(303);
+    let media = Uuid::from_u128(304);
+    let mut files = Files::editor();
+    files.object_thumbnails = BTreeMap::from([(format!("{FILE_A}/{page}/{frame}/frame"), media)]);
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(
+            Value::Uuid(page),
+            page_with_objects(
+                page,
+                Value::map([
+                    (
+                        Value::Uuid(frame),
+                        Value::map([
+                            (Value::kw("id"), Value::Uuid(frame)),
+                            (Value::kw("type"), Value::kw("frame")),
+                            (Value::kw("use-for-thumbnail"), Value::Bool(true)),
+                            (Value::kw("shapes"), Value::vector([Value::Uuid(child)])),
+                        ]),
+                    ),
+                    (
+                        Value::Uuid(child),
+                        Value::map([(Value::kw("id"), Value::Uuid(child))]),
+                    ),
+                    (
+                        Value::Uuid(other),
+                        Value::map([(Value::kw("id"), Value::Uuid(other))]),
+                    ),
+                ]),
+            ),
+        )]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-data-for-thumbnail",
+            Some(&cookie),
+            page_params([(
+                Value::kw("strip-frames-with-thumbnails"),
+                Value::Bool(false),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer = body(response).await;
+    assert_eq!(
+        answer.get_kw("file-id").and_then(Value::as_uuid),
+        Some(FILE_A)
+    );
+    assert_eq!(answer.get_kw("revn").and_then(Value::as_i64), Some(7));
+    let page_value = answer.get_kw("page").expect("page");
+    assert_eq!(
+        page_value
+            .get_kw("thumbnail-frame-id")
+            .and_then(Value::as_uuid),
+        Some(frame)
+    );
+    let objects = page_value
+        .get_kw("objects")
+        .and_then(Value::as_map)
+        .expect("objects");
+    assert!(objects.get(&Value::Uuid(frame)).is_some());
+    assert!(objects.get(&Value::Uuid(child)).is_some());
+    assert!(objects.get(&Value::Uuid(other)).is_none());
+    // `false` keeps the frame intact: the stored thumbnail is not injected.
+    let frame_value = objects.get(&Value::Uuid(frame)).expect("frame");
+    assert!(frame_value.get_kw("thumbnail-id").is_none());
+    assert_eq!(
+        frame_value
+            .get_kw("shapes")
+            .and_then(Value::items)
+            .map(|items| items.len()),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn thumbnail_data_strips_frames_with_stored_thumbnails_by_default() {
+    let page = Uuid::from_u128(310);
+    let frame = Uuid::from_u128(311);
+    let child = Uuid::from_u128(312);
+    let media = Uuid::from_u128(313);
+    let mut files = Files::editor();
+    files.object_thumbnails = BTreeMap::from([(format!("{FILE_A}/{page}/{frame}/frame"), media)]);
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(
+            Value::Uuid(page),
+            page_with_objects(
+                page,
+                Value::ObjectsMap(Map::from_iter([
+                    (
+                        Value::Uuid(frame),
+                        Value::map([
+                            (Value::kw("id"), Value::Uuid(frame)),
+                            (Value::kw("type"), Value::kw("frame")),
+                            (Value::kw("use-for-thumbnail"), Value::Bool(true)),
+                            (Value::kw("show-content"), Value::Bool(true)),
+                            (
+                                Value::kw("points"),
+                                Value::vector([
+                                    Value::map([
+                                        (Value::kw("x"), Value::Double(0.0)),
+                                        (Value::kw("y"), Value::Double(0.0)),
+                                    ]),
+                                    Value::map([
+                                        (Value::kw("x"), Value::Double(10.0)),
+                                        (Value::kw("y"), Value::Double(10.0)),
+                                    ]),
+                                ]),
+                            ),
+                            (Value::kw("shapes"), Value::vector([Value::Uuid(child)])),
+                        ]),
+                    ),
+                    (
+                        Value::Uuid(child),
+                        Value::map([
+                            (Value::kw("id"), Value::Uuid(child)),
+                            (
+                                Value::kw("points"),
+                                Value::vector([
+                                    Value::map([
+                                        (Value::kw("x"), Value::Double(5.0)),
+                                        (Value::kw("y"), Value::Double(5.0)),
+                                    ]),
+                                    Value::map([
+                                        (Value::kw("x"), Value::Double(20.0)),
+                                        (Value::kw("y"), Value::Double(30.0)),
+                                    ]),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])),
+            ),
+        )]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-data-for-thumbnail",
+            Some(&cookie),
+            page_params([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page_value = body(response).await.get_kw("page").cloned().expect("page");
+    let objects = page_value.get_kw("objects").expect("objects");
+    assert!(
+        matches!(objects, Value::ObjectsMap(_)),
+        "the objects-map tag must survive the rewrite"
+    );
+    let frame_value = objects.get(&Value::Uuid(frame)).expect("frame");
+    assert_eq!(
+        frame_value.get_kw("thumbnail-id").and_then(Value::as_uuid),
+        Some(media)
+    );
+    assert!(
+        frame_value
+            .get_kw("shapes")
+            .and_then(Value::items)
+            .is_some_and(|items| items.is_empty()),
+        "a stored thumbnail empties the frame shapes"
+    );
+    let bounds = frame_value.get_kw("children-bounds").expect("bounds");
+    assert_eq!(bounds.get_kw("width").and_then(Value::as_f64), Some(20.0));
+    assert_eq!(bounds.get_kw("height").and_then(Value::as_f64), Some(30.0));
+    assert_eq!(bounds.get_kw("x1").and_then(Value::as_f64), Some(0.0));
+    assert_eq!(bounds.get_kw("y2").and_then(Value::as_f64), Some(30.0));
+}
+
+#[tokio::test]
+async fn thumbnail_data_falls_back_to_the_first_page_without_a_marked_frame() {
+    let page_one = Uuid::from_u128(320);
+    let page_two = Uuid::from_u128(321);
+    let frame = Uuid::from_u128(322);
+    let tagged = Uuid::from_u128(323);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_with_pages(
+        &[page_one, page_two],
+        Value::map([
+            (
+                Value::Uuid(page_one),
+                page_with_objects(
+                    page_one,
+                    Value::map([
+                        (
+                            Value::Uuid(frame),
+                            Value::map([
+                                (Value::kw("id"), Value::Uuid(frame)),
+                                (Value::kw("type"), Value::kw("frame")),
+                                (Value::kw("thumbnail"), Value::str("stale")),
+                                (Value::kw("shapes"), Value::vector([Value::Uuid(tagged)])),
+                            ]),
+                        ),
+                        (
+                            Value::Uuid(tagged),
+                            Value::map([(Value::kw("id"), Value::Uuid(tagged))]),
+                        ),
+                    ]),
+                ),
+            ),
+            (
+                Value::Uuid(page_two),
+                page_with_objects(
+                    page_two,
+                    Value::map([(
+                        Value::Uuid(Uuid::from_u128(324)),
+                        Value::map([
+                            (Value::kw("id"), Value::Uuid(Uuid::from_u128(324))),
+                            (Value::kw("type"), Value::kw("frame")),
+                        ]),
+                    )]),
+                ),
+            ),
+        ]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-data-for-thumbnail",
+            Some(&cookie),
+            page_params([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page_value = body(response).await.get_kw("page").cloned().expect("page");
+    assert_eq!(
+        page_value.get_kw("id").and_then(Value::as_uuid),
+        Some(page_one)
+    );
+    assert!(page_value.get_kw("thumbnail-frame-id").is_none());
+    let objects = page_value
+        .get_kw("objects")
+        .and_then(Value::as_map)
+        .expect("objects");
+    assert!(objects.get(&Value::Uuid(tagged)).is_some());
+    let frame_value = objects.get(&Value::Uuid(frame)).expect("frame");
+    assert!(frame_value.get_kw("thumbnail").is_none());
+    assert_eq!(
+        frame_value
+            .get_kw("shapes")
+            .and_then(Value::items)
+            .map(|items| items.len()),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn thumbnail_data_resolves_a_pointer_page() {
+    let page = Uuid::from_u128(330);
+    let fragment = Uuid::from_u128(331);
+    let frame = Uuid::from_u128(332);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(
+            Value::Uuid(page),
+            Value::Pointer {
+                id: Box::new(Value::Uuid(fragment)),
+                meta: None,
+            },
+        )]),
+    ));
+    files.extra_fragments = Arc::new(BTreeMap::from([(
+        (FILE_A, fragment),
+        FileFragmentRow {
+            id: fragment,
+            file_id: FILE_A,
+            created_at_ms: NOW - 500,
+            backend: FileDataBackend::Db,
+            data: Some(blob_value(&page_with_objects(
+                page,
+                Value::map([(
+                    Value::Uuid(frame),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(frame)),
+                        (Value::kw("type"), Value::kw("frame")),
+                        (Value::kw("use-for-thumbnail"), Value::Bool(true)),
+                    ]),
+                )]),
+            ))),
+            storage_ref_id: None,
+        },
+    )]));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-data-for-thumbnail",
+            Some(&cookie),
+            page_params([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page_value = body(response).await.get_kw("page").cloned().expect("page");
+    assert_eq!(page_value.get_kw("id").and_then(Value::as_uuid), Some(page));
+    assert_eq!(
+        page_value
+            .get_kw("thumbnail-frame-id")
+            .and_then(Value::as_uuid),
+        Some(frame)
+    );
+}
+
+#[tokio::test]
+async fn thumbnail_data_hides_files_without_a_relation() {
+    let page = Uuid::from_u128(340);
+    let mut files = Files::editor();
+    files.permissions = None;
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(Value::Uuid(page), page_with_objects(page, Value::map([])))]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-data-for-thumbnail",
+            Some(&cookie),
+            page_params([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn thumbnail_data_accepts_revn_and_rejects_unknown_params() {
+    let page = Uuid::from_u128(350);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(Value::Uuid(page), page_with_objects(page, Value::map([])))]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-data-for-thumbnail",
+            Some(&cookie),
+            page_params([(Value::kw("revn"), Value::Integer(7))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-data-for-thumbnail",
+            Some(&cookie),
+            page_params([(Value::kw("unknown"), Value::Bool(true))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
 }
 
 #[tokio::test]

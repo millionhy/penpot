@@ -23,8 +23,13 @@
 //! file feature compatibility for cross-team moves; those feature tables are
 //! not ported yet, so a cross-team call fails instead of risking a file that
 //! the destination cannot open.
+//!
+//! M56 adds `get-file-data-for-thumbnail`, the read-only dashboard thumbnail
+//! path: it picks the page and frame to render, prunes the objects to that
+//! frame tree, and (by default) swaps frames that already have a stored
+//! thumbnail for `:thumbnail-id` with an empty `:shapes` vector.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -289,6 +294,14 @@ pub trait FileStore: Send + Sync {
     /// The `sql:files-with-data` row for one live file, `None` when absent.
     async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause>;
 
+    /// Stored `file_tagged_object_thumbnail` media ids of one file, keyed by
+    /// the formatted object id (`<file>/<page>/<frame>/frame`).
+    async fn file_object_thumbnails(
+        &self,
+        file_id: Uuid,
+        object_ids: &[String],
+    ) -> Result<BTreeMap<String, Uuid>, Cause>;
+
     /// One live `file_data` fragment row.
     async fn file_fragment(
         &self,
@@ -548,6 +561,25 @@ impl FileCommands {
                 ParamSpec::optional("share-id", ParamKind::Uuid),
                 ParamSpec::optional("object-id", ParamKind::Any),
                 ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let blob_store = self.blob_store.clone();
+        let enabled_features = self.enabled_features.clone();
+        registry.register(
+            Command::new("get-file-data-for-thumbnail", move |ctx| {
+                get_file_data_for_thumbnail(
+                    Arc::clone(&store),
+                    blob_store.clone(),
+                    enabled_features.clone(),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::optional("revn", ParamKind::Int),
+                ParamSpec::optional("strip-frames-with-thumbnails", ParamKind::Bool),
             ])),
         );
 
@@ -1201,6 +1233,374 @@ fn get_page(
         };
         Ok(CommandResult::ok(page))
     })
+}
+
+/// `::get-file-data-for-thumbnail`: the page the dashboard thumbnail worker
+/// renders, pruned to the chosen frame (M56).
+fn get_file_data_for_thumbnail(
+    store: Arc<dyn FileStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    enabled_features: BTreeSet<String>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let strip = match ctx.param("strip-frames-with-thumbnails") {
+            None | Some(Value::Nil) => true,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(params_validation()),
+        };
+        // `files/check-read-permissions!`: a relation row is the only grant.
+        if store.file_permissions(profile_id, file_id).await?.is_none() {
+            return Err(not_found());
+        }
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let team_features = config::team_enabled_from(&enabled_features, &row.team_features);
+        check_file_features(&team_features, &row.features)?;
+        let loader = FilePointers {
+            store: store.as_ref(),
+            blob_store: blob_store.as_deref(),
+            file_id,
+        };
+        let data = decode_file_blob(
+            row.backend,
+            row.data.as_deref(),
+            row.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
+        let data = realize::realize_pointers(data, &loader).await?;
+        let Some(data) = data.as_map() else {
+            return Err(corrupt_file_data());
+        };
+        let pages = data.get_kw("pages-index").and_then(Value::as_map);
+        let marked = pages.and_then(find_thumbnail_frame);
+        let page_id = marked.map(|(page, _)| page).or_else(|| {
+            data.get_kw("pages")
+                .and_then(Value::items)
+                .and_then(|items| items.first().and_then(|value| value.as_uuid()))
+        });
+        let Some(page_id) = page_id else {
+            return Ok(CommandResult::ok(thumbnail_response(
+                file_id,
+                row.revn,
+                Value::Nil,
+            )));
+        };
+        let Some(page) = pages
+            .and_then(|index| index.get(&Value::Uuid(page_id)))
+            .cloned()
+        else {
+            return Ok(CommandResult::ok(thumbnail_response(
+                file_id,
+                row.revn,
+                Value::Nil,
+            )));
+        };
+        let frame_id = marked.map(|(_, frame)| frame);
+        let object_ids: Vec<String> = match frame_id {
+            Some(frame) => vec![thumbnail_object_id(file_id, page_id, frame)],
+            None => page_frames(page.get_kw("objects"))
+                .into_iter()
+                .map(|frame| thumbnail_object_id(file_id, page_id, frame))
+                .collect(),
+        };
+        // Clojure always runs the lookup; the map is only read when stripping,
+        // so skipping the query when `false` keeps the answer identical.
+        let thumbnails = if strip {
+            store.file_object_thumbnails(file_id, &object_ids).await?
+        } else {
+            BTreeMap::new()
+        };
+        let page = thumbnail_page(page, file_id, page_id, frame_id, strip, &thumbnails);
+        Ok(CommandResult::ok(thumbnail_response(
+            file_id, row.revn, page,
+        )))
+    })
+}
+
+fn thumbnail_response(file_id: Uuid, revn: i64, page: Value) -> Value {
+    Value::map([
+        (Value::kw("file-id"), Value::Uuid(file_id)),
+        (Value::kw("revn"), Value::Integer(revn)),
+        (Value::kw("page"), page),
+    ])
+}
+
+fn thumbnail_object_id(file_id: Uuid, page_id: Uuid, frame_id: Uuid) -> String {
+    format!("{file_id}/{page_id}/{frame_id}/frame")
+}
+
+fn is_frame_shape(shape: &Value) -> bool {
+    match shape.get_kw("type") {
+        Some(Value::Keyword(name) | Value::Str(name)) => name == "frame",
+        _ => false,
+    }
+}
+
+/// Clojure truthiness: only `nil` and `false` are falsey.
+fn truthy(value: Option<&Value>) -> bool {
+    !matches!(value, None | Some(Value::Nil | Value::Bool(false)))
+}
+
+/// First frame, in `pages-index` insertion order, marked for the thumbnail.
+fn find_thumbnail_frame(pages: &Map) -> Option<(Uuid, Uuid)> {
+    for (key, page) in pages.iter() {
+        let Some(page) = page.as_map() else {
+            continue;
+        };
+        let Some(page_id) = page
+            .get_kw("id")
+            .and_then(Value::as_uuid)
+            .or_else(|| key.as_uuid())
+        else {
+            continue;
+        };
+        let Some(objects) = page.get_kw("objects").and_then(Value::as_map) else {
+            continue;
+        };
+        for (key, shape) in objects.iter() {
+            if !is_frame_shape(shape) {
+                continue;
+            }
+            let marked = truthy(shape.get_kw("use-for-thumbnail"))
+                || truthy(shape.get_kw("use-for-thumbnail?"));
+            if !marked {
+                continue;
+            }
+            if let Some(frame_id) = shape
+                .get_kw("id")
+                .and_then(Value::as_uuid)
+                .or_else(|| key.as_uuid())
+            {
+                return Some((page_id, frame_id));
+            }
+        }
+    }
+    None
+}
+
+fn page_frames(objects: Option<&Value>) -> Vec<Uuid> {
+    objects
+        .and_then(Value::as_map)
+        .map(|map| {
+            map.iter()
+                .filter(|(_, shape)| is_frame_shape(shape))
+                .filter_map(|(key, shape)| {
+                    shape
+                        .get_kw("id")
+                        .and_then(Value::as_uuid)
+                        .or_else(|| key.as_uuid())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn rewrite_objects(objects: Value, f: impl FnOnce(Map) -> Map) -> Value {
+    match objects {
+        Value::Map(map) => Value::Map(f(map)),
+        Value::OrderedMap(map) => Value::OrderedMap(f(map)),
+        Value::ObjectsMap(map) => Value::ObjectsMap(f(map)),
+        other => other,
+    }
+}
+
+fn shape_insert(shape: &mut Value, key: Value, value: Value) {
+    match shape {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            map.insert(key, value);
+        }
+        _ => {}
+    }
+}
+
+fn shape_remove(shape: &mut Value, key: &Value) {
+    match shape {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            map.remove(key);
+        }
+        _ => {}
+    }
+}
+
+fn thumbnail_page(
+    page: Value,
+    file_id: Uuid,
+    page_id: Uuid,
+    frame_id: Option<Uuid>,
+    strip: bool,
+    thumbnails: &BTreeMap<String, Uuid>,
+) -> Value {
+    let rewrite = |map| thumbnail_page_map(map, file_id, page_id, frame_id, strip, thumbnails);
+    match page {
+        Value::Map(map) => Value::Map(rewrite(map)),
+        Value::OrderedMap(map) => Value::OrderedMap(rewrite(map)),
+        Value::ObjectsMap(map) => Value::ObjectsMap(rewrite(map)),
+        other => other,
+    }
+}
+
+fn thumbnail_page_map(
+    mut page: Map,
+    file_id: Uuid,
+    page_id: Uuid,
+    frame_id: Option<Uuid>,
+    strip: bool,
+    thumbnails: &BTreeMap<String, Uuid>,
+) -> Map {
+    if let Some(frame_id) = frame_id {
+        page.insert(Value::kw("thumbnail-frame-id"), Value::Uuid(frame_id));
+        let objects = page.get_kw("objects").cloned().map_or_else(
+            || Value::map([]),
+            |objects| rewrite_objects(objects, |map| children_with_self(&map, frame_id)),
+        );
+        page.insert(Value::kw("objects"), objects);
+    }
+    if strip {
+        if let Some(objects) = page.get_kw("objects").cloned() {
+            let objects = rewrite_objects(objects, |map| {
+                assoc_thumbnails_map(map, file_id, page_id, thumbnails)
+            });
+            page.insert(Value::kw("objects"), objects);
+        }
+    }
+    page
+}
+
+fn children_with_self(objects: &Map, id: Uuid) -> Map {
+    let mut kept = Map::new();
+    let mut seen = BTreeSet::new();
+    collect_shape_tree(objects, id, &mut kept, &mut seen);
+    kept
+}
+
+fn collect_shape_tree(objects: &Map, id: Uuid, kept: &mut Map, seen: &mut BTreeSet<Uuid>) {
+    if !seen.insert(id) {
+        return;
+    }
+    let key = Value::Uuid(id);
+    let Some(shape) = objects.get(&key) else {
+        return;
+    };
+    let children = child_ids(objects, id);
+    kept.push(key, shape.clone());
+    for child in children {
+        collect_shape_tree(objects, child, kept, seen);
+    }
+}
+
+fn child_ids(objects: &Map, id: Uuid) -> Vec<Uuid> {
+    objects
+        .get(&Value::Uuid(id))
+        .and_then(|shape| shape.get_kw("shapes"))
+        .and_then(Value::items)
+        .map(|items| items.into_iter().filter_map(Value::as_uuid).collect())
+        .unwrap_or_default()
+}
+
+fn descendant_ids(objects: &Map, id: Uuid) -> Vec<Uuid> {
+    let mut seen = BTreeSet::new();
+    let mut pending = child_ids(objects, id);
+    let mut out = Vec::new();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current) {
+            continue;
+        }
+        out.push(current);
+        pending.extend(child_ids(objects, current));
+    }
+    out
+}
+
+fn assoc_thumbnails_map(
+    mut objects: Map,
+    file_id: Uuid,
+    page_id: Uuid,
+    thumbnails: &BTreeMap<String, Uuid>,
+) -> Map {
+    let frames: Vec<(Value, Uuid)> = objects
+        .iter()
+        .filter(|(_, shape)| is_frame_shape(shape))
+        .filter_map(|(key, shape)| {
+            shape
+                .get_kw("id")
+                .and_then(Value::as_uuid)
+                .or_else(|| key.as_uuid())
+                .map(|id| (key.clone(), id))
+        })
+        .collect();
+    for (key, frame_id) in frames {
+        let Some(mut frame) = objects.get(&key).cloned() else {
+            continue;
+        };
+        let children = descendant_ids(&objects, frame_id);
+        let object_id = thumbnail_object_id(file_id, page_id, frame_id);
+        // Clojure only drops `:thumbnail` on a miss; a stored thumbnail
+        // leaves the legacy prop in place.
+        if let Some(media_id) = thumbnails.get(&object_id) {
+            shape_insert(
+                &mut frame,
+                Value::kw("thumbnail-id"),
+                Value::Uuid(*media_id),
+            );
+            shape_insert(&mut frame, Value::kw("shapes"), Value::vector([]));
+        } else {
+            shape_remove(&mut frame, &Value::kw("thumbnail"));
+        }
+        if truthy(frame.get_kw("show-content")) {
+            if let Some(bounds) = shapes_bounds(&objects, &frame, &children) {
+                shape_insert(&mut frame, Value::kw("children-bounds"), bounds);
+            }
+        }
+        objects.insert(key, frame);
+    }
+    objects
+}
+
+/// `gsh/shapes->rect` over the frame and its descendants.
+fn shapes_bounds(objects: &Map, frame: &Value, children: &[Uuid]) -> Option<Value> {
+    let shapes = std::iter::once(frame).chain(
+        children
+            .iter()
+            .filter_map(|id| objects.get(&Value::Uuid(*id))),
+    );
+    let mut rect: Option<(f64, f64, f64, f64)> = None;
+    for shape in shapes {
+        let Some(points) = shape.get_kw("points").and_then(Value::items) else {
+            continue;
+        };
+        for point in points {
+            let (Some(x), Some(y)) = (
+                point.get_kw("x").and_then(Value::as_f64),
+                point.get_kw("y").and_then(Value::as_f64),
+            ) else {
+                continue;
+            };
+            rect = Some(match rect {
+                None => (x, y, x, y),
+                Some((left, top, right, bottom)) => {
+                    (left.min(x), top.min(y), right.max(x), bottom.max(y))
+                }
+            });
+        }
+    }
+    let (left, top, right, bottom) = rect?;
+    let width = (right - left).max(0.01);
+    let height = (bottom - top).max(0.01);
+    Some(Value::map([
+        (Value::kw("x"), Value::Double(left)),
+        (Value::kw("y"), Value::Double(top)),
+        (Value::kw("width"), Value::Double(width)),
+        (Value::kw("height"), Value::Double(height)),
+        (Value::kw("x1"), Value::Double(left)),
+        (Value::kw("y1"), Value::Double(top)),
+        (Value::kw("x2"), Value::Double(left + width)),
+        (Value::kw("y2"), Value::Double(top + height)),
+    ]))
 }
 
 /// `[:or ::sm/uuid [::sm/set ::sm/uuid]]`; the thin schema has no union.

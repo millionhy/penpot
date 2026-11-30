@@ -17,6 +17,8 @@
 //! permanent-delete transactions. Restoring clears the same six child tables
 //! as Clojure and brings their projects back as well.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
@@ -120,6 +122,13 @@ const SQL_FILE_ETAG: &str = "SELECT \
         COALESCE(vern, 0) AS vern \
    FROM file \
   WHERE id = $1 \
+    AND deleted_at IS NULL";
+
+/// `get-object-thumbnails` filtered by the frame object ids (M56).
+const SQL_FILE_OBJECT_THUMBNAILS: &str = "SELECT object_id, media_id \
+   FROM file_tagged_object_thumbnail \
+  WHERE file_id = $1 \
+    AND object_id = ANY($2) \
     AND deleted_at IS NULL";
 
 /// One `file_data` pointer fragment.
@@ -537,6 +546,31 @@ impl FileStore for PgFileStore {
             data: row.try_get("data").map_err(db::map_sqlx)?,
             storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
         }))
+    }
+
+    async fn file_object_thumbnails(
+        &self,
+        file_id: Uuid,
+        object_ids: &[String],
+    ) -> Result<BTreeMap<String, Uuid>, Cause> {
+        if object_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = sqlx::query(SQL_FILE_OBJECT_THUMBNAILS)
+            .bind(file_id)
+            .bind(object_ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let mut thumbnails = BTreeMap::new();
+        for row in rows {
+            let object_id: String = row.try_get("object_id").map_err(db::map_sqlx)?;
+            let media_id: Option<Uuid> = row.try_get("media_id").map_err(db::map_sqlx)?;
+            if let Some(media_id) = media_id {
+                thumbnails.insert(object_id, media_id);
+            }
+        }
+        Ok(thumbnails)
     }
 
     async fn file_fragment(

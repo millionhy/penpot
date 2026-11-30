@@ -10,7 +10,7 @@ MCP key、M27 的团队 webhook 设置、M28 的团队/成员/邀请管理与 M2
 团队邀请创建和邀请邮件、M30 的邀请接受 `verify-token`、M31 的注册与
 邮箱验证闭环、M32 的密码恢复、M33 的资料邮箱变更、M34 的文件评论、
 M35 的文件打开只读纵切、M36 的 storage 文件数据读取、M37 的文件
-ETag/304 与 M38 的文件 feature 兼容检查也已接上；M39–M55 的查看器、
+ETag/304 与 M38 的文件 feature 兼容检查也已接上；M39–M56 的查看器、
 文件库、快照、团队列表与 SSO 切片已接上
 （2026-11-30），live SMTP 验证与 M8 仍
 不交付。换机器后的上下文快照见
@@ -1350,8 +1350,9 @@ M48 补了 `set-file-shared`（共享开关；有消费方时拒走未移植的
 （`file_change` 可见快照列表），M52 补了快照改名、删除、加锁与解锁
 （元数据写；删除同事务软删两行并入队），M53 补了快照预览
 （历史 blob 覆盖当前元数据），M54 补了 `get-teams`（团队列表与折叠
-权限），M55 补了 `get-team-stats` 与公开 `get-sso-provider`。下一步接
-缩略图读取或 `update-file` 等纵切。
+权限），M55 补了 `get-team-stats` 与公开 `get-sso-provider`，M56 补了
+`get-file-data-for-thumbnail`（缩略图页选择、frame 子树裁剪、存量缩略图
+替换与 children-bounds）。下一步接 `update-file` 等写纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

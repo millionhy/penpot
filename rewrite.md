@@ -5260,6 +5260,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.154 本轮（2026-11-30，第一百五十三批：backend-rust M56 仪表盘缩略图数据）
+
+- 目标：接上仪表盘卡片的缩略图取数命令，让前端 worker 能按页/帧渲染。
+- `get-file-data-for-thumbnail`：参数 `file-id`（必填）、`revn` 与
+  `strip-frames-with-thumbnails`（可选）。需登录与文件读关系；团队与
+  文件 feature 检查沿用 `get-page` 的口径。
+- 页选择：按 `pages-index` 插入顺序找第一个 `use-for-thumbnail`（兼容
+  旧 `use-for-thumbnail?`）的 frame；命中则页面写 `thumbnail-frame-id`，
+  `objects` 只保留该 frame 与后代；未命中取 `data.pages` 第一页。
+- 指针页：先做 pointer realize（与 `get-file` 同一条走查），页对象保持
+  原容器类型，`penpot/objects-map/v2` 标签在改写后仍然保留。
+- 缩略图裁剪：`strip-frames-with-thumbnails` 缺省 true。true 时查
+  `file_tagged_object_thumbnail`（`file_id` 与 `object_id = ANY`，排除
+  软删行），按 `<file>/<page>/<frame>/frame` 命中就写 `thumbnail-id`
+  并把 `shapes` 清空；未命中只删旧的 `thumbnail` 属性（与参考实现一致，
+  命中分支保留 `thumbnail`）。`show-content` 为真时按帧与后代的
+  `points` 求并集写 `children-bounds`。false 时不查表也不改帧内容。
+- 返回：`{file-id, revn, page}`；`revn` 取库内行，不信任参数。
+- 接线：`FileStore` 新增只读 `file_object_thumbnails`，`PgFileStore`
+  走 `text[]` 的 `ANY($2)`；测试夹具直接注入 object-id → media-id 映射。
+- 测试：rpc 路由 6 条（子树裁剪与 no-strip、默认裁剪与
+  `children-bounds`、无标记帧回退首页、pointer 页、无关系 404、参数兼容
+  与 closed schema）；`live` 新增 1 条 `#[ignore]` 覆盖 SQL 与空列表。
+  workspace 842 passed + 52 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：`file_bundle` 只读未软删文件（参考实现用
+  `include-deleted? true`）；`revn` 参数只做兼容，不校验也不回显客户端
+  值。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |
