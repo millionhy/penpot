@@ -4923,6 +4923,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.140 本轮（2026-11-30，第一百三十九批：backend-rust M42 分享链接写操作）
+
+- 目标：把查看器已经读到的 `share_link` 行变成可创建、可删除的资源，
+  让前端分享对话框不再缺后端命令。
+- 新增 `commands/shares.rs`：`ShareStore` 四个方法
+  （`file_permissions`、`share_link`、`create_share_link`、
+  `delete_share_link`）与 `ShareCommands` 两个命令。
+- `create-share-link`：参数 `file-id`、`who-comment`、`who-inspect`、
+  `pages`（uuid 集合）；先要求文件编辑权限，`who-*` 超过 250 个
+  UTF-16 码元回 `params-validation`；插入后回完整分享链接行，
+  `pages` 编码为 transit set。
+- `delete-share-link`：未知 id 回 `object-not-found`；文件权限不足同样
+  回 `object-not-found`；只有链接 `owner-id` 是调用者或文件
+  admin/owner 才可删，否则 `authorization/not-share-link-owner`
+  （403）。删除成功回 204。
+- PG：`PgFileStore` 实现 `ShareStore`，`file_permissions` 直接复用
+  `FileStore` 的实现；新增单行读取、插入与删除 SQL，`server` 用同一个
+  store 注册 `ShareCommands`。
+- 测试：rpc 7 条（创建成功/无权限/超长字段、owner 删除、admin 删除、
+  非 owner 编辑者拒绝、未知 id）；新增 pg live 1 条
+  （`#[ignore]`，本机 5433 未监听只编译）；backend-rust workspace
+  779 passed + 46 ignored；fmt 与 clippy（all targets, `-D warnings`）
+  通过。
+- 已知偏差：`share_link.flags` 废弃列不读不写；审计、webhook、
+  分享链接配额与 `share-link` 的组织级策略未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

@@ -40,6 +40,7 @@ use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::{ProjectCommands, ProjectStore};
 use rpc::commands::recovery::{RecoveryCommands, RecoveryOptions};
 use rpc::commands::registration::{RegistrationCommands, RegistrationOptions};
+use rpc::commands::shares::ShareCommands;
 use rpc::commands::teams::TeamCommands;
 use rpc::commands::templates::TemplatesCommands;
 use rpc::commands::verify_token::VerifyTokenCommands;
@@ -508,11 +509,13 @@ fn register_file_commands(
         .with_blob_store(Arc::clone(&blob_store))
         .with_enabled_features(config::enabled_features(config.flags()))
         .register(registry);
-    let store: Arc<dyn ViewerStore> = store;
-    ViewerCommands::new(store)
+    let viewer_store: Arc<dyn ViewerStore> = store.clone();
+    ViewerCommands::new(viewer_store)
         .with_blob_store(blob_store)
         .with_enabled_features(config::enabled_features(config.flags()))
         .register(registry);
+    let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
+    ShareCommands::new(share_store).register(registry);
 }
 
 struct StorageFileBlobs {

@@ -25,6 +25,8 @@ use rpc::commands::files::{
     FileProjectRow, FileStore, RenamedFile,
 };
 use rpc::commands::projects::RoleFlags;
+use rpc::commands::shares::ShareStore;
+use rpc::commands::viewer::ShareLinkRow;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -61,6 +63,21 @@ pub(crate) const SQL_FILE_PERMISSIONS: &str = "WITH perms AS ( \
            COALESCE(bool_or(is_admin), false) AS is_admin, \
            COALESCE(bool_or(can_edit), false) AS can_edit \
       FROM perms";
+
+/// One `share_link` row without the deprecated `flags` column.
+const SQL_SHARE_LINK: &str = "SELECT id, file_id, owner_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        pages, who_comment, who_inspect \
+   FROM share_link \
+  WHERE id = $1";
+
+/// `create-share-link` insert.
+const SQL_INSERT_SHARE_LINK: &str = "INSERT INTO share_link \
+        (id, file_id, owner_id, who_comment, who_inspect, pages) \
+   VALUES ($1, $2, $3, $4, $5, $6) \
+  RETURNING id, file_id, owner_id, \
+        (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+        pages, who_comment, who_inspect";
 
 /// `sql:get-files` of `move-files`.
 const SQL_FILE_PROJECTS: &str = "SELECT id, project_id FROM file WHERE id = ANY($1)";
@@ -575,4 +592,67 @@ impl FileStore for PgFileStore {
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(files)
     }
+}
+
+#[async_trait]
+impl ShareStore for PgFileStore {
+    async fn file_permissions(
+        &self,
+        profile_id: Uuid,
+        file_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        <Self as FileStore>::file_permissions(self, profile_id, file_id).await
+    }
+
+    async fn share_link(&self, id: Uuid) -> Result<Option<ShareLinkRow>, Cause> {
+        let row = sqlx::query(SQL_SHARE_LINK)
+            .bind(id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.as_ref().map(share_link_row).transpose()
+    }
+
+    async fn create_share_link(
+        &self,
+        profile_id: Uuid,
+        file_id: Uuid,
+        who_comment: &str,
+        who_inspect: &str,
+        pages: &[Uuid],
+    ) -> Result<ShareLinkRow, Cause> {
+        let row = sqlx::query(SQL_INSERT_SHARE_LINK)
+            .bind(Uuid::new_v4())
+            .bind(file_id)
+            .bind(profile_id)
+            .bind(who_comment)
+            .bind(who_inspect)
+            .bind(pages)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        share_link_row(&row)
+    }
+
+    async fn delete_share_link(&self, id: Uuid) -> Result<(), Cause> {
+        sqlx::query("DELETE FROM share_link WHERE id = $1")
+            .bind(id)
+            .execute(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+}
+
+fn share_link_row(row: &sqlx::postgres::PgRow) -> Result<ShareLinkRow, Cause> {
+    let pages: Option<Vec<Uuid>> = row.try_get("pages").map_err(db::map_sqlx)?;
+    Ok(ShareLinkRow {
+        id: row.try_get("id").map_err(db::map_sqlx)?,
+        file_id: row.try_get("file_id").map_err(db::map_sqlx)?,
+        owner_id: row.try_get("owner_id").map_err(db::map_sqlx)?,
+        created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+        pages: pages.unwrap_or_default(),
+        who_comment: row.try_get("who_comment").map_err(db::map_sqlx)?,
+        who_inspect: row.try_get("who_inspect").map_err(db::map_sqlx)?,
+    })
 }

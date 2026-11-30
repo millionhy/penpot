@@ -16,6 +16,7 @@ pub mod projects;
 pub mod realize;
 pub mod recovery;
 pub mod registration;
+pub mod shares;
 pub mod teams;
 pub mod templates;
 pub mod verify_token;

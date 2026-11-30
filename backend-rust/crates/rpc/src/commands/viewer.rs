@@ -478,7 +478,7 @@ fn library_value(row: &FileBundleRow, library: &LibraryRow, data: Value) -> Valu
     Value::Map(map)
 }
 
-fn share_link_map(row: &ShareLinkRow) -> Value {
+pub(crate) fn share_link_map(row: &ShareLinkRow) -> Value {
     Value::map([
         (Value::kw("id"), Value::Uuid(row.id)),
         (Value::kw("file-id"), Value::Uuid(row.file_id)),

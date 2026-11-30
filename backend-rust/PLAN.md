@@ -1333,8 +1333,9 @@ M39 补了 `get-view-only-bundle`：成员与匿名 share-link 两条读路径�
 链接库组件裁剪，M40 补了 `get-file` 对老客户端的 pointer-map 解析
 与 objects-map 展平（与查看器共用走查），M41 补了主模块的
 `get-environment-data`/`get-enabled-flags`、`logout` 的会话删除与
-cookie 清空、`get-project` 与 `get-team` 的完整行读取。下一步可接
-文件写入、`get-file-fragment` 的分享范围检查或团队搜索等纵切。
+cookie 清空、`get-project` 与 `get-team` 的完整行读取，M42 补了
+分享链接的创建与删除（编辑权限、owner/admin 删除校验）。下一步可接
+`get-file-summary`、`get-page`、文件创建或 `update-file` 等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
