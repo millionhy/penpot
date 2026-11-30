@@ -5765,6 +5765,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.171 本轮（2026-12-01，第一百七十批：backend-rust M73 通知通道端到端测试）
+
+- 目标：把 M71 的路由与 M72 的发布端放进同一条自动化链路，不再
+  只测单层。
+- 装配：`SocketAuth` 改持 `Arc<dyn SessionResolver>`；新增
+  `notification_router(bus, auth, access)`，PG 版的
+  `build_notifications_router` 装配完 `SocketAuth`/`SocketAccess`
+  后转调它，测试可以用假身份与放行策略。
+- 测试：`server` 在随机端口起 `axum::serve`，用
+  `tokio-tungstenite` 真握手连 `/ws/notifications`；等 profile 订阅
+  打开后经 `BusNotifier` 发 `:team-role-change`，断言客户端收到
+  同一条 transit 消息（`type` 与 `topic`）。链路不依赖 PG/Redis。
+- 依赖：`server` 的 dev-deps 增加 `tokio-tungstenite`（`connect`）与
+  `futures-util`；`connect` 特性带入 `data-encoding`，`Cargo.lock`
+  因此多一条只走测试路径的条目。
+- 验证：server 6 条单测；workspace 909 passed + 61 ignored；fmt 与
+  clippy（all targets, `-D warnings`）通过。
+- 已知偏差：浏览器两标签页、Clojure/Rust 混合集群与强制断线重连
+  仍未自动化（HANDOFF §7 第 3 条）；组织 id 与审计未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

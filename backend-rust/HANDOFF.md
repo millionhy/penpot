@@ -94,6 +94,8 @@
 
 | 阶段 B（M72） | **M72 ✅（2026-12-01）**：实时通知发布端。`rpc::notify` 新增 `Notifier`/`NoopNotifier`/`message`；`TeamCommands`、`FileCommands` 提供 `with_notifier`，默认丢弃。团队写命令发布 `:team-role-change`（角色变更与 owner 转让）和 `:team-membership-change :change :removed`（先读团队名），文件删除发布 `:file-deleted`。发布放在写成功之后，回滚不广播。`server::ws_runtime` 新增 `BusNotifier`；`notifications_bus` 先建一条 bus，WebSocket router 与 RPC 命令共用，`build_notifications_router` 改同步并接收 bus。rpc teams 4 条 + files 1 条 + server 1 条；workspace 908 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.170。已知偏差：组织 owner 移除降级 viewer 的 Nitrate 分支、审计与前端 F8 客户端未接 |
 
+| 阶段 B（M73） | **M73 ✅（2026-12-01）**：通知通道端到端测试。`SocketAuth` 改持 `Arc<dyn SessionResolver>`；新增 `notification_router(bus, auth, access)`，PG 版 `build_notifications_router` 转调它。`server` 测试在随机端口真起 `axum::serve`，用 `tokio-tungstenite` 握手连 `/ws/notifications`，经 `BusNotifier` 发 `:team-role-change` 并断言客户端收到同一条 transit 消息；不依赖 PG/Redis。dev-deps 加 `tokio-tungstenite`（`connect`）与 `futures-util`。server 6 条单测；workspace 909 passed + 61 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.171。已知偏差：浏览器两标签页、混合集群与强制重连未自动化；组织 id 与审计未接 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

@@ -1388,7 +1388,10 @@ flag 下实际执行。M69 补了 `server` 内的 worker 运行时：`backend-wo
 `TeamStore`/`FileStore` 判读权限；Redis 不可达时退回 `InMemoryBus`。
 M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 `server::ws_runtime::BusNotifier` 实现，团队角色/成员变更与文件删除
-在写成功后发到同一条 msgbus。下一步是前端 F8 客户端。
+在写成功后发到同一条 msgbus。M73 补了通知通道的服务级端到端测试：
+`notification_router` 可注入假身份与放行策略，测试真起 axum、真握手
+并断言 `BusNotifier` 的消息到达客户端。下一步是浏览器两标签页联调
+（需要 PG 与前端 dev server）。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

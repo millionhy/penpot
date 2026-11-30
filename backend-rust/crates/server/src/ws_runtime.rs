@@ -43,7 +43,14 @@ impl rpc::Notifier for BusNotifier {
 
 /// Session-cookie identity for one upgrade request.
 pub struct SocketAuth {
-    resolver: Arc<TokenResolver>,
+    resolver: Arc<dyn SessionResolver>,
+}
+
+impl SocketAuth {
+    #[must_use]
+    pub fn new(resolver: Arc<dyn SessionResolver>) -> Self {
+        Self { resolver }
+    }
 }
 
 #[async_trait::async_trait]
@@ -60,8 +67,8 @@ impl WebSocketAuth for SocketAuth {
 
 /// Team and file read checks backed by the RPC stores.
 pub struct SocketAccess {
-    files: Arc<dyn FileStore>,
-    teams: Arc<dyn TeamStore>,
+    pub files: Arc<dyn FileStore>,
+    pub teams: Arc<dyn TeamStore>,
 }
 
 #[async_trait::async_trait]
@@ -118,21 +125,32 @@ pub fn build_notifications_router(
         files: Arc::new(PgFileStore::new(database.clone())),
         teams: Arc::new(PgTeamStore::new(database.clone())),
     };
-    let state = WsState::new(
+    notification_router(
         bus,
+        Arc::new(SocketAuth::new(Arc::new(resolver))),
         Arc::new(access),
-        Arc::new(SocketAuth {
-            resolver: Arc::new(resolver),
-        }),
-    );
-    ws::build_router(state)
+    )
+}
+
+/// Mount the socket on an existing bus with the given auth and access
+/// boundaries. The PG wiring above and the tests both go through here.
+pub fn notification_router(
+    bus: Arc<dyn RedisBus>,
+    auth: Arc<dyn WebSocketAuth>,
+    access: Arc<dyn AccessControl>,
+) -> Router {
+    ws::build_router(WsState::new(bus, access, auth))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use futures_util::StreamExt as _;
     use rpc::Notifier as _;
+    use tokio_tungstenite::tungstenite::Message;
     use tower::ServiceExt as _;
     use transit::Value;
 
@@ -183,6 +201,77 @@ mod tests {
             delivered.get_kw("topic").and_then(Value::as_str),
             Some(topic_text.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn a_socket_receives_a_role_change_from_the_shared_bus() {
+        let profile_id = Uuid::from_u128(11);
+        let session_id = Uuid::from_u128(12);
+        let memory = Arc::new(InMemoryBus::new("acme"));
+        let bus: Arc<dyn RedisBus> = memory.clone();
+        let router = notification_router(
+            Arc::clone(&bus),
+            Arc::new(ws::FixedIdentity::new(Some(profile_id))),
+            Arc::new(ws::AllowAllAccess),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("serve");
+        });
+
+        let (mut socket, _response) = tokio_tungstenite::connect_async(format!(
+            "ws://{address}/ws/notifications?session-id={session_id}"
+        ))
+        .await
+        .expect("connect");
+
+        // The protocol subscribes the profile before it reads client frames.
+        let topic = profile_id.to_string();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while memory.subscriber_count(&topic) == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "profile subscription did not open"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        BusNotifier::new(Arc::clone(&bus))
+            .publish(
+                profile_id,
+                rpc::notify::message([
+                    (Value::kw("type"), Value::kw("team-role-change")),
+                    (Value::kw("topic"), Value::str(topic.clone())),
+                    (Value::kw("role"), Value::kw("viewer")),
+                ]),
+            )
+            .await;
+
+        let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .expect("frame timeout")
+            .expect("frame")
+            .expect("websocket message");
+        let Message::Text(text) = frame else {
+            panic!("expected a text frame, got {frame:?}");
+        };
+        let Value::Map(message) = transit::decode(&text).expect("transit") else {
+            panic!("expected a map");
+        };
+        assert_eq!(
+            message.get_kw("type").and_then(Value::as_keyword),
+            Some("team-role-change")
+        );
+        assert_eq!(
+            message.get_kw("topic").and_then(Value::as_str),
+            Some(topic.as_str())
+        );
+
+        server.abort();
     }
 
     #[tokio::test]
