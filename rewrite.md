@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.201 本轮（2026-12-01，第二百批：backend-rust M103 删除账户）
+
+- 目标：补 `delete-profile`，让设置页的删除账户操作不再依赖 Java
+  后端。
+- rpc：`ProfileSettingsStore` 新增 `owned_teams`（复用
+  `sql:owned-teams` 口径，返回团队 id 与其他成员数）和
+  `delete_profile`。有成员时回 `validation/owner-teams-with-people`，
+  hint 与 Clojure 一致，`context.teams` 带全部 owned team id。
+- PG：`owned_teams` 只算 live 团队；成功路径在一个事务里
+  `FOR UPDATE` 锁 profile、再次检查成员数、立即写 `deleted_at`、
+  同事务入队 `delete-object` 并删除全部 `http_session_v2`。事务内
+  复查避免检查与删除之间的成员变更。
+- 响应：成功回 204 并清 `auth-token` cookie。Nitrate/admin-console
+  的 `cleanup-deleted-penpot-user` 仍未移植。
+- server：`ProfileCommands` 接收实际 `CookiePolicy`；启动横幅补齐
+  头像与删除账户端点。
+- 测试：rpc 新增有成员拒绝、无成员入队与清 cookie、未登录三条；
+  pg 新增 `#[ignore]` live 用例覆盖计数、拒绝、删除、任务与 session
+  清理。workspace 1048 passed + 67 ignored；fmt 与 clippy（all
+  targets，`-D warnings`）通过。live 用例因本机未设
+  `PENPOT_TEST_DATABASE_URL` 未跑。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.200 本轮（2026-12-01，第一百九十九批：backend-rust M102 字体家族 ZIP 下载）
 
 - 目标：补 `download-font-family`，让字体页把整族打包下载。

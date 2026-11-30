@@ -7,8 +7,9 @@
 
 use std::time::Duration;
 
-use pg::PgProfileSettingsStore;
+use pg::{PgProfileSettingsStore, PgTeamStore};
 use rpc::commands::profile::ProfileSettingsStore;
+use rpc::commands::teams::TeamStore;
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
@@ -284,6 +285,159 @@ async fn settings_profile_writes_round_trip() {
         .execute(&mut *tx)
         .await
         .expect("delete profile");
+    tx.commit().await.expect("commit cleanup");
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end profile deletion")]
+async fn delete_profile_checks_owned_teams_and_queues_cleanup() {
+    let database = database();
+    let owner = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let now_ms = 1_800_000_000_000_i64;
+    let queue = format!("acme:{}", Uuid::new_v4());
+
+    for (id, label) in [(owner, "Owner"), (member, "Member")] {
+        let email = format!("rust-delete-profile-{id}@example.com");
+        sqlx::query(
+            "INSERT INTO profile (id, email, fullname, password, is_active) \
+             VALUES ($1, $2, $3, '!', true)",
+        )
+        .bind(id)
+        .bind(&email)
+        .bind(label)
+        .execute(database.pool())
+        .await
+        .expect("insert profile");
+    }
+
+    let teams = PgTeamStore::new(database.clone());
+    let team = teams
+        .create_team(owner, "Owned", &[], false, now_ms)
+        .await
+        .expect("create team");
+    let profiles = PgProfileSettingsStore::new(database.clone());
+    for session in [Uuid::new_v4(), Uuid::new_v4()] {
+        sqlx::query("INSERT INTO http_session_v2 (id, profile_id) VALUES ($1, $2)")
+            .bind(session)
+            .bind(owner)
+            .execute(database.pool())
+            .await
+            .expect("insert session");
+    }
+
+    let team_rows = profiles.owned_teams(owner).await.expect("owned teams");
+    assert_eq!(team_rows.len(), 1);
+    assert_eq!(team_rows[0].id, team.id);
+    assert_eq!(team_rows[0].participants, 0);
+
+    sqlx::query(
+        "INSERT INTO team_profile_rel (team_id, profile_id, is_owner, is_admin, can_edit) \
+         VALUES ($1, $2, false, false, false)",
+    )
+    .bind(team.id)
+    .bind(member)
+    .execute(database.pool())
+    .await
+    .expect("insert member");
+
+    let cause = profiles
+        .delete_profile(owner, now_ms, now_ms, &queue)
+        .await
+        .expect_err("owned team has another member");
+    assert_eq!(error_code(&cause), Some("owner-teams-with-people"));
+    let deleted: bool =
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM profile WHERE id = $1")
+            .bind(owner)
+            .fetch_one(database.pool())
+            .await
+            .expect("profile state");
+    assert!(!deleted);
+
+    sqlx::query("DELETE FROM team_profile_rel WHERE team_id = $1 AND profile_id = $2")
+        .bind(team.id)
+        .bind(member)
+        .execute(database.pool())
+        .await
+        .expect("delete member");
+
+    profiles
+        .delete_profile(owner, now_ms, now_ms, &queue)
+        .await
+        .expect("delete profile");
+    let deleted: bool =
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM profile WHERE id = $1")
+            .bind(owner)
+            .fetch_one(database.pool())
+            .await
+            .expect("deleted profile");
+    assert!(deleted);
+
+    let tasks: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, props::text FROM task WHERE queue = $1")
+            .bind(&queue)
+            .fetch_all(database.pool())
+            .await
+            .expect("tasks");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].0, "delete-object");
+    assert!(tasks[0].1.contains(&owner.to_string()));
+
+    let sessions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM http_session_v2 WHERE profile_id = $1")
+            .bind(owner)
+            .fetch_one(database.pool())
+            .await
+            .expect("session count");
+    assert_eq!(sessions, 0);
+
+    let mut tx = database.begin().await.expect("cleanup transaction");
+    sqlx::query("SET LOCAL rules.deletion_protection TO off")
+        .execute(&mut *tx)
+        .await
+        .expect("disable deletion protection");
+    sqlx::query("DELETE FROM task WHERE queue = $1")
+        .bind(&queue)
+        .execute(&mut *tx)
+        .await
+        .expect("delete tasks");
+    sqlx::query("DELETE FROM http_session_v2 WHERE profile_id = $1")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .expect("delete sessions");
+    sqlx::query(
+        "DELETE FROM project_profile_rel \
+          WHERE project_id IN (SELECT id FROM project WHERE team_id = $1)",
+    )
+    .bind(team.id)
+    .execute(&mut *tx)
+    .await
+    .expect("delete project relations");
+    sqlx::query("DELETE FROM team_profile_rel WHERE team_id = $1")
+        .bind(team.id)
+        .execute(&mut *tx)
+        .await
+        .expect("delete team relations");
+    sqlx::query("DELETE FROM project WHERE team_id = $1")
+        .bind(team.id)
+        .execute(&mut *tx)
+        .await
+        .expect("delete projects");
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team.id)
+        .execute(&mut *tx)
+        .await
+        .expect("delete team");
+    for profile in [owner, member] {
+        sqlx::query("DELETE FROM profile WHERE id = $1")
+            .bind(profile)
+            .execute(&mut *tx)
+            .await
+            .expect("delete profile");
+    }
     tx.commit().await.expect("commit cleanup");
     database.close().await;
 }

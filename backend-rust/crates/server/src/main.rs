@@ -220,7 +220,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     register_templates(&mut registry)?;
 
-    register_profile_commands(&mut registry, &database, &config, profile_media);
+    register_profile_commands(&mut registry, &database, &config, profile_media, &cookie);
     register_email_change_commands(&mut registry, &database, &config, token.clone());
     register_access_token_commands(&mut registry, &database, token.clone());
     register_comment_commands(&mut registry, &database);
@@ -493,6 +493,7 @@ fn register_profile_commands(
     database: &Database,
     config: &Config,
     media: Arc<dyn ProfileMediaStore>,
+    cookie: &CookiePolicy,
 ) {
     let max_size = config
         .i64("profile-props-max-size")
@@ -505,6 +506,7 @@ fn register_profile_commands(
         config.tenant(),
     )
     .with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE)
+    .with_cookie(cookie.clone())
     .register(registry);
     PluginCommands::new(
         Arc::new(PgPluginRegistryStore::new(database.clone())),
@@ -951,6 +953,9 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-profile-password");
     println!("  POST /api/main/methods/update-profile-notifications");
     println!("  POST /api/main/methods/update-profile-props");
+    println!("  POST /api/main/methods/update-profile-photo");
+    println!("  POST /api/main/methods/delete-profile-photo");
+    println!("  POST /api/main/methods/delete-profile");
     println!("  POST /api/main/methods/add-profile-plugin");
     println!("  POST /api/main/methods/remove-profile-plugin");
     println!("  POST /api/main/methods/update-font");

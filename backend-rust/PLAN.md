@@ -1489,8 +1489,11 @@ M101 补了 `download-font`：按 TTF/OTF/WOFF2/WOFF 取第一个已存文件，
 `/assets/by-id/<id>`。M102 补了 `download-font-family`：按 font-id
 取全部 live variant，把每个变体按格式偏好读成条目，用自写的
 stored ZIP 写入器打包，存 `tempfile` 桶 30 分钟并回
-`{id, uri, name}`。下一步补快照创建/恢复；`clone-template` 仍依赖
-binfile。
+`{id, uri, name}`。M103 补了 `delete-profile`：先查 owned teams，
+有其它成员回 `validation/owner-teams-with-people` 并带全部团队 id；
+成功时单事务锁 profile、复查成员数、立即软删、入队 `delete-object`
+并清全部 session，HTTP 回 204 且清 cookie。Nitrate/admin-console
+清理未移植。下一步补快照创建/恢复；`clone-template` 仍依赖 binfile。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

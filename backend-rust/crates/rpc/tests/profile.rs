@@ -11,8 +11,8 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD,
 };
 use rpc::commands::profile::{
-    merge_profile_props, validate_new_password, PasswordChange, ProfileCommands, ProfileMediaStore,
-    ProfileSettingsStore,
+    merge_profile_props, validate_new_password, OwnedTeamParticipants, PasswordChange,
+    ProfileCommands, ProfileMediaStore, ProfileSettingsStore,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -119,10 +119,17 @@ enum Call {
     SetPhoto {
         photo_id: Option<Uuid>,
     },
+    OwnedTeams,
+    DeleteProfile {
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: String,
+    },
 }
 
 struct State {
     profile: AuthProfile,
+    owned_teams: Vec<OwnedTeamParticipants>,
     calls: Vec<Call>,
     mails: Vec<Value>,
 }
@@ -136,6 +143,7 @@ impl Settings {
         Self {
             state: Mutex::new(State {
                 profile: profile(),
+                owned_teams: Vec::new(),
                 calls: Vec::new(),
                 mails: Vec::new(),
             }),
@@ -148,6 +156,10 @@ impl Settings {
 
     fn mails(&self) -> Vec<Value> {
         self.state.lock().expect("state").mails.clone()
+    }
+
+    fn set_owned_teams(&self, teams: Vec<OwnedTeamParticipants>) {
+        self.state.lock().expect("state").owned_teams = teams;
     }
 }
 
@@ -241,6 +253,30 @@ impl ProfileSettingsStore for Settings {
         state.profile.photo_id = photo_id;
         Ok(())
     }
+
+    async fn owned_teams(&self, profile_id: Uuid) -> Result<Vec<OwnedTeamParticipants>, Cause> {
+        let mut state = self.state.lock().expect("state");
+        assert_eq!(profile_id, PROFILE);
+        state.calls.push(Call::OwnedTeams);
+        Ok(state.owned_teams.clone())
+    }
+
+    async fn delete_profile(
+        &self,
+        profile_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        let mut state = self.state.lock().expect("state");
+        assert_eq!(profile_id, PROFILE);
+        state.calls.push(Call::DeleteProfile {
+            deleted_at_ms,
+            now_ms,
+            queue: queue.to_owned(),
+        });
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -286,7 +322,8 @@ fn app_with(media: Option<Arc<dyn ProfileMediaStore>>) -> (Router, Arc<Settings>
         "https://penpot.example",
         "acme",
     )
-    .with_clock(Arc::new(|| NOW));
+    .with_clock(Arc::new(|| NOW))
+    .with_cookie(session::CookiePolicy::default());
     if let Some(media) = media {
         commands = commands.with_media(media, MEDIA_LIMIT);
     }
@@ -702,6 +739,7 @@ async fn unauthenticated_profile_writes_need_a_session() {
         ),
         ("/api/main/methods/update-profile-photo", Value::map([])),
         ("/api/main/methods/delete-profile-photo", Value::map([])),
+        ("/api/main/methods/delete-profile", Value::map([])),
     ] {
         let response = send(&router, post(uri, None, params)).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
@@ -854,4 +892,96 @@ async fn delete_profile_photo_clears_the_link() {
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert_eq!(settings.calls(), vec![Call::SetPhoto { photo_id: None }]);
+}
+
+#[tokio::test]
+async fn delete_profile_rejects_owned_teams_that_still_have_people() {
+    let (router, settings) = app();
+    settings.set_owned_teams(vec![
+        OwnedTeamParticipants {
+            id: TEAM,
+            participants: 0,
+        },
+        OwnedTeamParticipants {
+            id: PROJECT,
+            participants: 2,
+        },
+    ]);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-profile",
+            Some(&cookie),
+            Value::map([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("owner-teams-with-people"));
+    assert_eq!(
+        body.get_kw("hint").and_then(Value::as_str),
+        Some("The user need to transfer ownership of owned teams.")
+    );
+    let teams = body
+        .get_kw("context")
+        .and_then(Value::as_map)
+        .and_then(|context| context.get_kw("teams"))
+        .and_then(Value::items)
+        .expect("context teams");
+    assert_eq!(
+        teams
+            .iter()
+            .filter_map(|team| team.as_uuid())
+            .collect::<Vec<_>>(),
+        vec![TEAM, PROJECT]
+    );
+    assert_eq!(settings.calls(), vec![Call::OwnedTeams]);
+}
+
+#[tokio::test]
+async fn delete_profile_queues_cleanup_and_clears_the_cookie() {
+    let (router, settings) = app();
+    settings.set_owned_teams(vec![OwnedTeamParticipants {
+        id: TEAM,
+        participants: 0,
+    }]);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-profile",
+            Some(&cookie),
+            Value::map([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok()),
+        Some(
+            session::CookiePolicy::default()
+                .clear()
+                .to_header_value()
+                .expect("cookie")
+                .as_str()
+        )
+    );
+    assert_eq!(
+        settings.calls(),
+        vec![
+            Call::OwnedTeams,
+            Call::DeleteProfile {
+                deleted_at_ms: NOW,
+                now_ms: NOW,
+                queue: "acme:default".to_owned(),
+            },
+        ]
+    );
 }

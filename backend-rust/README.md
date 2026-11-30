@@ -247,6 +247,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   把每个变体按格式偏好读成 ZIP 条目（stored 方法，自写 CRC-32 与
   目录结构），写进 `tempfile` 桶保留 30 分钟，回
   `{id, uri, name}`；`name` 为 `家族.zip`。
+- M103 已有：`delete-profile`。owned team 若还有其它成员，回
+  `validation/owner-teams-with-people` 并在 `context.teams` 列出团队；
+  成功时单事务软删 profile、入队 `delete-object` 并清全部 session，
+  响应 204 且清 `auth-token` cookie。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

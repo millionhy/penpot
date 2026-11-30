@@ -12,6 +12,10 @@
 //! M89 adds `update-profile-photo` and `delete-profile-photo`. The upload is
 //! decoded, cropped to the 256x256 avatar and stored in the `profile` bucket;
 //! only the resulting object id reaches PostgreSQL.
+//!
+//! M103 adds `delete-profile`: owned teams that still have other members block
+//! the deletion with `validation/owner-teams-with-people`; otherwise the row
+//! is soft deleted, `delete-object` is queued and every session is dropped.
 
 use std::sync::Arc;
 
@@ -29,6 +33,13 @@ use crate::response::CommandResult;
 
 use super::files::{parse_thumbnail_upload, validate_media_size, DEFAULT_MEDIA_MAX_FILE_SIZE};
 use super::{authentication_required, cause, params_validation, password_changed_mail};
+
+/// One `sql:owned-teams` row: the team and the count of other members.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedTeamParticipants {
+    pub id: Uuid,
+    pub participants: i64,
+}
 
 /// `default-props-max-size`: 2 MiB.
 pub const DEFAULT_PROPS_MAX_SIZE: usize = 2 * 1024 * 1024;
@@ -105,6 +116,19 @@ pub trait ProfileSettingsStore: Send + Sync {
         profile_id: Uuid,
         photo_id: Option<Uuid>,
     ) -> Result<(), Cause>;
+
+    /// `sql:owned-teams`: live teams the profile owns, with the number of
+    /// other members.
+    async fn owned_teams(&self, profile_id: Uuid) -> Result<Vec<OwnedTeamParticipants>, Cause>;
+
+    /// Soft delete the profile, queue `delete-object` and drop every session.
+    async fn delete_profile(
+        &self,
+        profile_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause>;
 }
 
 /// Registers the profile settings and photo writes.
@@ -116,6 +140,7 @@ pub struct ProfileCommands {
     clock: Clock,
     media: Option<Arc<dyn ProfileMediaStore>>,
     media_max_file_size: usize,
+    cookie: Option<session::CookiePolicy>,
 }
 
 impl ProfileCommands {
@@ -134,6 +159,7 @@ impl ProfileCommands {
             clock: Arc::new(system_now_ms),
             media: None,
             media_max_file_size: DEFAULT_MEDIA_MAX_FILE_SIZE,
+            cookie: None,
         }
     }
 
@@ -152,6 +178,14 @@ impl ProfileCommands {
     ) -> Self {
         self.media = Some(media);
         self.media_max_file_size = media_max_file_size;
+        self
+    }
+
+    /// Attach the cookie policy `delete-profile` uses to clear the session
+    /// cookie it just revoked.
+    #[must_use]
+    pub fn with_cookie(mut self, cookie: session::CookiePolicy) -> Self {
+        self.cookie = Some(cookie);
         self
     }
 
@@ -230,6 +264,23 @@ impl ProfileCommands {
         registry.register(
             Command::new("delete-profile-photo", move |ctx| {
                 delete_profile_photo(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let cookie = self.cookie.clone();
+        let queue = self.queue.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("delete-profile", move |ctx| {
+                delete_profile(
+                    Arc::clone(&store),
+                    cookie.clone(),
+                    queue.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
             })
             .params(ParamSchema::new([])),
         );
@@ -323,6 +374,39 @@ fn delete_profile_photo(
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         store.set_profile_photo(profile_id, None).await?;
         Ok(CommandResult::empty())
+    })
+}
+
+fn delete_profile(
+    store: Arc<dyn ProfileSettingsStore>,
+    cookie: Option<session::CookiePolicy>,
+    queue: String,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let teams = store.owned_teams(profile_id).await?;
+        if teams.iter().any(|team| team.participants > 0) {
+            return Err(owner_teams_with_people(&teams));
+        }
+
+        let now_ms = (clock)();
+        store
+            .delete_profile(profile_id, now_ms, now_ms, &queue)
+            .await?;
+
+        let result = CommandResult::empty();
+        match cookie {
+            Some(cookie) => {
+                let clear = cookie
+                    .clear()
+                    .to_header_value()
+                    .map_err(|_| cause("internal", "cookie-rendering", None))?;
+                Ok(result.with_header("set-cookie", clear))
+            }
+            None => Ok(result),
+        }
     })
 }
 
@@ -698,6 +782,27 @@ pub fn props_too_large() -> Cause {
         (
             Value::kw("hint"),
             Value::str("profile props exceed maximum size"),
+        ),
+    ]))
+}
+
+/// `validation/owner-teams-with-people`: every owned team id travels in
+/// `context.teams`, matching the Clojure delete-account response.
+#[must_use]
+pub fn owner_teams_with_people(teams: &[OwnedTeamParticipants]) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("validation")),
+        (Value::kw("code"), Value::kw("owner-teams-with-people")),
+        (
+            Value::kw("hint"),
+            Value::str("The user need to transfer ownership of owned teams."),
+        ),
+        (
+            Value::kw("context"),
+            Value::map([(
+                Value::kw("teams"),
+                Value::vector(teams.iter().map(|team| Value::Uuid(team.id))),
+            )]),
         ),
     ]))
 }

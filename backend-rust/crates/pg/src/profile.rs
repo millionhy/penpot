@@ -13,8 +13,9 @@ use rpc::commands::auth::{
 };
 use rpc::commands::plugins::clamp_profile_plugins;
 use rpc::commands::profile::{
-    merge_profile_props as merge_props, old_password_not_match, validate_new_password,
-    PasswordChange, PasswordChangedMail, ProfileSettingsStore,
+    merge_profile_props as merge_props, old_password_not_match, owner_teams_with_people,
+    validate_new_password, OwnedTeamParticipants, PasswordChange, PasswordChangedMail,
+    ProfileSettingsStore,
 };
 use sqlx::Row;
 use transit::Value;
@@ -28,6 +29,20 @@ pub(crate) const SQL_SELECT_PROFILE: &str = "SELECT id, email, fullname, passwor
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
         (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms \
    FROM profile";
+
+const SQL_OWNED_TEAM_PARTICIPANTS: &str = "WITH owner_teams AS ( \
+         SELECT tpr.team_id AS id \
+           FROM team_profile_rel AS tpr \
+           JOIN team AS t ON (t.id = tpr.team_id) \
+          WHERE tpr.is_owner IS TRUE \
+            AND tpr.profile_id = $1 \
+            AND t.deleted_at IS NULL \
+     ) \
+     SELECT tpr.team_id AS id, \
+            (count(tpr.profile_id) - 1)::bigint AS participants \
+       FROM team_profile_rel AS tpr \
+      WHERE tpr.team_id IN (SELECT id FROM owner_teams) \
+      GROUP BY tpr.team_id";
 
 /// `profile` reader for login and `get-profile`.
 #[derive(Debug, Clone)]
@@ -211,6 +226,65 @@ impl PgProfileSettingsStore {
 
 #[async_trait]
 impl ProfileSettingsStore for PgProfileSettingsStore {
+    async fn owned_teams(&self, profile_id: Uuid) -> Result<Vec<OwnedTeamParticipants>, Cause> {
+        owned_team_participants(self.database.pool(), profile_id)
+            .await
+            .map_err(db::map_sqlx)
+    }
+
+    async fn delete_profile(
+        &self,
+        profile_id: Uuid,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT id FROM profile \
+              WHERE id = $1 AND deleted_at IS NULL \
+              FOR UPDATE",
+        )
+        .bind(profile_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        if row.is_none() {
+            return Err(profile_not_found());
+        }
+
+        let teams = owned_team_participants(&mut *tx, profile_id)
+            .await
+            .map_err(db::map_sqlx)?;
+        if teams.iter().any(|team| team.participants > 0) {
+            return Err(owner_teams_with_people(&teams));
+        }
+
+        sqlx::query(
+            "UPDATE profile \
+                SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
+              WHERE id = $1",
+        )
+        .bind(profile_id)
+        .bind(deleted_at_ms)
+        .execute(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+
+        task::enqueue_delete_object(&mut tx, "profile", profile_id, deleted_at_ms, now_ms, queue)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        sqlx::query("DELETE FROM http_session_v2 WHERE profile_id = $1")
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
     async fn set_profile_photo(
         &self,
         profile_id: Uuid,
@@ -400,6 +474,28 @@ impl ProfileSettingsStore for PgProfileSettingsStore {
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(PasswordChange { email, fullname })
     }
+}
+
+async fn owned_team_participants<'e, E>(
+    executor: E,
+    profile_id: Uuid,
+) -> std::result::Result<Vec<OwnedTeamParticipants>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query(SQL_OWNED_TEAM_PARTICIPANTS)
+        .bind(profile_id)
+        .fetch_all(executor)
+        .await?;
+
+    rows.into_iter()
+        .map(|row| {
+            Ok(OwnedTeamParticipants {
+                id: row.try_get("id")?,
+                participants: row.try_get("participants")?,
+            })
+        })
+        .collect()
 }
 
 fn profile_not_found() -> Cause {
