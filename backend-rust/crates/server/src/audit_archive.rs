@@ -8,11 +8,61 @@
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use chrono::{TimeZone, Utc};
 use httpclient::{HttpRequest, SsrfPolicy, Transport};
+use serde_json::{json, Map as JsonMap};
 use transit::{Map, Value};
 use worker::{AuditArchiveSink, AuditLogEvent, ServiceError};
 
+use crate::transit_json::to_json;
+
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(12);
+const NITRATE_RETRIES: usize = 3;
+
+/// The event names `archive_task.clj` mirrors to the admin console.
+const NITRATE_EVENT_NAMES: &[&str] = &[
+    "accept-organization-invitation",
+    "accept-team-invitation",
+    "accept-team-invitation-from",
+    "add-member-to-organization",
+    "add-team-to-organization",
+    "cancel-organization-invitation",
+    "change-organization-advanced-permission",
+    "create-file",
+    "create-organization",
+    "create-organization-invitation",
+    "create-project",
+    "create-team",
+    "create-team-access-request",
+    "create-team-invitation",
+    "create-team-invitations",
+    "create-webhook",
+    "delete-font",
+    "delete-organization",
+    "delete-project",
+    "delete-team",
+    "delete-team-invitation",
+    "delete-team-member",
+    "leave-team",
+    "move-project",
+    "move-team-to-organization",
+    "organization-sso-auth-failed",
+    "organization-sso-auth-started",
+    "organization-sso-auth-succeeded",
+    "permanently-delete-team-files",
+    "remove-organization-team",
+    "remove-team-from-organization",
+    "rename-organization",
+    "rename-project",
+    "restore-deleted-team-files",
+    "update-organization-invitation",
+    "update-organization-permissions",
+    "update-team-invitation",
+    "update-team-invitation-role",
+    "update-team-member-role",
+    "update-team-photo",
+    "verify-token",
+];
 
 /// Posts archive chunks to Nexus.
 pub struct NexusAuditArchiveSink {
@@ -97,6 +147,104 @@ impl AuditArchiveSink for DisabledAuditArchiveSink {
     }
 }
 
+/// Posts the subset of events that the admin console mirrors.
+pub struct NitrateAuditArchiveSink {
+    transport: Arc<dyn Transport>,
+    uri: String,
+    shared_key: String,
+}
+
+impl NitrateAuditArchiveSink {
+    /// Build the sink around `<admin-console-uri>/api/audit-log`.
+    #[must_use]
+    pub fn new(
+        transport: Arc<dyn Transport>,
+        uri: impl Into<String>,
+        shared_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            transport,
+            uri: uri.into(),
+            shared_key: shared_key.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl AuditArchiveSink for NitrateAuditArchiveSink {
+    async fn send(&self, events: &[AuditLogEvent]) -> Result<bool, ServiceError> {
+        let selected: Vec<_> = events
+            .iter()
+            .filter(|event| NITRATE_EVENT_NAMES.contains(&event.name.as_str()))
+            .collect();
+        if selected.is_empty() {
+            return Ok(true);
+        }
+
+        let body = json!({
+            "events": selected.into_iter().map(nitrate_event).collect::<Vec<_>>(),
+        })
+        .to_string();
+        for attempt in 1..=NITRATE_RETRIES {
+            let request = HttpRequest {
+                method: "POST".to_owned(),
+                uri: self.uri.clone(),
+                headers: vec![
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("accept".to_owned(), "application/json".to_owned()),
+                    ("x-shared-key".to_owned(), self.shared_key.clone()),
+                ],
+                body: body.clone(),
+                timeout: ARCHIVE_TIMEOUT,
+            };
+            match self.transport.send(request).await {
+                Ok(response) if (200..300).contains(&response.status) => return Ok(true),
+                Ok(response) => {
+                    tracing::error!(
+                        status = response.status,
+                        body = %response.body,
+                        "nitrate audit mirror failed"
+                    );
+                    return Ok(false);
+                }
+                Err(error) if attempt < NITRATE_RETRIES => {
+                    tracing::warn!(%error, attempt, "nitrate audit mirror retry");
+                }
+                Err(error) => {
+                    tracing::error!(%error, "nitrate audit mirror failed");
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Archives to nitrate first and Nexus second.
+///
+/// The Clojure task marks a chunk only when Nexus succeeds, and a nitrate
+/// failure aborts the chunk before Nexus is called. With Nexus off, nitrate
+/// success is enough to mark the chunk.
+pub struct CompositeAuditArchiveSink {
+    pub nitrate: Option<Arc<dyn AuditArchiveSink>>,
+    pub nexus: Option<Arc<dyn AuditArchiveSink>>,
+}
+
+#[async_trait]
+impl AuditArchiveSink for CompositeAuditArchiveSink {
+    async fn send(&self, events: &[AuditLogEvent]) -> Result<bool, ServiceError> {
+        if let Some(nitrate) = &self.nitrate {
+            if !nitrate.send(events).await? {
+                return Ok(false);
+            }
+        }
+        match &self.nexus {
+            Some(nexus) => nexus.send(events).await,
+            None => Ok(true),
+        }
+    }
+}
+
 fn payload(events: &[AuditLogEvent]) -> Value {
     let mut root = Map::new();
     root.insert(
@@ -120,6 +268,29 @@ fn event_value(event: &AuditLogEvent) -> Value {
     map.insert(Value::kw("props"), event.props.clone());
     map.insert(Value::kw("context"), event.context.clone());
     Value::Map(map)
+}
+
+fn nitrate_event(event: &AuditLogEvent) -> serde_json::Value {
+    let mut map = JsonMap::new();
+    map.insert("id".into(), json!(event.id.to_string()));
+    map.insert("name".into(), json!(event.name));
+    map.insert("type".into(), json!(event.kind));
+    map.insert("source".into(), json!(event.source));
+    map.insert("createdAt".into(), json!(instant(event.created_at_ms)));
+    map.insert("trackedAt".into(), json!(instant(event.tracked_at_ms)));
+    if let Some(profile_id) = event.profile_id {
+        map.insert("profileId".into(), json!(profile_id.to_string()));
+    }
+    map.insert("ipAddr".into(), json!(event.ip_addr));
+    map.insert("props".into(), to_json(&event.props));
+    map.insert("context".into(), to_json(&event.context));
+    serde_json::Value::Object(map)
+}
+
+fn instant(millis: i64) -> String {
+    Utc.timestamp_millis_opt(millis)
+        .single()
+        .map_or_else(String::new, |instant| instant.to_rfc3339())
 }
 
 #[cfg(test)]
@@ -200,5 +371,94 @@ mod tests {
             NexusAuditArchiveSink::new(transport, "https://nexus.test/audit", "secret", "origin");
 
         assert!(!sink.send(&[event()]).await.unwrap());
+    }
+
+    fn named_event(name: &str) -> AuditLogEvent {
+        AuditLogEvent {
+            name: name.into(),
+            ..event()
+        }
+    }
+
+    #[tokio::test]
+    async fn nitrate_posts_only_mirrored_names_with_camel_case_keys() {
+        let transport = Arc::new(RecordingTransport {
+            status: 204,
+            ..RecordingTransport::default()
+        });
+        let sink = NitrateAuditArchiveSink::new(
+            transport.clone(),
+            "https://admin.test/api/audit-log",
+            "secret",
+        );
+
+        assert!(sink
+            .send(&[named_event("create-file"), named_event("not-mirrored")])
+            .await
+            .unwrap());
+
+        let requests = transport.requests.lock().expect("lock");
+        let body: serde_json::Value = serde_json::from_str(&requests[0].body).expect("json");
+        assert_eq!(body["events"].as_array().expect("events").len(), 1);
+        assert_eq!(body["events"][0]["name"], "create-file");
+        assert!(body["events"][0].get("profileId").is_some());
+        assert!(body["events"][0].get("createdAt").is_some());
+        assert!(requests[0]
+            .headers
+            .contains(&("x-shared-key".into(), "secret".into())));
+    }
+
+    #[tokio::test]
+    async fn nitrate_rejects_a_server_error() {
+        let transport = Arc::new(RecordingTransport {
+            status: 500,
+            ..RecordingTransport::default()
+        });
+        let sink =
+            NitrateAuditArchiveSink::new(transport, "https://admin.test/api/audit-log", "secret");
+
+        assert!(!sink.send(&[named_event("create-file")]).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn composite_stops_when_nitrate_rejects() {
+        let transport = Arc::new(RecordingTransport {
+            status: 500,
+            ..RecordingTransport::default()
+        });
+        let sink = CompositeAuditArchiveSink {
+            nitrate: Some(Arc::new(NitrateAuditArchiveSink::new(
+                transport.clone(),
+                "https://admin.test/api/audit-log",
+                "secret",
+            ))),
+            nexus: Some(Arc::new(NexusAuditArchiveSink::new(
+                transport.clone(),
+                "https://nexus.test/audit",
+                "secret",
+                "origin",
+            ))),
+        };
+
+        assert!(!sink.send(&[named_event("create-file")]).await.unwrap());
+        assert_eq!(transport.requests.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn composite_marks_a_chunk_without_nexus() {
+        let transport = Arc::new(RecordingTransport {
+            status: 204,
+            ..RecordingTransport::default()
+        });
+        let sink = CompositeAuditArchiveSink {
+            nitrate: Some(Arc::new(NitrateAuditArchiveSink::new(
+                transport,
+                "https://admin.test/api/audit-log",
+                "secret",
+            ))),
+            nexus: None,
+        };
+
+        assert!(sink.send(&[named_event("create-file")]).await.unwrap());
     }
 }

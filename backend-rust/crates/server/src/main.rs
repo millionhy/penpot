@@ -15,6 +15,7 @@
 
 mod audit_archive;
 mod telemetry;
+mod transit_json;
 mod worker_runtime;
 mod ws_runtime;
 

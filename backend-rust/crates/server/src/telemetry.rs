@@ -7,12 +7,12 @@
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
 use httpclient::{HttpRequest, SsrfPolicy, Transport};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
-use transit::Value;
 use uuid::Uuid;
 use worker::{ServiceError, TelemetryEvent, TelemetryEventSink};
+
+use crate::transit_json::to_json;
 
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -96,74 +96,9 @@ pub fn event_json(event: &TelemetryEvent) -> JsonValue {
     if let Some(profile_id) = event.profile_id {
         map.insert("profile-id".into(), json!(profile_id.to_string()));
     }
-    map.insert("props".into(), transit_json(&event.props));
-    map.insert("context".into(), transit_json(&event.context));
+    map.insert("props".into(), to_json(&event.props));
+    map.insert("context".into(), to_json(&event.context));
     JsonValue::Object(map)
-}
-
-fn transit_json(value: &Value) -> JsonValue {
-    match value {
-        Value::Nil => JsonValue::Null,
-        Value::Bool(value) => json!(value),
-        Value::Integer(value) => json!(value),
-        Value::Double(value) => json!(value),
-        Value::Special(value) => json!(value.rep()),
-        Value::Char(value) => json!(value.to_string()),
-        Value::BigInteger(value) | Value::BigDecimal(value) => value
-            .parse::<serde_json::Number>()
-            .map_or_else(|_| json!(value), JsonValue::Number),
-        Value::Keyword(value)
-        | Value::Symbol(value)
-        | Value::Str(value)
-        | Value::VerboseInstant(value)
-        | Value::Uri(value) => json!(value),
-        Value::Binary(value) => json!(base64(value)),
-        Value::Uuid(value) => json!(value.to_string()),
-        Value::Instant(millis) => json!(instant(*millis)),
-        Value::Duration(millis) => json!(millis),
-        Value::List(items) | Value::Array(items) => {
-            JsonValue::Array(items.iter().map(transit_json).collect())
-        }
-        Value::Set(items) | Value::OrderedSet(items) => {
-            JsonValue::Array(items.iter().map(transit_json).collect())
-        }
-        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
-            let mut object = JsonMap::new();
-            for (key, value) in map.iter() {
-                object.insert(key_text(key), transit_json(value));
-            }
-            JsonValue::Object(object)
-        }
-        Value::Cmap(entries) => JsonValue::Array(
-            entries
-                .iter()
-                .map(|(key, value)| json!([transit_json(key), transit_json(value)]))
-                .collect(),
-        ),
-        Value::Quoted(value) | Value::WithMeta { value, .. } => transit_json(value),
-        Value::Pointer { id, .. } => transit_json(id),
-        Value::Tagged { rep, .. } => transit_json(rep),
-        Value::PathData(value) => json!(format!("{value:?}")),
-    }
-}
-
-fn key_text(value: &Value) -> String {
-    match value {
-        Value::Keyword(value) | Value::Symbol(value) | Value::Str(value) => value.clone(),
-        Value::Integer(value) => value.to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn instant(millis: i64) -> String {
-    Utc.timestamp_millis_opt(millis)
-        .single()
-        .map_or_else(String::new, |instant| instant.to_rfc3339())
-}
-
-fn base64(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 #[cfg(test)]
@@ -172,6 +107,7 @@ mod tests {
 
     use httpclient::{HttpResponse, TransportError};
     use transit::Map;
+    use transit::Value;
 
     use super::*;
 

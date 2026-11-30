@@ -5902,6 +5902,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.176 本轮（2026-12-01，第一百七十五批：backend-rust M78 nitrate 审计镜像）
+
+- 目标：补上 M76 留下的 `admin-console` 分支，让审计分块在只有
+  nitrate 或同时有 nitrate/Nexus 时都能正确归档。
+- 配置：`admin-console-uri`（URI）与 `admin-console-shared-key`
+  （字符串）进入 `KNOWN_KEYS`，并提供访问方法。
+- nitrate 发送端：`NitrateAuditArchiveSink` 按 `archive_task.clj` 的
+  41 个事件名过滤，POST 到 `<admin-console-uri>/api/audit-log`。
+  JSON 用 camelCase 键（`profileId`/`createdAt`/`trackedAt`/`ipAddr`），
+  带 `x-shared-key`；2xx 成功，4xx/5xx 失败。传输异常最多尝试 3 次。
+- 组合发送端：`CompositeAuditArchiveSink` 先发 nitrate，失败就停止，
+  分块保持未归档；nitrate 成功后发 Nexus。Nexus 未启用时，nitrate
+  成功即可标记分块。
+- 排期：`audit-log-archive`/`audit-log-gc` 现在在 `nexus` 或
+  `admin-console` 任一配置完整时注册；active flag 缺少 URI 或共享 key
+  时启动记录错误并保持关闭。
+- 测试：server 新增 nitrate 过滤与 camelCase 契约、5xx 拒绝、
+  组合失败停止、无 Nexus 标记 4 条；开关判定改用两种配置组合。
+  workspace 933 passed + 64 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：未对真实 Admin Console 实跑；nitrate 请求未带
+  `x-profile-id`（归档任务本身没有请求身份）；组合失败只会让分块
+  下轮重试，不会区分 nitrate 与 Nexus 的错误原因。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

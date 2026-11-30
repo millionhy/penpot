@@ -11,8 +11,6 @@
 
 /// `schema:config` keys without a [`crate::KeySpec`] yet (sorted).
 pub const PENDING_KEYS: &[&str] = &[
-    "admin-console-shared-key",
-    "admin-console-uri",
     "allow-demo-users",
     "allowed-origins",
     "assets-path",

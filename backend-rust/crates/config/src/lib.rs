@@ -147,6 +147,18 @@ pub struct KeySpec {
 /// The `PENPOT_*` keys this milestone decodes.
 pub const KNOWN_KEYS: &[KeySpec] = &[
     KeySpec {
+        name: "admin-console-shared-key",
+        kind: ValueKind::Str,
+        default: None,
+        required: false,
+    },
+    KeySpec {
+        name: "admin-console-uri",
+        kind: ValueKind::Uri,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "admins",
         kind: ValueKind::Set,
         default: None,
@@ -569,6 +581,16 @@ impl Config {
     #[must_use]
     pub fn admins(&self) -> Option<&BTreeSet<String>> {
         self.set("admins")
+    }
+
+    #[must_use]
+    pub fn admin_console_uri(&self) -> Option<&str> {
+        self.uri("admin-console-uri")
+    }
+
+    #[must_use]
+    pub fn admin_console_shared_key(&self) -> Option<&str> {
+        self.str("admin-console-shared-key")
     }
 
     #[must_use]

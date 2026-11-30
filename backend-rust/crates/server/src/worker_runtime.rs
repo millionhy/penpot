@@ -27,7 +27,10 @@ use worker::{
     RunnerConfig, TelemetryEventSink,
 };
 
-use crate::audit_archive::{DisabledAuditArchiveSink, NexusAuditArchiveSink};
+use crate::audit_archive::{
+    CompositeAuditArchiveSink, DisabledAuditArchiveSink, NexusAuditArchiveSink,
+    NitrateAuditArchiveSink,
+};
 use crate::telemetry::TelemetryHttpSink;
 
 /// Queue name used by the general runner pool.
@@ -94,7 +97,7 @@ impl WorkerRuntime {
         let queue = Arc::new(RedisTaskQueue::connect(config.redis_uri()).await?);
         let storage_gc = storage_gc_runner(config, database).await?;
         let audit_enabled = audit_archive_enabled(config);
-        let audit_archive = audit_archive_sink(config, audit_enabled);
+        let audit_archive = audit_archive_sink(config);
         let (telemetry_tasks, telemetry_sink) = telemetry_services(config, database).await;
         let telemetry_enabled = config.flags().contains("telemetry");
         let audit_log_enabled = config.flags().contains("audit-log");
@@ -200,17 +203,46 @@ impl WorkerRuntime {
     }
 }
 
-fn audit_archive_sink(config: &Config, enabled: bool) -> Arc<dyn AuditArchiveSink> {
-    if enabled {
+fn audit_archive_sink(config: &Config) -> Arc<dyn AuditArchiveSink> {
+    let nitrate = admin_console_ready(config).then(|| {
+        Arc::new(NitrateAuditArchiveSink::new(
+            Arc::new(NexusAuditArchiveSink::transport()),
+            join_uri(
+                config.admin_console_uri().unwrap_or_default(),
+                "api/audit-log",
+            ),
+            config.admin_console_shared_key().unwrap_or_default(),
+        )) as Arc<dyn AuditArchiveSink>
+    });
+    let nexus = nexus_ready(config).then(|| {
         Arc::new(NexusAuditArchiveSink::new(
             Arc::new(NexusAuditArchiveSink::transport()),
             config.audit_log_archive_uri().unwrap_or_default(),
             config.nexus_shared_key().unwrap_or_default(),
             config.public_uri(),
-        ))
-    } else {
+        )) as Arc<dyn AuditArchiveSink>
+    });
+    if nitrate.is_none() && nexus.is_none() {
         Arc::new(DisabledAuditArchiveSink)
+    } else {
+        Arc::new(CompositeAuditArchiveSink { nitrate, nexus })
     }
+}
+
+fn join_uri(base: &str, path: &str) -> String {
+    format!("{}/{}", base.trim_end_matches('/'), path)
+}
+
+fn nexus_ready(config: &Config) -> bool {
+    config.flags().contains("nexus")
+        && config.audit_log_archive_uri().is_some()
+        && config.nexus_shared_key().is_some()
+}
+
+fn admin_console_ready(config: &Config) -> bool {
+    config.flags().contains("admin-console")
+        && config.admin_console_uri().is_some()
+        && config.admin_console_shared_key().is_some()
 }
 
 /// Telemetry buffer plus the HTTP sink that carries the persisted instance id.
@@ -235,26 +267,20 @@ async fn telemetry_services(
     (tasks, sink)
 }
 
-/// Whether the Nexus archive path has everything it needs.
-///
-/// The Clojure system registers both audit entries when `nexus` or
-/// `admin-console` is active. The nitrate branch is not ported yet, so this
-/// server enables the entries only for `nexus` with both a URI and a shared
-/// key. `admin-console` alone leaves them off instead of marking rows without
-/// shipping them.
 fn audit_archive_enabled(config: &Config) -> bool {
-    let nexus = config.flags().contains("nexus");
-    let admin = config.flags().contains("admin-console");
-    if admin && !nexus {
-        tracing::warn!("audit archive is disabled: the admin-console nitrate sink is not ported");
-    }
-    if nexus && (config.audit_log_archive_uri().is_none() || config.nexus_shared_key().is_none()) {
+    if config.flags().contains("nexus") && !nexus_ready(config) {
         tracing::error!(
             "audit archive is disabled: `nexus` needs both `audit-log-archive-uri` and \
              `nexus-shared-key`"
         );
     }
-    nexus && config.audit_log_archive_uri().is_some() && config.nexus_shared_key().is_some()
+    if config.flags().contains("admin-console") && !admin_console_ready(config) {
+        tracing::error!(
+            "audit archive is disabled: `admin-console` needs both `admin-console-uri` and \
+             `admin-console-shared-key`"
+        );
+    }
+    nexus_ready(config) || admin_console_ready(config)
 }
 
 /// Storage GC executor with the same file and S3 stores the HTTP side uses.
@@ -303,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_archive_requires_nexus_uri_and_shared_key() {
+    fn audit_archive_accepts_either_nexus_or_admin_console() {
         let complete = config(&[
             ("PENPOT_FLAGS", "enable-nexus"),
             ("PENPOT_AUDIT_LOG_ARCHIVE_URI", "https://nexus.test/audit"),
@@ -316,6 +342,13 @@ mod tests {
             ("PENPOT_AUDIT_LOG_ARCHIVE_URI", "https://nexus.test/audit"),
         ]);
         assert!(!audit_archive_enabled(&missing_key));
+
+        let admin_complete = config(&[
+            ("PENPOT_FLAGS", "enable-admin-console"),
+            ("PENPOT_ADMIN_CONSOLE_URI", "https://admin.test"),
+            ("PENPOT_ADMIN_CONSOLE_SHARED_KEY", "secret"),
+        ]);
+        assert!(audit_archive_enabled(&admin_complete));
 
         let admin_only = config(&[("PENPOT_FLAGS", "enable-admin-console")]);
         assert!(!audit_archive_enabled(&admin_only));

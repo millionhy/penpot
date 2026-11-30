@@ -1401,8 +1401,11 @@ M72 补了实时通知的发布端：`rpc::notify` 的 `Notifier` 由
 都齐备时注册；`admin-console` 的 nitrate 分支尚未移植。M77 补了
 `telemetry` 事件发送：先删 7 天前的 `telemetry:*` 行，再按 10,000 行
 取批，POST JSON 成功后删批；`audit-log` flag 开启时只清理不发送。
-发送端从 `server_prop` 读实例 id。下一步可补 Clojure 的 legacy 聚合
-报告，或浏览器两标签页联调（需要 PG 与前端 dev server）。
+发送端从 `server_prop` 读实例 id。M78 补了 nitrate 审计镜像：
+`admin-console` 配置完整时，归档分块先发过滤后的 camelCase JSON 到
+`/api/audit-log`，失败则不标行；随后再发 Nexus。只有 nitrate 时成功
+即可标记。下一步补 Clojure 的 legacy 聚合报告，再考虑浏览器两标签页
+联调（需要 PG 与前端 dev server）。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

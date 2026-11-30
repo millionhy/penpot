@@ -104,6 +104,8 @@
 
 | 阶段 B（M77） | **M77 ✅（2026-12-01）**：telemetry 事件发送。`worker::telemetry::TelemetryHandler` 先删 7 天前的 `telemetry:*` 行，再按 10,000 行取批，POST 成功后删批；`audit-log` flag 开启时只清理；`send?`/`enabled?` 支持任务覆盖。`pg::PgTelemetryTasks` 负责清理、取批、删批并从 `server_prop` 读实例 id。`server::telemetry::TelemetryHttpSink` 组 `telemetry-events` JSON，status ≤ 206 算成功，Transit 值转普通 JSON。`telemetry` cron 固定在 `0 30 */3,23 * * ?`。worker/server/pg 共 7 条新测试（pg 1 条 `#[ignore]` live）；workspace 929 passed + 64 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.175。已知偏差：legacy 聚合报告与订阅邮箱分支未移植、无随机启动延迟、version 用 crate 版本、真实端点未验 |
 
+| 阶段 B（M78） | **M78 ✅（2026-12-01）**：nitrate 审计镜像。新增 `NitrateAuditArchiveSink`：按 Clojure 的 41 个事件名过滤，POST camelCase JSON 到 `<admin-console-uri>/api/audit-log`，带 `x-shared-key`，传输异常重试 3 次。新增 `CompositeAuditArchiveSink`：先 nitrate，失败即停止；再 Nexus，只有 Nexus 未启用时 nitrate 成功即可标记。`admin-console-uri`/`admin-console-shared-key` 进入配置；审计 cron 在 `nexus` 或 `admin-console` 任一完整时注册。server 4 条新测试；workspace 933 passed + 64 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.176。已知偏差：真实 Admin Console 未实跑、无 `x-profile-id`、组合失败不细分来源 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |
