@@ -135,6 +135,7 @@ struct Files {
     bundle: Option<FileBundleRow>,
     fragment: Option<FileFragmentRow>,
     extra_fragments: Arc<BTreeMap<(Uuid, Uuid), FileFragmentRow>>,
+    share_links: Vec<(Uuid, Uuid, Vec<Uuid>)>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -183,6 +184,7 @@ impl Files {
             bundle: None,
             fragment: None,
             extra_fragments: Arc::new(BTreeMap::new()),
+            share_links: Vec::new(),
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -300,6 +302,18 @@ impl FileStore for Files {
             .clone()
             .filter(|row| row.file_id == file_id && row.id == fragment_id)
             .or_else(|| self.extra_fragments.get(&(file_id, fragment_id)).cloned()))
+    }
+
+    async fn share_link_scope(
+        &self,
+        share_id: Uuid,
+        file_id: Uuid,
+    ) -> Result<Option<Vec<Uuid>>, Cause> {
+        Ok(self
+            .share_links
+            .iter()
+            .find(|(id, file, _)| *id == share_id && *file == file_id)
+            .map(|(_, _, pages)| pages.clone()))
     }
 
     async fn team_deleted_files(
@@ -1861,4 +1875,320 @@ async fn get_file_fragment_reads_storage_backed_data_through_the_blob_store() {
             .and_then(|data| data.get_kw("id")),
         Some(&Value::Integer(7))
     );
+}
+
+fn page_with_objects(page_id: Uuid, objects: Value) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(page_id)),
+        (Value::kw("name"), Value::str("Page-1")),
+        (Value::kw("objects"), objects),
+    ])
+}
+
+fn bundle_with_pages(pages: &[Uuid], index: Value) -> FileBundleRow {
+    bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([
+            (
+                Value::kw("pages"),
+                Value::vector(pages.iter().copied().map(Value::Uuid)),
+            ),
+            (Value::kw("pages-index"), index),
+        ]))),
+    )
+}
+
+fn page_params(extra: impl IntoIterator<Item = (Value, Value)>) -> Value {
+    let mut entries = vec![(Value::kw("file-id"), Value::Uuid(FILE_A))];
+    entries.extend(extra);
+    Value::map(entries)
+}
+
+#[tokio::test]
+async fn get_page_returns_the_first_page_without_shape_thumbnails() {
+    let page = Uuid::from_u128(200);
+    let shape = Uuid::from_u128(201);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(
+            Value::Uuid(page),
+            page_with_objects(
+                page,
+                Value::map([(
+                    Value::Uuid(shape),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(shape)),
+                        (Value::kw("thumbnail"), Value::str("cached")),
+                    ]),
+                )]),
+            ),
+        )]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post("/api/main/methods/get-page", Some(&cookie), page_params([])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page_value = body(response).await;
+    assert_eq!(
+        page_value.get_kw("name").and_then(Value::as_str),
+        Some("Page-1")
+    );
+    let shape_value = page_value
+        .get_kw("objects")
+        .and_then(Value::as_map)
+        .and_then(|objects| objects.get(&Value::Uuid(shape)))
+        .expect("shape");
+    assert!(shape_value.get_kw("thumbnail").is_none());
+    assert_eq!(
+        shape_value.get_kw("id").and_then(Value::as_uuid),
+        Some(shape)
+    );
+}
+
+#[tokio::test]
+async fn get_page_honours_share_link_pages_and_the_object_page_rule() {
+    let page_one = Uuid::from_u128(210);
+    let page_two = Uuid::from_u128(211);
+    let share_id = Uuid::from_u128(212);
+    let mut files = Files::editor();
+    files.permissions = None;
+    files.share_links = vec![(share_id, FILE_A, vec![page_one])];
+    files.bundle = Some(bundle_with_pages(
+        &[page_one, page_two],
+        Value::map([
+            (
+                Value::Uuid(page_one),
+                page_with_objects(page_one, Value::map([])),
+            ),
+            (
+                Value::Uuid(page_two),
+                page_with_objects(page_two, Value::map([])),
+            ),
+        ]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-page",
+            Some(&cookie),
+            page_params([
+                (Value::kw("page-id"), Value::Uuid(page_two)),
+                (Value::kw("share-id"), Value::Uuid(share_id)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-page",
+            Some(&cookie),
+            page_params([
+                (Value::kw("page-id"), Value::Uuid(page_one)),
+                (Value::kw("share-id"), Value::Uuid(share_id)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-page",
+            Some(&cookie),
+            page_params([(Value::kw("object-id"), Value::Uuid(Uuid::from_u128(213)))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+}
+
+#[tokio::test]
+async fn get_page_prunes_objects_to_the_requested_tree() {
+    let page = Uuid::from_u128(220);
+    let parent = Uuid::from_u128(221);
+    let child = Uuid::from_u128(222);
+    let other = Uuid::from_u128(223);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(
+            Value::Uuid(page),
+            page_with_objects(
+                page,
+                Value::map([
+                    (
+                        Value::Uuid(parent),
+                        Value::map([
+                            (Value::kw("id"), Value::Uuid(parent)),
+                            (Value::kw("shapes"), Value::vector([Value::Uuid(child)])),
+                        ]),
+                    ),
+                    (
+                        Value::Uuid(child),
+                        Value::map([(Value::kw("id"), Value::Uuid(child))]),
+                    ),
+                    (
+                        Value::Uuid(other),
+                        Value::map([(Value::kw("id"), Value::Uuid(other))]),
+                    ),
+                ]),
+            ),
+        )]),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-page",
+            Some(&cookie),
+            page_params([
+                (Value::kw("page-id"), Value::Uuid(page)),
+                (Value::kw("object-id"), Value::Uuid(parent)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let objects = body(response)
+        .await
+        .get_kw("objects")
+        .and_then(Value::as_map)
+        .cloned()
+        .expect("objects");
+    assert!(objects.get(&Value::Uuid(parent)).is_some());
+    assert!(objects.get(&Value::Uuid(child)).is_some());
+    assert!(objects.get(&Value::Uuid(other)).is_none());
+}
+
+#[tokio::test]
+async fn get_page_resolves_a_pointer_page_through_the_fragment() {
+    let page = Uuid::from_u128(230);
+    let fragment = Uuid::from_u128(231);
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_with_pages(
+        &[page],
+        Value::map([(
+            Value::Uuid(page),
+            Value::Pointer {
+                id: Box::new(Value::Uuid(fragment)),
+                meta: None,
+            },
+        )]),
+    ));
+    files.extra_fragments = Arc::new(BTreeMap::from([(
+        (FILE_A, fragment),
+        FileFragmentRow {
+            id: fragment,
+            file_id: FILE_A,
+            created_at_ms: NOW - 500,
+            backend: FileDataBackend::Db,
+            data: Some(blob_value(&page_with_objects(page, Value::map([])))),
+            storage_ref_id: None,
+        },
+    )]));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post("/api/main/methods/get-page", Some(&cookie), page_params([])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page_value = body(response).await;
+    assert_eq!(page_value.get_kw("id").and_then(Value::as_uuid), Some(page));
+    assert_eq!(
+        page_value.get_kw("name").and_then(Value::as_str),
+        Some("Page-1")
+    );
+}
+
+#[tokio::test]
+async fn get_file_fragment_limits_share_links_to_their_pages() {
+    let page_one = Uuid::from_u128(240);
+    let page_two = Uuid::from_u128(241);
+    let fragment_one = Uuid::from_u128(242);
+    let fragment_two = Uuid::from_u128(243);
+    let share_id = Uuid::from_u128(244);
+    let mut files = Files::editor();
+    files.permissions = None;
+    files.share_links = vec![(share_id, FILE_A, vec![page_one])];
+    files.bundle = Some(bundle_with_pages(
+        &[page_one, page_two],
+        Value::map([
+            (
+                Value::Uuid(page_one),
+                Value::Pointer {
+                    id: Box::new(Value::Uuid(fragment_one)),
+                    meta: None,
+                },
+            ),
+            (
+                Value::Uuid(page_two),
+                Value::Pointer {
+                    id: Box::new(Value::Uuid(fragment_two)),
+                    meta: None,
+                },
+            ),
+        ]),
+    ));
+    files.extra_fragments = Arc::new(BTreeMap::from([
+        (
+            (FILE_A, fragment_one),
+            FileFragmentRow {
+                id: fragment_one,
+                file_id: FILE_A,
+                created_at_ms: NOW - 500,
+                backend: FileDataBackend::Db,
+                data: Some(blob_value(&page_with_objects(page_one, Value::map([])))),
+                storage_ref_id: None,
+            },
+        ),
+        (
+            (FILE_A, fragment_two),
+            FileFragmentRow {
+                id: fragment_two,
+                file_id: FILE_A,
+                created_at_ms: NOW - 500,
+                backend: FileDataBackend::Db,
+                data: Some(blob_value(&page_with_objects(page_two, Value::map([])))),
+                storage_ref_id: None,
+            },
+        ),
+    ]));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    for (fragment_id, status) in [
+        (fragment_two, StatusCode::NOT_FOUND),
+        (fragment_one, StatusCode::OK),
+    ] {
+        let response = send(
+            &router,
+            post(
+                "/api/main/methods/get-file-fragment",
+                Some(&cookie),
+                Value::map([
+                    (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                    (Value::kw("fragment-id"), Value::Uuid(fragment_id)),
+                    (Value::kw("share-id"), Value::Uuid(share_id)),
+                ]),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+    }
 }

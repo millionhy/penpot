@@ -17,7 +17,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 变更闭环、M34 文件评论纵切、M35 文件打开只读纵切、M36 storage 文件
 数据读取、M37 文件 ETag/304、M38 文件 feature 兼容检查完成
 （2026-11-30），M39 只读查看器纵切、M40 老客户端 fdata realize、M41
-主模块环境与 `logout` 探针、M42 分享链接写操作
+主模块环境与 `logout` 探针、M42 分享链接写操作、M43 页面读取与分享
+链接读路径
 完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
@@ -395,7 +396,13 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   `not-share-link-owner`；未知 id 回 `object-not-found`。rpc 路由 7 条 +
   pg live 1 条（`#[ignore]`）。fmt/clippy 全绿。已知偏差：`share_link`
   的废弃 `flags` 列与审计/webhook 未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M42、已核对的契约事实、风险、红线）
+- M43 完成：页面读取与分享链接读路径。`get-page` 取 `:pages` 首项或
+  指定页，分享链接只能读授权页；页值若是 pointer 走 fragment 解码；
+  回包去掉 shape 的 `thumbnail`，给 `object-id` 时按 `:shapes` 保留
+  自身与后代。`get-file-fragment` 的 `share-id` 现在校验 fragment 是
+  否被授权页引用。rpc 5 条 + `shares_live` 扩 3 条断言（`#[ignore]`）。
+  fmt/clippy 全绿。已知偏差：不跑 migration，分享链接不读组织级成员。
+- 执行计划：`PLAN.md`（里程碑 M0–M43、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

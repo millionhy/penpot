@@ -461,6 +461,24 @@ impl FileStore for PgFileStore {
         }))
     }
 
+    async fn share_link_scope(
+        &self,
+        share_id: Uuid,
+        file_id: Uuid,
+    ) -> Result<Option<Vec<Uuid>>, Cause> {
+        let row = sqlx::query("SELECT pages FROM share_link WHERE id = $1 AND file_id = $2")
+            .bind(share_id)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let pages: Option<Vec<Uuid>> = row.try_get("pages").map_err(db::map_sqlx)?;
+        Ok(Some(pages.unwrap_or_default()))
+    }
+
     async fn team_deleted_files(
         &self,
         team_id: Uuid,

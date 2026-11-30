@@ -1334,8 +1334,10 @@ M39 补了 `get-view-only-bundle`：成员与匿名 share-link 两条读路径�
 与 objects-map 展平（与查看器共用走查），M41 补了主模块的
 `get-environment-data`/`get-enabled-flags`、`logout` 的会话删除与
 cookie 清空、`get-project` 与 `get-team` 的完整行读取，M42 补了
-分享链接的创建与删除（编辑权限、owner/admin 删除校验）。下一步可接
-`get-file-summary`、`get-page`、文件创建或 `update-file` 等纵切。
+分享链接的创建与删除（编辑权限、owner/admin 删除校验），M43 补了
+`get-page`（首页/指定页、pointer 页解码、去缩略图、object 子树裁剪）
+与 `get-file-fragment` 的分享链接作用域。下一步可接
+`get-file-summary`、`get-file-stats`、文件创建或 `update-file` 等纵切。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

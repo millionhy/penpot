@@ -99,7 +99,10 @@ async fn resolve_pages(loader: &dyn PointerLoader, value: Value) -> Result<Value
     Ok(Value::Map(resolved))
 }
 
-async fn resolve_pointer(loader: &dyn PointerLoader, value: Value) -> Result<Value, Cause> {
+pub(crate) async fn resolve_pointer(
+    loader: &dyn PointerLoader,
+    value: Value,
+) -> Result<Value, Cause> {
     let Value::Pointer { id, .. } = value else {
         return Ok(value);
     };

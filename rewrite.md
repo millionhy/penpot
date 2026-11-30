@@ -4952,6 +4952,34 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.141 本轮（2026-11-30，第一百四十批：backend-rust M43 页面读取与分享链接读路径）
+
+- 目标：补导出与渲染都要用的 `get-page`，并把 `get-file-fragment` 的
+  `share-id` 从占位参数改成真实作用域校验。
+- 新增 `ReadGrant` 与 `resolve_read_grant`：成员关系优先，其次按
+  `(share_id, file_id)` 读 `share_link.pages`；两者都没有即 404。
+- `get-page`：`object-id` 必须同时给 `page-id`，否则 `params-validation`；
+  `page-id` 缺省取 `:pages` 首项；分享链接只能读授权页；页值若是
+  pointer 用 `FilePointers` 解码 fragment；去掉每个 shape 的
+  `thumbnail` 属性；给 `object-id`（uuid 或集合）时按 `:shapes`
+  递归保留自身与后代，其余对象丢弃。
+- `get-file-fragment`：分享链接时按 `get-used-pointer-ids` 的口径判断
+  可达性——只查 file data 顶层值与授权页的页值；不可达回
+  `object-not-found`。
+- PG：`FileStore::share_link_scope`（`select pages from share_link where
+  id = $1 and file_id = $2`）。
+- 测试：rpc 5 条（首页返回并去缩略图、分享链接限页与 object-id 规则、
+  对象树裁剪、pointer 页解析、fragment 页作用域）；`shares_live` 扩
+  3 条断言（scope 命中、错文件、删除后为空，`#[ignore]`）；backend-rust
+  workspace 784 passed + 46 ignored；fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 已知偏差：`get-page` 不跑文件 migration；fragment 结果键沿用 M35 的
+  `data`（Clojure 的 schema 写 `content`，实现同样回 `data`）；分享
+  链接读路径仍不读组织级成员关系。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

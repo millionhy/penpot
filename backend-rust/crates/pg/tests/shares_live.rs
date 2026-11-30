@@ -1,4 +1,4 @@
-//! Live share-link writes for M42.
+//! Live share-link writes for M42 and the share-link read scope for M43.
 //!
 //! ```text
 //! PENPOT_TEST_DATABASE_URL=postgres://penpot:penpot@127.0.0.1:5432/penpot_rust_live \
@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use pg::PgFileStore;
+use rpc::commands::files::FileStore;
 use rpc::commands::shares::ShareStore;
 use uuid::Uuid;
 
@@ -66,8 +67,7 @@ async fn share_links_round_trip() {
         .expect("insert file");
 
     let store = PgFileStore::new(database.clone());
-    let flags = store
-        .file_permissions(profile, file)
+    let flags = FileStore::file_permissions(&store, profile, file)
         .await
         .expect("file permissions")
         .expect("team relation grants the file");
@@ -91,6 +91,19 @@ async fn share_links_round_trip() {
         .expect("link row");
     assert_eq!(read, created);
 
+    assert_eq!(
+        store
+            .share_link_scope(created.id, file)
+            .await
+            .expect("read scope"),
+        Some(vec![page])
+    );
+    assert!(store
+        .share_link_scope(created.id, Uuid::new_v4())
+        .await
+        .expect("wrong file")
+        .is_none());
+
     store
         .delete_share_link(created.id)
         .await
@@ -99,5 +112,10 @@ async fn share_links_round_trip() {
         .share_link(created.id)
         .await
         .expect("read deleted link")
+        .is_none());
+    assert!(store
+        .share_link_scope(created.id, file)
+        .await
+        .expect("deleted scope")
         .is_none());
 }

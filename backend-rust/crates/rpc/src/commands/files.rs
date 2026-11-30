@@ -1,5 +1,5 @@
 //! File metadata writes, the public file probe, the team trash (M22/M23) and
-//! the read-only file open (M35/M36/M37).
+//! the read-only file open (M35/M36/M37/M43).
 //!
 //! Ports `rename-file`, `delete-file` and `move-files` from
 //! `app.rpc.commands.files` / `app.rpc.commands.management`, plus
@@ -13,6 +13,11 @@
 //! checks team, client and file feature compatibility before decoding. Clojure
 //! also migrates files and realizes pointer or objects maps for old clients;
 //! those steps remain outside this slice.
+//!
+//! M43 adds `get-page` and the share-link read grant both it and
+//! `get-file-fragment` use: membership first, then a `(share_link.id,
+//! file_id)` lookup whose `pages` column limits the page and the fragment the
+//! caller may read.
 //!
 //! `move-files` is limited to one team for now. Clojure also checks team and
 //! file feature compatibility for cross-team moves; those feature tables are
@@ -30,7 +35,7 @@ use base64::Engine as _;
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest};
 use errors::Cause;
-use transit::Value;
+use transit::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::Clock;
@@ -231,6 +236,14 @@ pub trait FileStore: Send + Sync {
         file_id: Uuid,
         fragment_id: Uuid,
     ) -> Result<Option<FileFragmentRow>, Cause>;
+
+    /// The `pages` granted by one share link. `None` when the link id does not
+    /// belong to the file.
+    async fn share_link_scope(
+        &self,
+        share_id: Uuid,
+        file_id: Uuid,
+    ) -> Result<Option<Vec<Uuid>>, Cause>;
 
     /// Soft-deleted files in a team, including files under a soft-deleted
     /// project. Rows follow `sql:team-deleted-files`.
@@ -452,6 +465,27 @@ impl FileCommands {
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::required("fragment-id", ParamKind::Uuid),
                 ParamSpec::optional("share-id", ParamKind::Uuid),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let blob_store = self.blob_store.clone();
+        let enabled_features = self.enabled_features.clone();
+        registry.register(
+            Command::new("get-page", move |ctx| {
+                get_page(
+                    Arc::clone(&store),
+                    blob_store.clone(),
+                    enabled_features.clone(),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::optional("page-id", ParamKind::Uuid),
+                ParamSpec::optional("share-id", ParamKind::Uuid),
+                ParamSpec::optional("object-id", ParamKind::Any),
+                ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
             ])),
         );
     }
@@ -771,14 +805,27 @@ fn get_file_fragment(
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let file_id = required_uuid(&ctx, "file-id")?;
         let fragment_id = required_uuid(&ctx, "fragment-id")?;
-        // `share-id` is accepted for wire compatibility. This slice has no
-        // share-link grant, so only a membership relation can read.
-        if store.file_permissions(profile_id, file_id).await?.is_none() {
+        let share_id = ctx.param("share-id").and_then(Value::as_uuid);
+        let Some(grant) = resolve_read_grant(store.as_ref(), profile_id, file_id, share_id).await?
+        else {
             return Err(not_found());
-        }
+        };
         let Some(row) = store.file_fragment(file_id, fragment_id).await? else {
             return Err(not_found());
         };
+        if let ReadGrant::ShareLink { pages } = &grant {
+            if !fragment_in_share_scope(
+                store.as_ref(),
+                blob_store.as_deref(),
+                file_id,
+                fragment_id,
+                pages,
+            )
+            .await?
+            {
+                return Err(not_found());
+            }
+        }
         let data = decode_file_blob(
             row.backend,
             row.data.as_deref(),
@@ -793,6 +840,250 @@ fn get_file_fragment(
             (Value::kw("data"), data),
         ])))
     })
+}
+
+/// Resolve `perms/get-file-read-permissions`: a membership relation wins over
+/// an optional share link, and no relation plus no link grants nothing.
+enum ReadGrant {
+    Membership,
+    ShareLink { pages: Vec<Uuid> },
+}
+
+async fn resolve_read_grant(
+    store: &dyn FileStore,
+    profile_id: Uuid,
+    file_id: Uuid,
+    share_id: Option<Uuid>,
+) -> Result<Option<ReadGrant>, Cause> {
+    if store.file_permissions(profile_id, file_id).await?.is_some() {
+        return Ok(Some(ReadGrant::Membership));
+    }
+    let Some(share_id) = share_id else {
+        return Ok(None);
+    };
+    Ok(store
+        .share_link_scope(share_id, file_id)
+        .await?
+        .map(|pages| ReadGrant::ShareLink { pages }))
+}
+
+/// `get-used-pointer-ids` over the pages a share link grants. Only the file
+/// data top level and each allowed page value can carry a pointer.
+async fn fragment_in_share_scope(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    file_id: Uuid,
+    fragment_id: Uuid,
+    pages: &[Uuid],
+) -> Result<bool, Cause> {
+    let Some(row) = store.file_bundle(file_id).await? else {
+        return Ok(false);
+    };
+    let data = decode_file_blob(
+        row.backend,
+        row.data.as_deref(),
+        row.storage_ref_id.as_deref(),
+        blob_store,
+    )
+    .await?;
+    let Some(data) = data.as_map() else {
+        return Ok(false);
+    };
+    for (key, value) in data.iter() {
+        if key == &Value::kw("pages-index") {
+            continue;
+        }
+        if pointer_id(value) == Some(fragment_id) {
+            return Ok(true);
+        }
+    }
+    let Some(index) = data.get_kw("pages-index").and_then(Value::as_map) else {
+        return Ok(false);
+    };
+    Ok(pages.iter().any(|page| {
+        index
+            .get(&Value::Uuid(*page))
+            .is_some_and(|value| pointer_id(value) == Some(fragment_id))
+    }))
+}
+
+fn pointer_id(value: &Value) -> Option<Uuid> {
+    match value {
+        Value::Pointer { id, .. } => id.as_uuid(),
+        _ => None,
+    }
+}
+
+/// `::get-page`: one page, with shape thumbnails and, optionally, all objects
+/// outside the requested object tree removed.
+fn get_page(
+    store: Arc<dyn FileStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    enabled_features: BTreeSet<String>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let page_id = ctx.param("page-id").and_then(Value::as_uuid);
+        let object_ids = object_ids_param(&ctx)?;
+        if object_ids.is_some() && page_id.is_none() {
+            return Err(params_validation());
+        }
+        let share_id = ctx.param("share-id").and_then(Value::as_uuid);
+        let Some(grant) = resolve_read_grant(store.as_ref(), profile_id, file_id, share_id).await?
+        else {
+            return Err(not_found());
+        };
+        let Some(row) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+        let team_features = config::team_enabled_from(&enabled_features, &row.team_features);
+        check_client_features(&team_features, ctx.param("features"))?;
+        check_file_features(&team_features, &row.features)?;
+        let data = decode_file_blob(
+            row.backend,
+            row.data.as_deref(),
+            row.storage_ref_id.as_deref(),
+            blob_store.as_deref(),
+        )
+        .await?;
+        let Some(data) = data.as_map() else {
+            return Err(corrupt_file_data());
+        };
+        let pages: Vec<Uuid> = data
+            .get_kw("pages")
+            .and_then(Value::items)
+            .map(|items| items.into_iter().filter_map(Value::as_uuid).collect())
+            .unwrap_or_default();
+        let Some(resolved_page_id) = page_id.or_else(|| pages.first().copied()) else {
+            return Ok(CommandResult::ok(Value::Nil));
+        };
+        if let ReadGrant::ShareLink { pages } = &grant {
+            if !pages.contains(&resolved_page_id) {
+                return Err(not_found());
+            }
+        }
+        let Some(page) = data
+            .get_kw("pages-index")
+            .and_then(Value::as_map)
+            .and_then(|index| index.get(&Value::Uuid(resolved_page_id)).cloned())
+        else {
+            return Ok(CommandResult::ok(Value::Nil));
+        };
+        let loader = FilePointers {
+            store: store.as_ref(),
+            blob_store: blob_store.as_deref(),
+            file_id,
+        };
+        let page = realize::resolve_pointer(&loader, page).await?;
+        let page = prune_thumbnails(page);
+        let page = match object_ids {
+            Some(ids) => prune_objects(page, &ids),
+            None => page,
+        };
+        Ok(CommandResult::ok(page))
+    })
+}
+
+/// `[:or ::sm/uuid [::sm/set ::sm/uuid]]`; the thin schema has no union.
+fn object_ids_param(ctx: &CommandContext) -> Result<Option<Vec<Uuid>>, Cause> {
+    let Some(value) = ctx.param("object-id") else {
+        return Ok(None);
+    };
+    match value {
+        Value::Nil => Ok(None),
+        Value::Uuid(id) => Ok(Some(vec![*id])),
+        Value::Set(items) | Value::OrderedSet(items) => {
+            let ids: Option<Vec<Uuid>> = items.iter().map(Value::as_uuid).collect();
+            ids.map(Some).ok_or_else(params_validation)
+        }
+        _ => Err(params_validation()),
+    }
+}
+
+/// Remove the `:thumbnail` prop of every shape, keeping the objects container
+/// variant.
+fn prune_thumbnails(page: Value) -> Value {
+    let Value::Map(mut page) = page else {
+        return page;
+    };
+    let Some(objects) = page.get_kw("objects").cloned() else {
+        return Value::Map(page);
+    };
+    page.insert(Value::kw("objects"), strip_thumbnails(objects));
+    Value::Map(page)
+}
+
+fn strip_thumbnails(objects: Value) -> Value {
+    fn strip(map: Map) -> Map {
+        map.into_entries()
+            .into_iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    Value::Map(mut shape) => {
+                        shape.remove(&Value::kw("thumbnail"));
+                        Value::Map(shape)
+                    }
+                    Value::OrderedMap(mut shape) => {
+                        shape.remove(&Value::kw("thumbnail"));
+                        Value::OrderedMap(shape)
+                    }
+                    other => other,
+                };
+                (key, value)
+            })
+            .collect()
+    }
+    match objects {
+        Value::Map(map) => Value::Map(strip(map)),
+        Value::OrderedMap(map) => Value::OrderedMap(strip(map)),
+        Value::ObjectsMap(map) => Value::ObjectsMap(strip(map)),
+        other => other,
+    }
+}
+
+/// Keep only the requested objects and their `:shapes` descendants.
+fn prune_objects(page: Value, ids: &[Uuid]) -> Value {
+    let Value::Map(mut page) = page else {
+        return page;
+    };
+    let Some(objects) = page.get_kw("objects").and_then(Value::as_map).cloned() else {
+        page.insert(Value::kw("objects"), Value::map([]));
+        return Value::Map(page);
+    };
+    let mut kept = Map::new();
+    for id in ids {
+        collect_object_tree(&objects, *id, &mut kept);
+    }
+    page.insert(Value::kw("objects"), Value::Map(kept));
+    Value::Map(page)
+}
+
+fn collect_object_tree(objects: &Map, id: Uuid, kept: &mut Map) {
+    let key = Value::Uuid(id);
+    if kept.get(&key).is_some() {
+        return;
+    }
+    let Some(shape) = objects.get(&key) else {
+        return;
+    };
+    if let Some(children) = shape.get_kw("shapes").and_then(Value::items) {
+        for child in children {
+            if let Some(child_id) = child.as_uuid() {
+                collect_object_tree(objects, child_id, kept);
+            }
+        }
+    }
+    kept.push(key, shape.clone());
+}
+
+fn corrupt_file_data() -> Cause {
+    cause(
+        "internal",
+        "file-data-corrupt",
+        Some("file data does not decode to a map"),
+    )
 }
 
 /// `get-file-permissions` folds owner and admin into edition, mirrors the
