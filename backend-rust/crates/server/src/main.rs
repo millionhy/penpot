@@ -5,8 +5,8 @@
 //! invitation creation with the invite mail task, plus the M30 invitation
 //! acceptance (`verify-token`), the M31 registration and email verification
 //! loop, the M32 password recovery flow, the M33 email-change flow, the M34
-//! comment slice, the M35 file opening reads, and the M36 storage-backed
-//! file data reader.
+//! comment slice, the M35 file opening reads, the M36 storage-backed file
+//! data reader, and the M37 conditional file read.
 //!
 //! It wires the generic RPC router to PostgreSQL, reads the same token secret
 //! and cookie settings as the Clojure backend, and serves on port 6061 by

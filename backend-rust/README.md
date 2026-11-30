@@ -15,7 +15,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 团队/成员/邀请管理与 M29 团队邀请创建/邀请邮件、M30 团队邀请接受
 `verify-token`、M31 注册与邮箱验证闭环、M32 密码恢复闭环、M33 资料邮箱
 变更闭环、M34 文件评论纵切、M35 文件打开只读纵切、M36 storage 文件
-数据读取完成（2026-11-30）。**
+数据读取、M37 文件 ETag/304 完成（2026-11-30）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -334,14 +334,19 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
   fdata 17 条 + rpc 路由 5 条 + 单元 3 条 + pg live 1 条（`#[ignore]`，
   待跑）；backend-rust 728 passed + 44 ignored，fmt/clippy 全绿。
   已知偏差：文件迁移、feature 交集、老客户端 realize、
-  ETag/304 与 `get-view-only-bundle` 未接。
+  ETag/304（由 M37 补齐）与 `get-view-only-bundle` 未接。
 - M36 完成：storage 文件数据读取。`get-file` 与 `get-file-fragment`
   读 `file_data.metadata.storage-ref-id`，经 `FileBlobStore` 从对象存储
   取 blob 后交给 `crates/fdata` 解码；`server` 默认接 `FsStore`，配置
   S3 时加挂 `S3Store`。缺引用、读取失败与解码失败有独立错误码。
   rpc 文件路由 26 条、单元 4 条、pg live 1 条（`#[ignore]`，待跑）；
   已知偏差：对象存储读取没有 ETag/版本条件，写路径仍未接。
-- 执行计划：`PLAN.md`（里程碑 M0–M36、已核对的契约事实、风险、红线）
+- M37 完成：文件 ETag/304。`get-file` 用轻量文件版本行生成弱
+  `ETag`；权限、`revn`、`vern` 或修改时间变化都会换 key。匹配的
+  `If-None-Match` 直接回空体 304，不查完整 blob；200 响应也带
+  `ETag`。条件逻辑目前只接 `get-file`，文件迁移集合用固定标记，
+  等迁移移植时同步更新。
+- 执行计划：`PLAN.md`（里程碑 M0–M37、已核对的契约事实、风险、红线）
 - 上下文快照（换机器续接）：`HANDOFF.md`
 
 ## 门禁口径（2026-10-16 起）

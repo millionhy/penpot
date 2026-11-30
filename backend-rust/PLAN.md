@@ -9,7 +9,8 @@ M20 的内置模板、M21 的项目写操作、M22 的文件元数据写操作�
 MCP key、M27 的团队 webhook 设置、M28 的团队/成员/邀请管理与 M29 的
 团队邀请创建和邀请邮件、M30 的邀请接受 `verify-token`、M31 的注册与
 邮箱验证闭环、M32 的密码恢复、M33 的资料邮箱变更、M34 的文件评论、
-M35 的文件打开只读纵切与 M36 的 storage 文件数据读取也已接上
+M35 的文件打开只读纵切、M36 的 storage 文件数据读取与 M37 的文件
+ETag/304 也已接上
 （2026-11-30），live SMTP 验证与 M8 仍
 不交付。换机器后的上下文快照见
 `backend-rust/HANDOFF.md`。
@@ -1106,9 +1107,8 @@ workspace 703 passed + 43 ignored；fmt/clippy/build/doc 全绿。
   `PgFileStore` 新增 `file_bundle` / `file_fragment`。
 
 已知偏差：文件迁移、团队/客户端 feature 交集与老客户端 realize 未接
-（Pointer/ObjectsMap
-原样回传，前端已声明支持）；`get-file-etag` 条件缓存/304 与
-`get-view-only-bundle` 未接。
+（Pointer/ObjectsMap 原样回传，前端已声明支持）；
+`get-view-only-bundle` 未接；条件缓存由 M37 补齐。
 
 DoD ✅：fdata 17 条、rpc 路由新增 5 条 + 单元 3 条、pg live 1 条
 （`#[ignore]`，待跑）；backend-rust 728 passed + 44 ignored，fmt 与
@@ -1144,6 +1144,34 @@ share-link 仍在后续里程碑。PG live 用例已覆盖 `storage` 引用映�
 DoD ✅：rpc 文件路由 26 条、单元 4 条（含缺引用、非法引用与读取
 失败）、pg live 1 条（`#[ignore]`，待跑）；backend-rust 731 passed +
 44 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+
+---
+
+### M37 — 文件 ETag 与 304（✅ 2026-11-30）
+
+Clojure 的 `get-file` 通过通用 COND 中间件，用最小文件行和权限生成
+弱 `ETag`，请求带匹配的 `If-None-Match` 时直接回 304。M37 在 Rust
+读路径补同样的行为，并保证 304 不读取或解码文件 blob。
+
+- T37.1 ✅ 轻量版本行：`FileStore::file_etag` 只取 `modified_at`、
+  `revn`、`vern`；不查 `file.data` 或 `file_data.data`。
+- T37.2 ✅ `ETag` 生成：按登录 profile、版本字段、权限折叠、修改时间和
+  迁移标记组成源串，用 BLAKE2b-256 摘要并写成弱 `ETag`
+  `W/"<base64url>"`。权限变化、版本变化或修改时间变化都会换 key。
+- T37.3 ✅ 304：`get-file` 先查权限和轻量版本行；`If-None-Match` 与
+  当前 `ETag` 相同就回空体 304，并带同一个 `ETag`。未命中才取完整
+  bundle、读对象存储并解码。
+- T37.4 ✅ 响应头：普通 200 响应同样带 `ETag`。
+
+已知偏差：Clojure key 中的
+`(hash fmg/available-migrations)` 在这里用固定
+`backend-rust-file-migrations-v1` 标记，文件迁移移植时需要同步换值；
+切换 Clojure/Rust 后端后的第一次请求可能各回一次 200。条件逻辑只接
+`get-file`，通用 RPC COND 中间件仍未移植。
+
+DoD ✅：rpc 文件路由 27 条、单元 5 条、pg live 1 条（新增轻量
+`ETag` 行断言，`#[ignore]`，待跑）；backend-rust 733 passed + 44
+ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
 
 ---
 

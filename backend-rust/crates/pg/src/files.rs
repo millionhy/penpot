@@ -21,8 +21,8 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
-    DeletedFileRow, FileBundleRow, FileDataBackend, FileFragmentRow, FileInfoRow, FileProjectRow,
-    FileStore, RenamedFile,
+    DeletedFileRow, FileBundleRow, FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow,
+    FileProjectRow, FileStore, RenamedFile,
 };
 use rpc::commands::projects::RoleFlags;
 use sqlx::Row;
@@ -86,6 +86,15 @@ const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
    JOIN project AS p ON (p.id = f.project_id) \
   WHERE f.id = $1 \
     AND f.deleted_at IS NULL";
+
+/// The minimal live row used by the `get-file` conditional `ETag`.
+const SQL_FILE_ETAG: &str = "SELECT \
+        (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms, \
+        COALESCE(revn, 0)::bigint AS revn, \
+        COALESCE(vern, 0) AS vern \
+   FROM file \
+  WHERE id = $1 \
+    AND deleted_at IS NULL";
 
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
@@ -347,6 +356,22 @@ impl FileStore for PgFileStore {
         .await
         .map_err(db::map_sqlx)?;
         Ok(row.map(|row| FileInfoRow { id: row.get("id") }))
+    }
+
+    async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause> {
+        let row = sqlx::query(SQL_FILE_ETAG)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(FileEtagRow {
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+            revn: row.try_get("revn").map_err(db::map_sqlx)?,
+            vern: row.try_get("vern").map_err(db::map_sqlx)?,
+        }))
     }
 
     async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause> {

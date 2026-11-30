@@ -13,8 +13,8 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::files::{
-    DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileFragmentRow,
-    FileInfoRow, FileProjectRow, FileStore, RenamedFile, FILE_NAME_MAX,
+    DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileDataBackend, FileEtagRow,
+    FileFragmentRow, FileInfoRow, FileProjectRow, FileStore, RenamedFile, FILE_NAME_MAX,
 };
 use rpc::commands::projects::{AllProjectRow, ProjectStore, RoleFlags};
 use rpc::errors::Cause;
@@ -270,6 +270,18 @@ impl FileStore for Files {
             .info
             .filter(|known| *known == file_id)
             .map(|id| FileInfoRow { id }))
+    }
+
+    async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause> {
+        Ok(self
+            .bundle
+            .as_ref()
+            .filter(|row| row.id == file_id)
+            .map(|row| FileEtagRow {
+                modified_at_ms: row.modified_at_ms,
+                revn: row.revn,
+                vern: row.vern,
+            }))
     }
 
     async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause> {
@@ -1246,6 +1258,59 @@ async fn get_file_decodes_the_blob_and_reports_permissions() {
     assert_eq!(permissions.get_kw("can-edit"), Some(&Value::Bool(true)));
     assert_eq!(permissions.get_kw("can-read"), Some(&Value::Bool(true)));
     assert_eq!(permissions.get_kw("is-logged"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test]
+async fn get_file_answers_etag_and_returns_304_for_a_matching_header() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    ));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .expect("etag header")
+        .to_str()
+        .expect("etag text")
+        .to_owned();
+    assert!(etag.starts_with("W/\""));
+    let _ = body(response).await;
+
+    let mut request = post(
+        "/api/main/methods/get-file",
+        Some(&cookie),
+        get_file_params(),
+    );
+    request.headers_mut().insert(
+        header::IF_NONE_MATCH,
+        etag.parse().expect("if-none-match value"),
+    );
+    let response = send(&router, request).await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        response.headers().get(header::ETAG).expect("etag"),
+        etag.as_str()
+    );
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert!(bytes.is_empty());
 }
 
 #[tokio::test]

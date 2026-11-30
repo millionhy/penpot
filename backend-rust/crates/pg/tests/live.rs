@@ -1611,6 +1611,14 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
     .expect("insert storage fragment");
 
     let store = PgFileStore::new(database.clone());
+    let version = store
+        .file_etag(db_file)
+        .await
+        .expect("file etag")
+        .expect("file etag row");
+    assert_eq!(version.modified_at_ms, now_ms);
+    assert_eq!(version.revn, 0);
+    assert_eq!(version.vern, 0);
     let bundle = store
         .file_bundle(db_file)
         .await

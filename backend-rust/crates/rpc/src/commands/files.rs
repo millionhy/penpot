@@ -1,5 +1,5 @@
 //! File metadata writes, the public file probe, the team trash (M22/M23) and
-//! the read-only file open (M35).
+//! the read-only file open (M35/M36/M37).
 //!
 //! Ports `rename-file`, `delete-file` and `move-files` from
 //! `app.rpc.commands.files` / `app.rpc.commands.management`, plus
@@ -8,11 +8,11 @@
 //! `get-file-fragment`, which decode the stored blob through the `fdata`
 //! reader.
 //!
-//! `get-file` only supports the `db` and `legacy-db` data backends. The
-//! `storage` backend needs the object storage service wired into this process,
-//! so it answers a `restriction` error instead of guessing. Clojure also
-//! migrates files, intersects team and client features and realizes pointer or
-//! objects maps for old clients; M35 is read-only and leaves those steps out.
+//! `get-file` decodes `db`, `legacy-db` and storage-backed blobs. It also
+//! answers `if-none-match` with a 304 and exposes the matching `etag`. Clojure
+//! also migrates files, intersects team and client features and realizes
+//! pointer or objects maps for old clients; this read-only slice leaves those
+//! steps out.
 //!
 //! `move-files` is limited to one team for now. Clojure also checks team and
 //! file feature compatibility for cross-team moves; those feature tables are
@@ -24,6 +24,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::http::header;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use blake2::digest::consts::U32;
+use blake2::{Blake2b, Digest};
 use errors::Cause;
 use transit::Value;
 use uuid::Uuid;
@@ -36,6 +41,10 @@ use crate::response::{CommandResult, SseEvent};
 
 use super::projects::{ProjectStore, RoleFlags};
 use super::{authentication_required, cause, not_found, params_validation};
+
+/// File migrations are outside this slice. Keep the `ETag` stable across
+/// restarts and change this marker when the migration set is ported.
+const FILE_ETAG_MIGRATIONS: &str = "backend-rust-file-migrations-v1";
 
 /// `[:string {:min 1 :max 250}]` of the rename schema.
 pub const FILE_NAME_MAX: usize = 250;
@@ -136,6 +145,14 @@ pub struct FileInfoRow {
     pub id: Uuid,
 }
 
+/// The light row used to build a file `ETag` without loading its blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileEtagRow {
+    pub modified_at_ms: i64,
+    pub revn: i64,
+    pub vern: i32,
+}
+
 /// One `sql:team-deleted-files` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletedFileRow {
@@ -195,6 +212,9 @@ pub trait FileStore: Send + Sync {
 
     /// `None` for a missing or logically deleted file.
     async fn file_info(&self, file_id: Uuid) -> Result<Option<FileInfoRow>, Cause>;
+
+    /// Version fields of one live file; `None` when absent.
+    async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause>;
 
     /// The `sql:files-with-data` row for one live file, `None` when absent.
     async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause>;
@@ -541,6 +561,28 @@ fn get_file_info(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFutur
     })
 }
 
+fn file_etag(profile_id: Uuid, row: &FileEtagRow, flags: RoleFlags) -> String {
+    let is_admin = flags.is_owner || flags.is_admin;
+    let can_edit = is_admin || flags.can_edit;
+    let permissions = format!(
+        "type=membership&is-owner={}&is-admin={}&can-edit={}&can-read=true&is-logged=true",
+        flags.is_owner, is_admin, can_edit
+    );
+    let source = format!(
+        "{profile_id}/{}/{}/{}/{}/{}/",
+        row.revn, row.vern, FILE_ETAG_MIGRATIONS, row.modified_at_ms, permissions
+    );
+    let digest = Blake2b::<U32>::digest(source.as_bytes());
+    format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(digest))
+}
+
+fn if_none_match(ctx: &CommandContext, etag: &str) -> bool {
+    ctx.headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim() == etag)
+}
+
 fn get_file(
     store: Arc<dyn FileStore>,
     blob_store: Option<Arc<dyn FileBlobStore>>,
@@ -553,6 +595,15 @@ fn get_file(
         let Some(flags) = store.file_permissions(profile_id, file_id).await? else {
             return Err(not_found());
         };
+        let Some(version) = store.file_etag(file_id).await? else {
+            return Err(not_found());
+        };
+        let etag = file_etag(profile_id, &version, flags);
+        if if_none_match(&ctx, &etag) {
+            return Ok(CommandResult::empty()
+                .with_status(304)
+                .with_header("etag", etag));
+        }
         let Some(row) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
@@ -587,7 +638,8 @@ fn get_file(
             (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
             (Value::kw("data"), data),
             (Value::kw("permissions"), permission_map(flags)),
-        ])))
+        ]))
+        .with_header("etag", etag))
     })
 }
 
@@ -916,6 +968,47 @@ mod tests {
             FileDataBackend::Storage
         );
         assert!(FileDataBackend::parse("tape").is_err());
+    }
+
+    #[test]
+    fn file_etags_are_stable_and_track_version_permissions_and_time() {
+        let profile = Uuid::from_u128(1);
+        let row = FileEtagRow {
+            modified_at_ms: 100,
+            revn: 3,
+            vern: 2,
+        };
+        let flags = RoleFlags {
+            is_owner: true,
+            ..RoleFlags::default()
+        };
+        let etag = file_etag(profile, &row, flags);
+        assert!(etag.starts_with("W/\""));
+        assert!(etag.ends_with('"'));
+        assert_eq!(etag, file_etag(profile, &row, flags));
+        assert_ne!(
+            etag,
+            file_etag(
+                profile,
+                &FileEtagRow {
+                    revn: row.revn + 1,
+                    ..row
+                },
+                flags
+            )
+        );
+        assert_ne!(
+            etag,
+            file_etag(
+                profile,
+                &FileEtagRow {
+                    modified_at_ms: row.modified_at_ms + 1,
+                    ..row
+                },
+                flags
+            )
+        );
+        assert_ne!(etag, file_etag(profile, &row, RoleFlags::default()));
     }
 
     #[tokio::test]

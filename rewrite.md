@@ -4774,6 +4774,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   ignored，fmt 与 clippy（all targets, `-D warnings`）通过。
 - 提交：未提交（等用户明确要求）。
 
+### 7.135 本轮（2026-11-30，第一百三十四批：backend-rust M37 文件 ETag 与 304）
+
+- 目标：补齐 M35 留下的 `get-file` 条件缓存。Clojure 用最小文件行和
+  权限生成弱 `ETag`，请求带匹配的 `If-None-Match` 时回 304；Rust 也
+  要在不读取完整 blob 的前提下完成。
+- `FileStore` 新增 `file_etag`，返回只含 `modified_at`、`revn`、`vern`
+  的 `FileEtagRow`。`PgFileStore` 用独立轻量查询，`get-file` 命中
+  304 时不取下一条完整 bundle。
+- `rpc::commands::files` 新增 ETag 生成：源串只含声明字段，
+  权限折成固定顺序的 `type/is-owner/is-admin/can-edit/can-read/
+  is-logged`，再用 BLAKE2b-256 和 URL-safe base64 写成
+  `W/"<digest>"`。`get-file` 先查权限和轻量行；匹配
+  `If-None-Match` 时回空体 304 并带同一 `ETag`；未命中才读 blob
+  解码。普通 200 也带 `ETag`。
+- 迁移集合尚未移植，源串用固定
+  `backend-rust-file-migrations-v1` 标记。切换 Clojure/Rust 后端后的
+  第一次请求可能各回一次 200；通用 RPC COND 中间件仍未移植。
+- 测试：rpc 文件路由 27 条，新增首请求取 `ETag`、携带
+  `If-None-Match` 再请求回 304 且空体；rpc 单元 5 条，新增 ETag
+  稳定性与版本/权限/修改时间变化；pg live 1 条补轻量 `ETag` 行断言
+  （`#[ignore]`，本机未设置 `PENPOT_TEST_DATABASE_URL`，待补跑）；
+  backend-rust 733 passed + 44 ignored，fmt 与 clippy（all targets,
+  `-D warnings`）通过。
+- 提交：未提交（等用户明确要求）。
+
 ---
 
 ## 8. 开发环境备注（本机）
