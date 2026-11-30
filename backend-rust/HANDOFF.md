@@ -86,6 +86,8 @@
 
 | 阶段 B（M68） | **M68 ✅（2026-11-30）**：删除对象任务。新增 `worker::DeleteObject` 与 `PgDeleteObject`，按 Clojure `app.tasks.delete-object` 单事务处理 profile/team/project/file/snapshot 五类软删级联；profile 只下钻 owned teams，team 标记字体并下钻项目/文件，file 标记六张关联表，snapshot 同时标记 `file_change` 与 `file_data`。未知对象与 no-op 一致，共享文件跳过尚未移植的 library absorb 后继续删除。任务注册扩到 6 条；pg 3 条单测 + 1 条 live `#[ignore]`（项目/文件软删后由 `objects-gc` 清除）；workspace 888 passed + 60 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.166。已知偏差：worker 运行时尚未接到 `server`，软删任务仍需由外部 worker 消费 |
 
+| 阶段 B（M69） | **M69 ✅（2026-11-30）**：worker 运行时。`server` 新增 `worker_runtime` 模块：`backend-worker` 开启时连 `redis-uri`，注册六条任务处理器，起 dispatcher 加 `default`/`webhooks` 两组 runner pool；并行度读 `worker-{default,webhook}-parallelism`，队列名用 `worker::task_queue` 拼 `<tenant>:<queue>`。服务装配 `PgTaskRepository`、`RedisTaskQueue`、`PgDeleteObject`、`PgObjectsGc`、`PgTasksGc`（`deletion-delay`）、`PgSessionGc`（cookie idle/absolute）与 `PgWebhookRunner`。HTTP 与 worker 共用一个 `watch` 关闭信号，Ctrl-C 后等所有句柄退出再关池；Redis 不可达时打印错误并继续服务 HTTP。server 2 条单测；workspace 890 passed + 60 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.167。已知偏差：Quartz 定时执行器与 `storage-gc-*` 三类处理器未接 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

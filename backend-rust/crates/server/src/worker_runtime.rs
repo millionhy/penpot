@@ -1,0 +1,194 @@
+//! `backend-worker` runtime: dispatcher plus the `default` and `webhooks`
+//! runner pools.
+//!
+//! The Clojure backend merges `worker-config` into the system map only when
+//! `backend-worker` is on. That adds a dispatcher, two runner pools and the
+//! six Penpot task handlers. This module does the same for the Rust server and
+//! takes the shutdown receiver used by the HTTP listener, so Ctrl-C stops both
+//! halves together.
+
+use std::{sync::Arc, time::Duration};
+
+use config::Config;
+use db::Database;
+use httpclient::{ReqwestTransport, SsrfPolicy};
+use mailer::SmtpMailer;
+use pg::{PgDeleteObject, PgObjectsGc, PgSessionGc, PgTaskRepository, PgTasksGc, PgWebhookRunner};
+use session::CookiePolicy;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use worker::{
+    penpot_registry, task_queue, Dispatcher, DispatcherConfig, PenpotTaskServices, RedisTaskQueue,
+    Runner, RunnerConfig,
+};
+
+/// Queue name used by the general runner pool.
+const DEFAULT_QUEUE: &str = "default";
+/// Queue name used by the outbound webhook runner pool.
+const WEBHOOK_QUEUE: &str = "webhooks";
+
+/// Tenant-prefixed queue names and runner pool sizes read from the
+/// environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeSettings {
+    tenant: String,
+    default_parallelism: usize,
+    webhook_parallelism: usize,
+}
+
+impl RuntimeSettings {
+    /// Read `tenant`, `worker-default-parallelism` and
+    /// `worker-webhook-parallelism`.
+    #[must_use]
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            tenant: config.tenant().to_owned(),
+            default_parallelism: parallelism(config.worker_default_parallelism()),
+            webhook_parallelism: parallelism(config.worker_webhook_parallelism()),
+        }
+    }
+
+    /// `<tenant>:<queue>`, the same shape `task.queue` stores.
+    #[must_use]
+    pub fn queue(&self, queue: &str) -> String {
+        task_queue(&self.tenant, queue)
+    }
+}
+
+/// A worker pool size. Clojure falls back to one when the key is missing; a
+/// non-positive value would strand the queue, so it maps to one as well.
+fn parallelism(value: i64) -> usize {
+    usize::try_from(value).map_or(1, |value| value.max(1))
+}
+
+/// Handles owned by the running worker.
+pub struct WorkerRuntime {
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl WorkerRuntime {
+    /// Connect Redis, build the six handlers and spawn the dispatcher plus both
+    /// runner pools.
+    ///
+    /// # Errors
+    ///
+    /// Returns a Redis connection error when the configured `redis-uri` cannot
+    /// be reached. Handler construction does not touch the database yet.
+    pub async fn spawn(
+        config: &Config,
+        database: &Database,
+        cookie: &CookiePolicy,
+        deletion_delay: Duration,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let settings = RuntimeSettings::from_config(config);
+        let repository = Arc::new(PgTaskRepository::new(database.clone()));
+        let queue = Arc::new(RedisTaskQueue::connect(config.redis_uri()).await?);
+        let registry = penpot_registry(PenpotTaskServices {
+            sendmail: Arc::new(SmtpMailer::from_config(config)),
+            delete_object: Arc::new(PgDeleteObject::new(database.clone())),
+            objects_gc: Arc::new(PgObjectsGc::new(database.clone())),
+            tasks_gc: Arc::new(PgTasksGc::new(database.clone(), deletion_delay)),
+            session_gc: Arc::new(PgSessionGc::new(
+                database.clone(),
+                cookie.max_age,
+                cookie.absolute_max_age,
+            )),
+            webhook: Arc::new(PgWebhookRunner::new(
+                database.clone(),
+                Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(config))),
+            )),
+        });
+
+        let dispatcher = Dispatcher::new(
+            Arc::clone(&repository),
+            Arc::clone(&queue),
+            DispatcherConfig {
+                tenant: settings.tenant.clone(),
+                ..DispatcherConfig::default()
+            },
+        );
+
+        let mut handles =
+            Vec::with_capacity(2 + settings.default_parallelism + settings.webhook_parallelism);
+        let dispatcher_shutdown = shutdown.clone();
+        handles.push(tokio::spawn(async move {
+            if let Err(error) = dispatcher.run_loop(dispatcher_shutdown).await {
+                tracing::error!(%error, "worker dispatcher stopped");
+            }
+        }));
+
+        let default_runner = Runner::new(
+            Arc::clone(&repository),
+            Arc::clone(&queue),
+            registry.clone(),
+            RunnerConfig {
+                queue: settings.queue(DEFAULT_QUEUE),
+                id: DEFAULT_QUEUE.to_owned(),
+                ..RunnerConfig::default()
+            },
+        );
+        handles.extend(default_runner.spawn_pool(settings.default_parallelism, shutdown.clone()));
+
+        let webhook_runner = Runner::new(
+            repository,
+            queue,
+            registry,
+            RunnerConfig {
+                queue: settings.queue(WEBHOOK_QUEUE),
+                id: WEBHOOK_QUEUE.to_owned(),
+                ..RunnerConfig::default()
+            },
+        );
+        handles.extend(webhook_runner.spawn_pool(settings.webhook_parallelism, shutdown));
+
+        println!(
+            "backend-rust worker running: {}x {}, {}x {}",
+            settings.default_parallelism,
+            settings.queue(DEFAULT_QUEUE),
+            settings.webhook_parallelism,
+            settings.queue(WEBHOOK_QUEUE)
+        );
+        Ok(Self { handles })
+    }
+
+    /// Wait for every dispatcher and runner loop to finish.
+    pub async fn join(self) {
+        for handle in self.handles {
+            if let Err(error) = handle.await {
+                tracing::error!(%error, "worker task did not finish cleanly");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(env: &[(&str, &str)]) -> Config {
+        Config::from_env(env.iter().copied()).expect("config")
+    }
+
+    #[test]
+    fn defaults_match_the_clj_worker_config() {
+        let settings = RuntimeSettings::from_config(&config(&[]));
+        assert_eq!(settings.queue(DEFAULT_QUEUE), "default:default");
+        assert_eq!(settings.queue(WEBHOOK_QUEUE), "default:webhooks");
+        assert_eq!(settings.default_parallelism, 1);
+        assert_eq!(settings.webhook_parallelism, 1);
+    }
+
+    #[test]
+    fn tenant_and_parallelism_follow_the_environment() {
+        let settings = RuntimeSettings::from_config(&config(&[
+            ("PENPOT_TENANT", "acme"),
+            ("PENPOT_WORKER_DEFAULT_PARALLELISM", "4"),
+            ("PENPOT_WORKER_WEBHOOK_PARALLELISM", "0"),
+        ]));
+        assert_eq!(settings.queue(DEFAULT_QUEUE), "acme:default");
+        assert_eq!(settings.queue(WEBHOOK_QUEUE), "acme:webhooks");
+        assert_eq!(settings.default_parallelism, 4);
+        assert_eq!(settings.webhook_parallelism, 1);
+    }
+}

@@ -13,6 +13,8 @@
 //! and cookie settings as the Clojure backend, and serves on port 6061 by
 //! default.
 
+mod worker_runtime;
+
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{Error as IoError, ErrorKind};
@@ -61,8 +63,11 @@ use storage::{
     Bucket, Content, FsStore, PutParams, S3Config, S3Store, Storage, StorageBackend,
     StorageMetadata,
 };
+use tokio::sync::watch;
 use transit::Value;
 use uuid::Uuid;
+
+use crate::worker_runtime::WorkerRuntime;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6061";
 
@@ -187,12 +192,47 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_options(options);
     let app = build_router(state);
 
-    serve(app).await?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let signal_tx = shutdown_tx.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = signal_tx.send(true);
+        }
+    });
+
+    let worker = if flags.contains("backend-worker") {
+        match WorkerRuntime::spawn(
+            &config,
+            &database,
+            &cookie,
+            deletion_delay,
+            shutdown_rx.clone(),
+        )
+        .await
+        {
+            Ok(runtime) => Some(runtime),
+            // Redis is not part of the HTTP path, so keep serving reads and
+            // writes and leave queued work for a deployment that has it.
+            Err(error) => {
+                eprintln!("backend-rust: backend-worker did not start: {error}");
+                tracing::error!(%error, "backend-worker did not start; queued tasks will not run");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    serve(app, shutdown_rx).await?;
+    let _ = shutdown_tx.send(true);
+    if let Some(worker) = worker {
+        worker.join().await;
+    }
     database.close().await;
     Ok(())
 }
 
-async fn serve(app: axum::Router) -> Result<(), Box<dyn Error>> {
+async fn serve(app: axum::Router, shutdown: watch::Receiver<bool>) -> Result<(), Box<dyn Error>> {
     let addr: SocketAddr = std::env::var("PENPOT_RUST_HTTP_ADDR")
         .unwrap_or_else(|_| DEFAULT_ADDR.to_owned())
         .parse()
@@ -209,9 +249,21 @@ async fn serve(app: axum::Router) -> Result<(), Box<dyn Error>> {
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
     tokio::select! {
         result = axum::serve(listener, service) => result?,
-        _ = tokio::signal::ctrl_c() => {}
+        () = wait_for_shutdown(shutdown) => {}
     }
     Ok(())
+}
+
+/// Resolve when the shared shutdown flag is set, or when the sender is gone.
+async fn wait_for_shutdown(mut shutdown: watch::Receiver<bool>) {
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        if shutdown.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 fn register_invitation_commands(

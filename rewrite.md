@@ -5653,6 +5653,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.167 本轮（2026-11-30，第一百六十六批：backend-rust M69 worker 运行时）
+
+- 目标：让 `delete-object`、`sendmail` 与 webhook 等已注册任务在
+  `backend-worker` flag 下真正被消费，不再依赖外部 worker。
+- 运行时：新增 `server/src/worker_runtime.rs`。启动时连接
+  `redis-uri`，注册 `penpot_registry` 的六条处理器，起 1 个
+  dispatcher、`default` 与 `webhooks` 两个 runner pool；并行度读
+  `worker-default-parallelism` 与 `worker-webhook-parallelism`，
+  队列名用 `worker::task_queue` 生成 `<tenant>:<queue>`，与
+  `task.queue` 的存储形状一致。
+- 服务装配：`PgTaskRepository` + `RedisTaskQueue`；
+  `PgDeleteObject`、`PgObjectsGc`、`PgTasksGc`（默认最小年龄取
+  `deletion-delay`）、`PgSessionGc`（cookie 的 idle 与 absolute
+  age）、`PgWebhookRunner` 与 `SmtpMailer::from_config`。
+- 关闭：HTTP 与 worker 共用一个 `watch` 通道，Ctrl-C 同时停止
+  监听器、dispatcher 与两条 runner；主流程等所有句柄结束后再关
+  连接池。
+- 降级：Redis 不可达时打印错误并继续提供 HTTP，队列任务留给带
+  Redis 的部署执行；`disable-backend-worker` 可显式关掉运行时。
+- 测试：`server` 新增 2 条单测（默认 `default:default` /
+  `default:webhooks` 与 1/1 并行度；`acme` 租户、4 并列、0 归一
+  为 1）。workspace 890 passed + 60 ignored；fmt 与 clippy
+  （all targets, `-D warnings`）通过。
+- 已知偏差：Quartz 定时执行器与 `storage-gc-*` 三类处理器尚未接，
+  每日清理任务要在下一批补上。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

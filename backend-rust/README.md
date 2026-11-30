@@ -552,7 +552,7 @@ backend-rust/
     ├── ws/               ✅ msgbus、消息多态、axum WebSocket、Redis 适配器
     ├── rpc/              ✅ axum 服务：路由 + 中间件管道 + Registry；鉴权接 session（存储走 trait）
     ├── password/         ✅ buddy argon2id 六段编码校验与派生（测试/夹具用）
-    ├── server/           ✅ M18 可运行服务：registry + PG + TokenResolver，登录纵切
+    ├── server/           ✅ 可运行服务：registry + PG + TokenResolver；M69 起带 worker 运行时
     ├── httpclient/       ✅ SSRF 校验（地址固定）与 4s POST 传输，可替换 Transport
     ├── mailer/           ✅ SMTP/MIME、TLS/STARTTLS、AUTH PLAIN/LOGIN，可替换 Transport
     ├── fdata/            ✅ 只读 blob 解码：v1/v3/v4/v5 + Fressian 子集 + pointer/objects map
@@ -561,7 +561,8 @@ backend-rust/
 
 依赖方向：`rpc → {transit, errors, config, session, storage, worker, ws, fdata}`；
 `pg → {db, errors, httpclient, rpc, storage, worker}`；
-`mailer → {config, transit, worker}`；`server → {config, db, pg, rpc, session}`；
+`mailer → {config, transit, worker}`；
+`server → {config, db, httpclient, mailer, pg, rpc, session, storage, worker}`；
 `rpc` 不依赖 sqlx。
 
 顺序（`PLAN.md` §5）：`M0 workspace → M1 transit（关键路径）→ M2 errors+config ∥ M3 rpc(axum) → M4 session
@@ -586,6 +587,15 @@ Windows 没有 `make` 时直接跑括号里的 cargo 命令。M0 验收等价于
 
 M5 起依赖 `aws-sdk-s3 1.123` / `aws-config 1.8`，二者声明 Rust 1.91，因此 workspace
 `rust-version` 同步为 1.91。当前本机 rustc 1.98 已验证。
+
+## worker 运行时
+
+`backend-worker` 是默认 flag。开着它时 `server` 启动会连 `PENPOT_REDIS_URI`
+（缺省 `redis://redis/0`），注册 `sendmail`、`delete-object`、`objects-gc`、
+`tasks-gc`、`session-gc`、`run-webhook` 六条处理器，并起 1 个 dispatcher 与
+`default`/`webhooks` 两条 runner。Redis 不可达时打印错误但保留 HTTP 服务；
+`disable-backend-worker` 可显式关掉运行时。Quartz 定时排期与
+`storage-gc-*` 三类处理器尚未接。
 
 ## 不在范围内
 

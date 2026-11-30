@@ -1374,7 +1374,12 @@ EOF 截断，之后复用同一条落库路径），M66 补了 `create-upload-se
 （profile/team/project/file/snapshot 五类软删级联），让删除请求排队的
 任务真正落到对象 GC 的输入。下一步接 worker 运行时，让
 `delete-object`、`objects-gc` 与存储回收定时任务在 `backend-worker`
-flag 下实际执行。
+flag 下实际执行。M69 补了 `server` 内的 worker 运行时：`backend-worker`
+开启时连接 Redis，装配六条处理器，起 dispatcher 加 `default`/`webhooks`
+两组 runner pool，并把并行度、租户队列名和 cookie 会话年龄接到同一份
+配置上；HTTP 与 worker 共用一个 `watch` 关闭信号。Redis 不可达时打印
+错误并保留 HTTP 服务。下一步接 Quartz 定时执行器与 `storage-gc-*`
+三位处理器，让每日清理真正排期。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
