@@ -142,6 +142,8 @@
 
 | 阶段 B（M96） | **M96 ✅（2026-12-01）**：`get-current-mcp-token`。复用 `list_tokens` 的 `(expires_at, created_at)` 顺序，只留未过期的 `type = "mcp"` 第一行，命中回 `token` 与 `expires-at`，无 key 回 nil。启动横幅补 M95/M96 两条端点。rpc 3 条新测试 + 鉴权清单；workspace 1002 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.194。已知偏差：过期判断用命令时钟代替 request-at，限流未接，未跑 PG live |
 
+| 阶段 B（M97） | **M97 ✅（2026-12-01）**：`send-user-feedback`。mailer 内嵌 `feedback` 模板并支持 `profile.*` 扁平键与 `{% endif -%}`；`FeedbackCommands` 按 `user-feedback` flag、`user-feedback-destination` 与 schema 上限校验后渲染邮件，`reply-to` 为报告人，`error-report.txt` 作附件；`PgFeedbackMailQueue` 单事务插 `sendmail` 任务。mailer 2 条 + rpc 6 条新测试；workspace 1010 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.195。已知偏差：legacy `feedback-destination`、`linebreaks-br`、限流未接，未跑 SMTP/PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

@@ -46,6 +46,11 @@ const CHANGE_EMAIL_TEXT: &str =
     include_str!("../../../../backend/resources/app/email/change-email/en.txt");
 const CHANGE_EMAIL_HTML: &str =
     include_str!("../../../../backend/resources/app/email/change-email/en.html");
+const FEEDBACK_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/feedback/en.subj");
+const FEEDBACK_TEXT: &str = include_str!("../../../../backend/resources/app/email/feedback/en.txt");
+const FEEDBACK_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/feedback/en.html");
 const FOOTER_HTML: &str =
     include_str!("../../../../backend/resources/app/email/includes/footer.html");
 
@@ -96,6 +101,19 @@ pub struct ChangeEmailEmail<'a> {
     pub name: &'a str,
     pub pending_email: &'a str,
     pub token: &'a str,
+}
+
+/// Values of the `user-feedback` factory. The template reads the profile
+/// through `profile.*`, so the renderer gets the fields already flattened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeedbackEmail<'a> {
+    pub profile_id: &'a str,
+    pub profile_fullname: &'a str,
+    pub profile_email: &'a str,
+    pub subject: &'a str,
+    pub feedback_type: &'a str,
+    pub content: &'a str,
+    pub error_href: Option<&'a str>,
 }
 
 /// Render `app/email/invite-to-team` for a plain team invitation.
@@ -172,6 +190,27 @@ pub fn render_change_email(email: &ChangeEmailEmail<'_>) -> RenderedEmail {
     }
 }
 
+/// Render `app/email/feedback`, the message the feedback form mails to the
+/// operators. `linebreaks-br` has no filter here, so the HTML body keeps the
+/// raw newlines of the message.
+#[must_use]
+pub fn render_feedback(email: &FeedbackEmail<'_>) -> RenderedEmail {
+    let values = BTreeMap::from([
+        ("profile.fullname", email.profile_fullname),
+        ("profile.email", email.profile_email),
+        ("profile.id", email.profile_id),
+        ("feedback-subject", email.subject),
+        ("feedback-type", email.feedback_type),
+        ("feedback-content", email.content),
+        ("feedback-error-href", email.error_href.unwrap_or("")),
+    ]);
+    RenderedEmail {
+        subject: render_template(FEEDBACK_SUBJECT, &values, false),
+        text: render_template(FEEDBACK_TEXT, &values, false),
+        html: render_template(&expand_includes(FEEDBACK_HTML), &values, true),
+    }
+}
+
 /// Replace the `include` tags with the embedded template they name.
 fn expand_includes(template: &str) -> String {
     template.replace(
@@ -216,7 +255,7 @@ fn render_template(template: &str, values: &BTreeMap<&str, &str>, escape: bool) 
                 let path = path.trim_start();
                 let condition = values.get(path).is_some_and(|value| !value.is_empty());
                 emitting.push(condition);
-            } else if tag == "endif" {
+            } else if tag.starts_with("endif") {
                 emitting.pop();
             } else if tag.starts_with("include") {
                 // Unresolved includes stay visible instead of being dropped.
@@ -448,5 +487,51 @@ mod tests {
         assert!(email.html.contains("&lt;b&gt;Ana&lt;/b&gt;"));
         assert!(email.html.contains("&lt;new@example.com&gt;"));
         assert!(!email.html.contains("<b>Ana</b>"));
+    }
+
+    fn feedback() -> FeedbackEmail<'static> {
+        FeedbackEmail {
+            profile_id: "11111111-2222-3333-4444-555555555555",
+            profile_fullname: "Ana Perez",
+            profile_email: "ana@example.com",
+            subject: "The canvas is blank",
+            feedback_type: "bug",
+            content: "Every page renders empty.",
+            error_href: None,
+        }
+    }
+
+    #[test]
+    fn feedback_mail_carries_the_profile_and_the_message() {
+        let email = render_feedback(&feedback());
+        assert_eq!(
+            email.subject.trim(),
+            "[PENPOT FEEDBACK]: The canvas is blank"
+        );
+        assert!(email
+            .text
+            .contains("From: Ana Perez <ana@example.com> / 11111111"));
+        assert!(email.text.contains("Type: bug"));
+        assert!(email.text.contains("Every page renders empty."));
+        assert!(
+            !email.text.contains("HREF:"),
+            "a missing error href drops the block"
+        );
+        assert!(email.html.contains("Ana Perez"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn feedback_mail_keeps_the_error_href_and_escapes_html() {
+        let mut values = feedback();
+        values.error_href = Some("https://penpot.example/#/dashboard?<x>");
+        values.content = "<script>alert(1)</script>";
+        let email = render_feedback(&values);
+        assert!(email
+            .text
+            .contains("HREF: https://penpot.example/#/dashboard?<x>"));
+        assert!(email.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!email.html.contains("<script>"));
     }
 }

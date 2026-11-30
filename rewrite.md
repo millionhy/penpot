@@ -6031,6 +6031,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.195 本轮（2026-12-01，第一百九十四批：backend-rust M97 send-user-feedback）
+
+- 目标：补反馈表单的后端，让 `user-feedback` flag 下的“发送反馈”可用。
+- mailer：内嵌 `app/email/feedback` 三件套，新增 `FeedbackEmail` 与
+  `render_feedback`；模板引擎接受 `{% endif -%}` 的 trim 标记，模板里的
+  `profile.*` 以扁平键传入。`linebreaks-br` 未实现，HTML 正文保留原始
+  换行。
+- rpc：新增 `FeedbackCommands`。命令要求会话，flag 关闭回
+  `restriction/feedback-disabled`；按 schema 校验 `subject`（≤500）、
+  `content`（≤2500）、`error-href`（≤2500）与 `error-report`（≤1 MiB，
+  UTF-16 计数），`type` 缺省为 `not-specified`。读 profile 后渲染邮件，
+  `to` 取 `user-feedback-destination`，`reply-to` 为报告人邮箱，错误
+  报告作 `error-report.txt` 附件。
+- pg：`PgFeedbackMailQueue` 在一个事务里插入 `sendmail` 任务（优先级
+  200、最多重试 4 次），与 `app.email/send!` 一致。
+- config：`user-feedback-destination` 从待接入表提升为已知键。
+- server：按 `user-feedback` flag 与目标地址装配，启动横幅补一行。
+- 测试：mailer 2 条、rpc 6 条（入队与邮件字段、缺省类型、flag 关闭、
+  profile 缺失、字段超限、未登录）；
+  `cargo test -p rpc --test feedback` 6 条通过；workspace 1010 passed +
+  66 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：未接 legacy `feedback-destination` 回退（`schema:config` 无
+  此键）、`linebreaks-br` 与反馈限流；未跑 SMTP/PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.194 本轮（2026-12-01，第一百九十三批：backend-rust M96 get-current-mcp-token）
 
 - 目标：补弃用的 `get-current-mcp-token`，让旧版集成页仍能取回

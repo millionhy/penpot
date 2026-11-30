@@ -32,10 +32,10 @@ use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
-    PgEmailChangeStore, PgFileCreateStore, PgFileStore, PgInvitationStore, PgProfileSettingsStore,
-    PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator,
-    PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore,
-    PgWebhookSettingsStore,
+    PgEmailChangeStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgInvitationStore,
+    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore,
+    PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore,
+    PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -44,6 +44,7 @@ use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::environment::EnvironmentCommands;
+use rpc::commands::feedback::FeedbackCommands;
 use rpc::commands::file_create::CreateFileCommands;
 use rpc::commands::files::{
     FileBlobStore, FileCommands, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
@@ -147,6 +148,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
         login_enabled: flags.contains("login") || flags.contains("login-with-password"),
         lockout: account_lockout,
     }
+    .register(&mut registry);
+
+    FeedbackCommands::new(
+        profiles.clone(),
+        Arc::new(PgFeedbackMailQueue::new(database.clone())),
+        config.tenant(),
+    )
+    .with_enabled(flags.contains("user-feedback"))
+    .with_destination(config.str("user-feedback-destination").map(str::to_owned))
     .register(&mut registry);
 
     rpc::commands::sso::SsoCommands::new(profiles).register(&mut registry);
@@ -874,6 +884,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/update-profile-password");
     println!("  POST /api/main/methods/update-profile-notifications");
     println!("  POST /api/main/methods/update-profile-props");
+    println!("  POST /api/main/methods/send-user-feedback");
     println!("  POST /api/main/methods/request-email-change");
     println!("  GET  /api/main/methods/get-access-tokens");
     println!("  GET  /api/main/methods/get-current-mcp-token");

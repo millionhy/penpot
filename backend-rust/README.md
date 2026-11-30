@@ -142,7 +142,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   证书走平台信任库，认证支持 AUTH PLAIN/LOGIN，命令做点填充，回复有单行/总长
   上限与 30s 超时。`SmtpTransport` 可替换，`SmtpMailer` 实现 `worker::Mailer`。
   mailer 37 条测试 + 1 条 live `#[ignore]`；workspace 459 条通过 + 27 ignored。
-  live SMTP 与模板工厂仍待 devenv。
+  live SMTP 与模板工厂仍待 devenv。M97 补了 `feedback` 模板与
+  `send-user-feedback`：`user-feedback` flag 控制开关，
+  `user-feedback-destination` 作收件人，`reply-to` 取报告人邮箱，
+  `error-report.txt` 作附件。
 - M18 已有：登录纵切。`crates/password` 校验 buddy 写的六段 `argon2id`
   （参数随行读取、常量时间比较，带内存/迭代/并行度/盐长上限）；
   `crates/rpc/src/commands/auth.rs` 按 active → blocked → no-password → 哈希的

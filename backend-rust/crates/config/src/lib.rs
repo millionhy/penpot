@@ -435,6 +435,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: true,
     },
     KeySpec {
+        name: "user-feedback-destination",
+        kind: ValueKind::Str,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "worker-default-parallelism",
         kind: ValueKind::Int,
         default: None,

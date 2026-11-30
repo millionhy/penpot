@@ -120,7 +120,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "storage-metadata-as-json",
     "urepl-host",
     "urepl-port",
-    "user-feedback-destination",
 ];
 
 /// How a `PENPOT_*` key name relates to this crate.
