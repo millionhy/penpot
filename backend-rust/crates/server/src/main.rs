@@ -34,7 +34,7 @@ use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::environment::EnvironmentCommands;
-use rpc::commands::files::{FileBlobStore, FileCommands};
+use rpc::commands::files::{FileBlobStore, FileCommands, FileMediaStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
 use rpc::commands::profile::{ProfileCommands, DEFAULT_PROPS_MAX_SIZE};
@@ -53,7 +53,10 @@ use rpc::{
     Registry, TokenResolver,
 };
 use session::{CookiePolicy, Token};
-use storage::{FsStore, S3Config, S3Store, Storage, StorageBackend};
+use storage::{
+    Bucket, Content, FsStore, PutParams, S3Config, S3Store, Storage, StorageBackend,
+    StorageMetadata,
+};
 use transit::Value;
 use uuid::Uuid;
 
@@ -67,6 +70,7 @@ async fn main() {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "explicit command wiring")]
 async fn run() -> Result<(), Box<dyn Error>> {
     let config = Config::from_process_env()?;
     let secret = config
@@ -79,7 +83,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let database = Database::connect(DbOptions::new(database_uri))?;
     db::sqlx::query("SELECT 1").execute(database.pool()).await?;
-    let blob_store = file_blob_store(&config, &database).await?;
+    let storage_blobs = file_blob_store(&config, &database).await?;
+    let blob_store: Arc<dyn FileBlobStore> = storage_blobs.clone();
+    let media_store: Arc<dyn FileMediaStore> = storage_blobs;
 
     let token = Token::new(secret)?;
     let cookie = cookie_policy(&config);
@@ -153,6 +159,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Arc::clone(&projects),
         deletion_delay,
         blob_store,
+        media_store,
     );
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
 
@@ -508,6 +515,7 @@ fn register_file_commands(
     projects: Arc<dyn rpc::commands::projects::ProjectStore>,
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
+    media_store: Arc<dyn FileMediaStore>,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()));
     FileCommands::new(
@@ -517,6 +525,8 @@ fn register_file_commands(
         deletion_delay,
     )
     .with_blob_store(Arc::clone(&blob_store))
+    .with_media_store(media_store)
+    .with_public_uri(config.public_uri())
     .with_enabled_features(config::enabled_features(config.flags()))
     .register(registry);
     let viewer_store: Arc<dyn ViewerStore> = store.clone();
@@ -557,10 +567,33 @@ impl FileBlobStore for StorageFileBlobs {
     }
 }
 
+#[async_trait::async_trait]
+impl FileMediaStore for StorageFileBlobs {
+    async fn put_file_thumbnail(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Uuid, String> {
+        let content = Content::bytes(content);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::FileThumbnail, content_type).with_hash(hash);
+        let params = PutParams::new(content, metadata)
+            .touch(true)
+            .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
+    }
+}
+
 async fn file_blob_store(
     config: &Config,
     database: &Database,
-) -> Result<Arc<dyn FileBlobStore>, Box<dyn Error>> {
+) -> Result<Arc<StorageFileBlobs>, Box<dyn Error>> {
     let backend_name = config.objects_storage_backend();
     let default_backend = StorageBackend::from_name(backend_name).ok_or_else(|| {
         IoError::new(

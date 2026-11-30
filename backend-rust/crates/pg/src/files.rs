@@ -158,6 +158,31 @@ RETURNING media_id";
 const SQL_TOUCH_STORAGE_OBJECTS: &str =
     "UPDATE storage_object SET touched_at = now() WHERE id = ANY($1::uuid[])";
 
+/// `create-file-thumbnail` includes soft-deleted files, like
+/// `get-file :include-deleted? true`.
+const SQL_FILE_EXISTS: &str = "SELECT 1 FROM file WHERE id = $1";
+
+/// `db/get* :file-thumbnail` with `::db/remove-deleted false` and
+/// `::sql/for-update true` (M60).
+const SQL_FILE_THUMBNAIL_FOR_UPDATE: &str =
+    "SELECT media_id FROM file_thumbnail WHERE file_id = $1 AND revn = $2 FOR UPDATE";
+
+/// `create-file-thumbnail` insert-or-update. `deleted_at` follows the file.
+const SQL_UPSERT_FILE_THUMBNAIL: &str = "INSERT INTO file_thumbnail \
+        (file_id, revn, created_at, updated_at, deleted_at, props, media_id) \
+ SELECT f.id, $2, \
+        to_timestamp($3::bigint::double precision / 1000.0), \
+        to_timestamp($3::bigint::double precision / 1000.0), \
+        f.deleted_at, '{}'::jsonb, $4 \
+   FROM file AS f \
+  WHERE f.id = $1 \
+ ON CONFLICT (file_id, revn) DO UPDATE \
+    SET media_id = EXCLUDED.media_id, \
+        updated_at = EXCLUDED.updated_at, \
+        deleted_at = EXCLUDED.deleted_at, \
+        props = EXCLUDED.props \
+ RETURNING file_id";
+
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
@@ -690,6 +715,56 @@ impl FileStore for PgFileStore {
         }
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(media_ids)
+    }
+
+    async fn upsert_file_thumbnail(
+        &self,
+        file_id: Uuid,
+        revn: i64,
+        media_id: Uuid,
+        now_ms: i64,
+    ) -> Result<Option<()>, Cause> {
+        let mut tx = self.database.begin().await?;
+        let file = sqlx::query(SQL_FILE_EXISTS)
+            .bind(file_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if file.is_none() {
+            tx.commit().await.map_err(db::map_sqlx)?;
+            return Ok(None);
+        }
+
+        let existing = sqlx::query(SQL_FILE_THUMBNAIL_FOR_UPDATE)
+            .bind(file_id)
+            .bind(revn)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if let Some(row) = existing {
+            let previous: Option<Uuid> = row.try_get("media_id").map_err(db::map_sqlx)?;
+            match previous {
+                Some(previous) if previous != media_id => {
+                    sqlx::query(SQL_TOUCH_STORAGE_OBJECTS)
+                        .bind(vec![previous])
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db::map_sqlx)?;
+                }
+                Some(_) | None => {}
+            }
+        }
+
+        sqlx::query(SQL_UPSERT_FILE_THUMBNAIL)
+            .bind(file_id)
+            .bind(revn)
+            .bind(now_ms)
+            .bind(media_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(Some(()))
     }
 
     async fn file_fragment(

@@ -579,8 +579,8 @@ M5 起依赖 `aws-sdk-s3 1.123` / `aws-config 1.8`，二者声明 Rust 1.91，�
   GL `gpu_state`），要先抽平台无关 core，且需要 file-data 解码 → 暂缓。
 - **file data blob**：`file.data` / `file_data.data` 是 **Fressian v4/v5**（`app.common.fressian`，JVM 专有，
   Rust 无实现）。本阶段不读不写，也不引入 `fressian`/`lz4`/`zstd` 依赖。
-  因此 `add-file-transient-changes`、binfile 导入导出、files 写路径、thumbnails 生成、nitrate
-  一律列为永久排除。
+  因此 `add-file-transient-changes`、binfile 导入导出、`update-file` 写路径、缩略图渲染生成、nitrate
+  一律列为永久排除。缩略图的读取、上传存储与元数据写入（M56–M60）不在排除范围内。
 
 ## 认证说明
 

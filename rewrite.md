@@ -5357,6 +5357,41 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.158 本轮（2026-11-30，第一百五十七批：backend-rust M60 文件缩略图写入）
+
+- 目标：补 `create-file-thumbnail`，把仪表盘生成的缩略图真正写进对象存储
+  并落到 `file_thumbnail`，为前端 `thumbnail-persist.ts` 的
+  `cmdUpload("create-file-thumbnail", …)` 提供后端。
+- 参数：`file-id`（uuid）、`revn`（int）、`media`（multipart upload）。
+  `media` 必须是 `{filename,size,mtype,path}`，`mtype` 限
+  `image/jpeg`、`image/png`、`image/webp`、`image/gif`、`image/svg+xml`，
+  `size` 上限默认 30 MiB（`media-max-file-size`）。类型不符回
+  `validation/media-type-not-allowed`，超限回
+  `restriction/media-max-file-size-reached`。
+- 权限与写库：先查文件编辑关系，非编辑者回 `object-not-found`。存储用
+  `Bucket::FileThumbnail`，BLAKE2b-256 内容哈希 + 去重 + `touched_at`。
+  PG 事务先确认文件行存在（含软删文件），`FOR UPDATE` 取
+  `(file-id, revn)` 旧行；`media_id` 变化时 touch 旧 `storage_object`，
+  再执行 `INSERT … ON CONFLICT DO UPDATE`，`deleted_at` 跟随文件的
+  删除标记，`props` 写 `{}`，`updated_at` 用命令时钟。
+- 应答：`{id: <media-id>, uri: "<public-uri>/assets/by-id/<media-id>"}`。
+- 接线：`FileStore` 增加 `upsert_file_thumbnail`；新增
+  `FileMediaStore::put_file_thumbnail`，`server` 用
+  `Storage<PgStorageRepository>` 实现，`FileCommands` 增加
+  `with_media_store`/`with_public_uri`/`with_media_max_file_size`。
+- 测试：rpc 2 条（multipart 成功路径，校验存储字节、mtype、upsert 参数
+  与应答 URI；非法 mtype、超限、只读成员三条拒绝）；`live` 新增 1 条
+  `#[ignore]` 用例（首插、同 revn 替换并 touch 旧媒体、软删文件后新 revn
+  继承 `deleted_at`、缺文件回 `None`）。workspace 850 passed + 53
+  ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：参考实现的 `:props` 参数没有进入线 schema（闭合参数表），
+  当前固定写 `{}`；climit、重试与审计未接；multipart 仍是一次性解析且
+  路由 body 上限 16 MiB，小于媒体的 30 MiB 上限；哈希从内存字节现算，
+  没有临时文件预计算路径。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

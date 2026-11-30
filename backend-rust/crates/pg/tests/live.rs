@@ -1738,6 +1738,172 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
 
 #[tokio::test]
 #[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end thumbnail upsert")]
+async fn file_thumbnail_upsert_replaces_media_and_follows_the_file() {
+    let database = database();
+    let profile = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let first_media = Uuid::new_v4();
+    let second_media = Uuid::new_v4();
+    let now_ms = 1_700_000_000_000_i64;
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, password, fullname) \
+         VALUES ($1, $2, '!', 'rust-live-thumbnail')",
+    )
+    .bind(profile)
+    .bind(format!("rust-live-{profile}@example.invalid"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-thumbnail')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'thumbnails')")
+        .bind(project)
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, revn, vern) VALUES ($1, $2, 'grid', 1, 1)",
+    )
+    .bind(file)
+    .bind(project)
+    .execute(database.pool())
+    .await
+    .expect("insert file");
+    for media in [first_media, second_media] {
+        sqlx::query("INSERT INTO storage_object (id, backend) VALUES ($1, 'fs')")
+            .bind(media)
+            .execute(database.pool())
+            .await
+            .expect("insert storage object");
+    }
+
+    let store = PgFileStore::new(database.clone());
+    assert!(store
+        .upsert_file_thumbnail(file, 3, first_media, now_ms)
+        .await
+        .expect("insert thumbnail")
+        .is_some());
+    let row = sqlx::query(
+        "SELECT media_id, props::text AS props, deleted_at IS NOT NULL AS has_deleted, \
+                (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms \
+           FROM file_thumbnail WHERE file_id = $1 AND revn = 3",
+    )
+    .bind(file)
+    .fetch_one(database.pool())
+    .await
+    .expect("read thumbnail");
+    assert_eq!(
+        row.try_get::<Option<Uuid>, _>("media_id")
+            .expect("media id"),
+        Some(first_media)
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("props").expect("props"),
+        Some("{}".to_owned())
+    );
+    assert!(!row.try_get::<bool, _>("has_deleted").expect("deleted at"));
+    assert_eq!(
+        row.try_get::<i64, _>("updated_at_ms").expect("updated at"),
+        now_ms
+    );
+
+    assert!(store
+        .upsert_file_thumbnail(file, 3, second_media, now_ms + 1_000)
+        .await
+        .expect("replace thumbnail")
+        .is_some());
+    let replaced: Option<Uuid> =
+        sqlx::query_scalar("SELECT media_id FROM file_thumbnail WHERE file_id = $1 AND revn = 3")
+            .bind(file)
+            .fetch_one(database.pool())
+            .await
+            .expect("replaced media");
+    assert_eq!(replaced, Some(second_media));
+    let first_touched: bool =
+        sqlx::query_scalar("SELECT touched_at IS NOT NULL FROM storage_object WHERE id = $1")
+            .bind(first_media)
+            .fetch_one(database.pool())
+            .await
+            .expect("first touched");
+    assert!(first_touched, "the replaced media object must be touched");
+
+    sqlx::query(
+        "UPDATE file SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
+          WHERE id = $1",
+    )
+    .bind(file)
+    .bind(now_ms + 2_000)
+    .execute(database.pool())
+    .await
+    .expect("soft-delete file");
+    assert!(store
+        .upsert_file_thumbnail(file, 4, second_media, now_ms + 3_000)
+        .await
+        .expect("deleted file thumbnail")
+        .is_some());
+    let deleted: bool = sqlx::query_scalar(
+        "SELECT deleted_at IS NOT NULL FROM file_thumbnail WHERE file_id = $1 AND revn = 4",
+    )
+    .bind(file)
+    .fetch_one(database.pool())
+    .await
+    .expect("deleted thumbnail");
+    assert!(deleted, "the thumbnail follows the file tombstone");
+    assert!(store
+        .upsert_file_thumbnail(Uuid::new_v4(), 1, second_media, now_ms)
+        .await
+        .expect("missing file")
+        .is_none());
+
+    let mut tx = database.begin().await.expect("cleanup transaction");
+    sqlx::query("SET LOCAL rules.deletion_protection = 'off'")
+        .execute(&mut *tx)
+        .await
+        .expect("lift deletion protection");
+    sqlx::query("DELETE FROM file_thumbnail WHERE file_id = $1")
+        .bind(file)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup thumbnails");
+    sqlx::query("DELETE FROM file WHERE id = $1")
+        .bind(file)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup file");
+    sqlx::query("DELETE FROM project WHERE id = $1")
+        .bind(project)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup project");
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup team");
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(profile)
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup profile");
+    sqlx::query("DELETE FROM storage_object WHERE id = ANY($1)")
+        .bind(vec![first_media, second_media])
+        .execute(&mut *tx)
+        .await
+        .expect("cleanup storage objects");
+    tx.commit().await.expect("cleanup commit");
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
 async fn object_thumbnail_lookup_honours_the_object_id_filter() {
     let database = database();
     let store = PgFileStore::new(database.clone());
