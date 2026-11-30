@@ -460,6 +460,38 @@ impl TeamStore for PgTeamStore {
         Ok(())
     }
 
+    async fn set_team_photo(&self, team_id: Uuid, photo_id: Uuid) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT photo_id FROM team \
+              WHERE id = $1 AND deleted_at IS NULL \
+              FOR UPDATE",
+        )
+        .bind(team_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(not_found());
+        };
+        let previous: Option<Uuid> = row.try_get("photo_id").map_err(db::map_sqlx)?;
+        if let Some(previous) = previous {
+            sqlx::query("UPDATE storage_object SET touched_at = now() WHERE id = $1")
+                .bind(previous)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        sqlx::query("UPDATE team SET photo_id = $2 WHERE id = $1")
+            .bind(team_id)
+            .bind(photo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
     async fn delete_team(
         &self,
         team_id: Uuid,

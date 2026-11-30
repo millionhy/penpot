@@ -2,9 +2,10 @@
 //!
 //! Ports the team mutations and the reads used by the dashboard member and
 //! invitation pages from `app.rpc.commands.teams` and
-//! `app.rpc.commands.teams-invitations`. Invitation creation, invitation
-//! tokens and team photos stay out of this slice because they need email
-//! templates, token issuance and multipart uploads respectively.
+//! `app.rpc.commands.teams-invitations`. Invitation creation and invitation
+//! tokens stay out of this slice because they need email templates and token
+//! issuance. M93 adds `update-team-photo`; the avatar goes through the same
+//! `profile` bucket writer as `update-profile-photo`.
 //!
 //! The organization/Nitrate branches, quotes, broadcasts and audit events are
 //! not ported. Permission failures follow the Clojure commands: object reads
@@ -30,6 +31,8 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
+use super::files::{parse_thumbnail_upload, validate_media_size, DEFAULT_MEDIA_MAX_FILE_SIZE};
+use super::profile::{ProfileMediaStore, PROFILE_PHOTO_TYPES};
 use super::{authentication_required, cause, not_found, params_validation};
 
 /// `schema:team-name` uses `::sm/text` with a maximum of 250 characters.
@@ -244,6 +247,10 @@ pub trait TeamStore: Send + Sync {
 
     async fn rename_team(&self, team_id: Uuid, name: &str) -> Result<(), Cause>;
 
+    /// Lock the team, touch the previous avatar object and store the new
+    /// `photo_id`.
+    async fn set_team_photo(&self, team_id: Uuid, photo_id: Uuid) -> Result<(), Cause>;
+
     /// Soft delete the team and enqueue `delete-object` in one transaction.
     async fn delete_team(
         &self,
@@ -297,6 +304,8 @@ pub struct TeamCommands {
     deletion_delay_ms: i64,
     clock: Clock,
     notifier: Arc<dyn Notifier>,
+    media: Option<Arc<dyn ProfileMediaStore>>,
+    media_max_file_size: usize,
 }
 
 impl TeamCommands {
@@ -308,6 +317,8 @@ impl TeamCommands {
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             clock: Arc::new(system_now_ms),
             notifier: Arc::new(NoopNotifier),
+            media: None,
+            media_max_file_size: DEFAULT_MEDIA_MAX_FILE_SIZE,
         }
     }
 
@@ -324,9 +335,37 @@ impl TeamCommands {
         self
     }
 
+    /// Attach the avatar bucket writer and the `media-max-file-size` cap.
+    #[must_use]
+    pub fn with_media(
+        mut self,
+        media: Arc<dyn ProfileMediaStore>,
+        media_max_file_size: usize,
+    ) -> Self {
+        self.media = Some(media);
+        self.media_max_file_size = media_max_file_size;
+        self
+    }
+
     pub fn register(&self, registry: &mut Registry) {
         self.register_reads(registry);
         self.register_writes(registry);
+        self.register_photo(registry);
+    }
+
+    fn register_photo(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let media = self.media.clone();
+        let media_max_file_size = self.media_max_file_size;
+        registry.register(
+            Command::new("update-team-photo", move |ctx| {
+                update_team_photo(Arc::clone(&store), media.clone(), media_max_file_size, ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required("file", ParamKind::Any),
+            ])),
+        );
     }
 
     fn register_reads(&self, registry: &mut Registry) {
@@ -682,6 +721,58 @@ fn update_team(store: Arc<dyn TeamStore>, ctx: CommandContext) -> HandlerFuture 
         }
         store.rename_team(team_id, &name).await?;
         Ok(CommandResult::empty())
+    })
+}
+
+/// `app.rpc.commands.teams/update-team-photo`: validate the upload, require
+/// team membership and an owner/admin role, then store the 256x256 JPEG in
+/// the `profile` bucket and repoint `team.photo_id`.
+fn update_team_photo(
+    store: Arc<dyn TeamStore>,
+    media: Option<Arc<dyn ProfileMediaStore>>,
+    media_max_file_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let team_id = required_uuid(&ctx, "team-id")?;
+        let upload = parse_thumbnail_upload(ctx.param("file"))?;
+        if !PROFILE_PHOTO_TYPES.contains(&upload.mtype.as_str()) {
+            return Err(cause(
+                "validation",
+                "media-type-not-allowed",
+                Some("the uploaded media type is not allowed"),
+            ));
+        }
+        validate_media_size(&upload, media_max_file_size)?;
+
+        let Some(flags) = store.team_permissions(profile_id, team_id).await? else {
+            return Err(team_does_not_exist());
+        };
+        if !(flags.is_owner || flags.is_admin) {
+            return Err(not_found());
+        }
+        let Some(media) = media else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("team photo storage is not configured"),
+            ));
+        };
+        let thumbnail = crate::media::profile_thumbnail(&upload.bytes, &upload.mtype)?;
+        let photo_id = media.put_profile_photo(thumbnail).await.map_err(|_| {
+            cause(
+                "internal",
+                "media-storage-write-failed",
+                Some("the team photo could not be stored"),
+            )
+        })?;
+        store.set_team_photo(team_id, photo_id).await?;
+
+        let Some(team) = store.team_detail(profile_id, team_id).await? else {
+            return Err(team_does_not_exist());
+        };
+        Ok(CommandResult::ok(team_detail_map(&team)))
     })
 }
 

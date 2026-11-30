@@ -11,6 +11,7 @@ use http_body_util::BodyExt;
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
+use rpc::commands::profile::ProfileMediaStore;
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
     CreatedTeam, MemberTeam, OwnedTeam, TeamCommands, TeamDetail, TeamInfo, TeamInvitationRow,
@@ -37,6 +38,7 @@ const MEMBER: Uuid = Uuid::from_u128(4);
 const FILE: Uuid = Uuid::from_u128(5);
 const NEW_TEAM: Uuid = Uuid::from_u128(6);
 const NEW_PROJECT: Uuid = Uuid::from_u128(7);
+const PHOTO: Uuid = Uuid::from_u128(8);
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -96,6 +98,10 @@ enum Call {
         team_id: Uuid,
         name: String,
     },
+    SetPhoto {
+        team_id: Uuid,
+        photo_id: Uuid,
+    },
     Delete {
         team_id: Uuid,
         deleted_at_ms: i64,
@@ -141,6 +147,7 @@ struct Store {
     stats: TeamStats,
     member_teams: Vec<MemberTeam>,
     owned_teams: Vec<OwnedTeam>,
+    photo: Arc<Mutex<Option<Uuid>>>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -173,6 +180,7 @@ impl Store {
             },
             member_teams: Vec::new(),
             owned_teams: Vec::new(),
+            photo: Arc::new(Mutex::new(None)),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -214,7 +222,7 @@ impl TeamStore for Store {
             name: "Acme".to_owned(),
             is_default: true,
             features: vec!["variants/v1".to_owned()],
-            photo_id: None,
+            photo_id: *self.photo.lock().expect("photo"),
             created_at_ms: NOW,
             modified_at_ms: NOW,
             flags,
@@ -301,6 +309,15 @@ impl TeamStore for Store {
             team_id,
             name: name.to_owned(),
         });
+        Ok(())
+    }
+
+    async fn set_team_photo(&self, team_id: Uuid, photo_id: Uuid) -> Result<(), Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::SetPhoto { team_id, photo_id });
+        *self.photo.lock().expect("photo") = Some(photo_id);
         Ok(())
     }
 
@@ -451,6 +468,18 @@ fn app(store: Store) -> Router {
 }
 
 fn app_with_notifier(store: Store, notifier: Arc<dyn Notifier>) -> Router {
+    app_with(store, notifier, None)
+}
+
+fn app_with_media(store: Store, media: Arc<dyn ProfileMediaStore>) -> Router {
+    app_with(store, Arc::new(NoopNotifier), Some(media))
+}
+
+fn app_with(
+    store: Store,
+    notifier: Arc<dyn Notifier>,
+    media: Option<Arc<dyn ProfileMediaStore>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -464,10 +493,13 @@ fn app_with_notifier(store: Store, notifier: Arc<dyn Notifier>) -> Router {
     }
     .register(&mut registry);
     let store: Arc<dyn TeamStore> = Arc::new(store);
-    TeamCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
+    let mut teams = TeamCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
         .with_clock(Arc::new(|| NOW))
-        .with_notifier(notifier)
-        .register(&mut registry);
+        .with_notifier(notifier);
+    if let Some(media) = media {
+        teams = teams.with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE);
+    }
+    teams.register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -1389,6 +1421,11 @@ async fn team_writes_require_a_session() {
                 (Value::kw("member-id"), Value::Uuid(MEMBER)),
             ]),
         ),
+        post(
+            "/api/main/methods/update-team-photo",
+            None,
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
         get(
             &format!("/api/main/methods/get-team-users?team-id={TEAM}"),
             None,
@@ -1403,6 +1440,160 @@ async fn team_writes_require_a_session() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(code(&body(response).await), Some("authentication-required"));
     }
+}
+
+#[derive(Default)]
+struct Photos {
+    contents: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Photos {
+    fn contents(&self) -> Vec<Vec<u8>> {
+        self.contents.lock().expect("contents").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl ProfileMediaStore for Photos {
+    async fn put_profile_photo(&self, content: Vec<u8>) -> Result<Uuid, String> {
+        self.contents.lock().expect("contents").push(content);
+        Ok(PHOTO)
+    }
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([
+            u8::try_from(x % 256).expect("modulo 256 fits a byte"),
+            u8::try_from(y % 256).expect("modulo 256 fits a byte"),
+            96,
+        ])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    bytes
+}
+
+fn photo_upload(mtype: &str, size: i64, bytes: Vec<u8>) -> Value {
+    Value::map([
+        (Value::kw("filename"), Value::str("logo.png")),
+        (Value::kw("size"), Value::Integer(size)),
+        (Value::kw("mtype"), Value::str(mtype)),
+        (Value::kw("path"), Value::Binary(bytes)),
+    ])
+}
+
+fn team_photo_request(cookie: &str, file: Value) -> Request<Body> {
+    post(
+        "/api/main/methods/update-team-photo",
+        Some(cookie),
+        Value::map([
+            (Value::kw("team-id"), Value::Uuid(TEAM)),
+            (Value::kw("file"), file),
+        ]),
+    )
+}
+
+#[tokio::test]
+async fn update_team_photo_stores_a_square_jpeg_and_returns_the_team() {
+    let photos = Arc::new(Photos::default());
+    let store = Store::owner();
+    let calls = Arc::clone(&store.calls);
+    let router = app_with_media(store, photos.clone());
+    let cookie = login_cookie(&router).await;
+    let bytes = png(320, 240);
+    let size = i64::try_from(bytes.len()).expect("size");
+
+    let response = send(
+        &router,
+        team_photo_request(&cookie, photo_upload("image/png", size, bytes)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let team = body(response).await;
+    assert!(matches!(team.get_kw("photo-id"), Some(Value::Uuid(id)) if *id == PHOTO));
+
+    assert_eq!(
+        calls.lock().expect("calls").clone(),
+        vec![Call::SetPhoto {
+            team_id: TEAM,
+            photo_id: PHOTO,
+        }]
+    );
+    let contents = photos.contents();
+    assert_eq!(contents.len(), 1);
+    let decoded = image::load_from_memory_with_format(&contents[0], image::ImageFormat::Jpeg)
+        .expect("jpeg avatar");
+    assert_eq!((decoded.width(), decoded.height()), (256, 256));
+}
+
+#[tokio::test]
+async fn update_team_photo_needs_an_admin_role() {
+    let photos = Arc::new(Photos::default());
+    let mut store = Store::owner();
+    store.flags = Some(RoleFlags {
+        is_owner: false,
+        is_admin: false,
+        can_edit: true,
+    });
+    let calls = Arc::clone(&store.calls);
+    let router = app_with_media(store, photos.clone());
+    let cookie = login_cookie(&router).await;
+    let bytes = png(16, 16);
+    let size = i64::try_from(bytes.len()).expect("size");
+
+    let response = send(
+        &router,
+        team_photo_request(&cookie, photo_upload("image/png", size, bytes)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(calls.lock().expect("calls").is_empty());
+    assert!(photos.contents().is_empty());
+}
+
+#[tokio::test]
+async fn update_team_photo_rejects_other_media_types() {
+    let photos = Arc::new(Photos::default());
+    let store = Store::owner();
+    let calls = Arc::clone(&store.calls);
+    let router = app_with_media(store, photos.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        team_photo_request(&cookie, photo_upload("image/gif", 4, b"GIF;".to_vec())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("media-type-not-allowed"));
+    assert!(calls.lock().expect("calls").is_empty());
+    assert!(photos.contents().is_empty());
+}
+
+#[tokio::test]
+async fn update_team_photo_needs_a_configured_media_store() {
+    let router = app(Store::owner());
+    let cookie = login_cookie(&router).await;
+    let bytes = png(16, 16);
+    let size = i64::try_from(bytes.len()).expect("size");
+
+    let response = send(
+        &router,
+        team_photo_request(&cookie, photo_upload("image/png", size, bytes)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("media-storage-unsupported")
+    );
 }
 
 #[tokio::test]

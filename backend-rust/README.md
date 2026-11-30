@@ -247,7 +247,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `delete-object` 任务同事务。成员角色、移出、离开（唯一 owner 转移）、
   邀请改角色与删除都按 Clojure 的错误码实现。rpc 18 条 + pg live 1 条；
   workspace 583 passed + 36 ignored。已知偏差：邀请创建/token/邮件、
-  团队照片、组织/Nitrate 分支、配额与 broadcast 未接。
+  组织/Nitrate 分支、配额与 broadcast 未接（M93 补齐了 `update-team-photo`，
+  头像复用 `profile` 桶写入器）。
 - M29 已有：团队邀请创建、邀请 token 与邀请邮件。
   `create-team-invitations` 兼容 `emails + role` 与
   `invitations: [{email, role}]` 两种参数（互斥），仅 owner/admin 可写，

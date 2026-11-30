@@ -134,6 +134,8 @@
 
 | 阶段 B（M92） | **M92 ✅（2026-12-01）**：`move-files` 跨团队。目标与所有源项目编辑权限通过后，取首个源项目团队比较两侧 features（复用 `check_teams_compatibility`），再按目标团队启用集逐文件 `check_file_features`；去掉 `cross-team-move-unsupported`。`FileStore` 新增 `file_features`，按 `sql:get-files` 口径读 `file.features`。rpc 新增 2 条、改写 1 条测试；move_files 7 条通过；workspace 985 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.190。已知偏差：审计/webhook 未接，未跑 PG live |
 
+| 阶段 B（M93） | **M93 ✅（2026-12-01）**：`update-team-photo`。`TeamCommands` 新增 `with_media`；命令校验 JPEG/PNG/WebP 与大小，要求成员身份（`team-does-not-exist`）与 owner/admin（`object-not-found`），复用资料头像的 256x256 JPEG 生成器写 `profile` 桶，成功回完整团队 map。PG 锁团队、touch 旧对象再写 `photo_id`。rpc 4 条新测试；workspace 989 passed + 66 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.191。已知偏差：先验权限再写桶，审计/webhook 未接，未跑 PG live |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |

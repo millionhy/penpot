@@ -1458,6 +1458,10 @@ M92 补了 `move-files` 的跨团队分支：目标与源项目编辑权限通�
 取首个源项目团队比较两侧 features，再按目标团队启用集逐文件校验
 features；任一不兼容直接拒绝，去掉原
 `cross-team-move-unsupported`。下一步盘工作区剩余命令缺口。
+M93 补了 `update-team-photo`：复用资料头像的 256x256 JPEG 生成器
+与 `profile` 桶写入器；成员身份缺失回 `team-does-not-exist`，
+非 owner/admin 回 `object-not-found`；PG 事务锁团队、touch 旧对象
+再写 `photo_id`。下一步补 `duplicate-project` 与 `duplicate-file`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

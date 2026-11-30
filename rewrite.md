@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.191 本轮（2026-12-01，第一百九十批：backend-rust M93 update-team-photo）
+
+- 目标：补 `update-team-photo`，让团队设置页可以换头像。
+- rpc：`TeamCommands` 新增 `with_media` 与独立注册函数。命令先
+  `parse_thumbnail_upload`，只收 JPEG/PNG/WebP 并校验
+  `media-max-file-size`；随后按 `get-team` 口径要求成员身份
+  （非成员回 `not-found/team-does-not-exist`），再按
+  `check-admin-permissions!` 要求 owner/admin（否则回
+  `not-found/object-not-found`）。缩略图走与资料头像相同的
+  256x256 JPEG 生成器，写进 `profile` 桶；成功后重读团队行并回
+  完整团队 map。
+- PG：`TeamStore::set_team_photo` 在一个事务里锁团队行，touch
+  旧 `photo_id` 对象再写新值。
+- server：团队命令装配同一个 `StorageFileBlobs` 媒体写入器。
+- 测试：rpc 新增 4 条（成功上传并回 256x256 JPEG、非 admin、
+  媒体类型、未配媒体仓）；目标测试 4 条通过；workspace 989 passed
+  + 66 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：上传对象在 admin 检查前后次序上有意收紧（先验权限再
+  写桶，避免留下孤儿对象）；审计事件与 webhook 未接；未跑 PG live。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.190 本轮（2026-12-01，第一百八十九批：backend-rust M92 move-files 跨团队）
 
 - 目标：移除 `move-files` 的跨团队临时限制，补齐团队与文件特性

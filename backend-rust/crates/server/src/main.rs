@@ -176,6 +176,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         &config,
         deletion_delay,
         Arc::clone(&bus),
+        Arc::clone(&profile_media),
     );
     register_invitation_commands(&mut registry, &database, &config, token.clone());
     register_registration_commands(
@@ -595,12 +596,14 @@ fn register_team_commands(
     config: &Config,
     deletion_delay: std::time::Duration,
     bus: Arc<dyn ws::RedisBus>,
+    media: Arc<dyn ProfileMediaStore>,
 ) {
     TeamCommands::new(
         Arc::new(PgTeamStore::new(database.clone())),
         config.tenant(),
         deletion_delay,
     )
+    .with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE)
     .with_notifier(Arc::new(ws_runtime::BusNotifier::new(bus)))
     .register(registry);
 }
@@ -880,6 +883,7 @@ fn print_routes() {
     println!("  GET  /api/main/methods/get-team-invitations");
     println!("  POST /api/main/methods/create-team");
     println!("  POST /api/main/methods/update-team");
+    println!("  POST /api/main/methods/update-team-photo");
     println!("  POST /api/main/methods/delete-team");
     println!("  POST /api/main/methods/update-team-member-role");
     println!("  POST /api/main/methods/delete-team-member");
