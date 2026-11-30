@@ -302,6 +302,13 @@ pub trait FileStore: Send + Sync {
         object_ids: &[String],
     ) -> Result<BTreeMap<String, Uuid>, Cause>;
 
+    /// Active object thumbnails of one file, optionally limited to one tag.
+    async fn file_object_thumbnails_by_tag(
+        &self,
+        file_id: Uuid,
+        tag: Option<&str>,
+    ) -> Result<BTreeMap<String, Uuid>, Cause>;
+
     /// One live `file_data` fragment row.
     async fn file_fragment(
         &self,
@@ -511,7 +518,42 @@ impl FileCommands {
         );
     }
 
+    /// The two thumbnail reads (M56/M57).
+    fn register_thumbnail_reads(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let blob_store = self.blob_store.clone();
+        let enabled_features = self.enabled_features.clone();
+        registry.register(
+            Command::new("get-file-data-for-thumbnail", move |ctx| {
+                get_file_data_for_thumbnail(
+                    Arc::clone(&store),
+                    blob_store.clone(),
+                    enabled_features.clone(),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::optional("revn", ParamKind::Int),
+                ParamSpec::optional("strip-frames-with-thumbnails", ParamKind::Bool),
+            ])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-file-object-thumbnails", move |ctx| {
+                get_file_object_thumbnails(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("file-id", ParamKind::Uuid),
+                ParamSpec::optional("tag", ParamKind::Str),
+            ])),
+        );
+    }
+
     fn register_file_reads(&self, registry: &mut Registry) {
+        self.register_thumbnail_reads(registry);
+
         let store = Arc::clone(&self.store);
         let blob_store = self.blob_store.clone();
         let enabled_features = self.enabled_features.clone();
@@ -561,25 +603,6 @@ impl FileCommands {
                 ParamSpec::optional("share-id", ParamKind::Uuid),
                 ParamSpec::optional("object-id", ParamKind::Any),
                 ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
-            ])),
-        );
-
-        let store = Arc::clone(&self.store);
-        let blob_store = self.blob_store.clone();
-        let enabled_features = self.enabled_features.clone();
-        registry.register(
-            Command::new("get-file-data-for-thumbnail", move |ctx| {
-                get_file_data_for_thumbnail(
-                    Arc::clone(&store),
-                    blob_store.clone(),
-                    enabled_features.clone(),
-                    ctx,
-                )
-            })
-            .params(ParamSchema::new([
-                ParamSpec::required("file-id", ParamKind::Uuid),
-                ParamSpec::optional("revn", ParamKind::Int),
-                ParamSpec::optional("strip-frames-with-thumbnails", ParamKind::Bool),
             ])),
         );
 
@@ -1319,6 +1342,29 @@ fn get_file_data_for_thumbnail(
         Ok(CommandResult::ok(thumbnail_response(
             file_id, row.revn, page,
         )))
+    })
+}
+
+/// `::get-file-object-thumbnails`: every active object thumbnail of a file,
+/// optionally narrowed to one tag.
+fn get_file_object_thumbnails(store: Arc<dyn FileStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "file-id")?;
+        let tag = match ctx.param("tag") {
+            None | Some(Value::Nil) => None,
+            Some(Value::Str(tag)) if tag.chars().count() <= 50 => Some(tag.clone()),
+            Some(_) => return Err(params_validation()),
+        };
+        if store.file_permissions(profile_id, file_id).await?.is_none() {
+            return Err(not_found());
+        }
+        let thumbnails = store
+            .file_object_thumbnails_by_tag(file_id, tag.as_deref())
+            .await?;
+        Ok(CommandResult::ok(Value::map(thumbnails.into_iter().map(
+            |(object_id, media_id)| (Value::str(object_id), Value::Uuid(media_id)),
+        ))))
     })
 }
 

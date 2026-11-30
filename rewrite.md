@@ -5292,6 +5292,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.155 本轮（2026-11-30，第一百五十四批：backend-rust M57 对象缩略图列表）
+
+- 目标：补 `get-file-object-thumbnails`，把同一张表按文件（可再按 tag）
+  读成 object-id → media-id 映射，供查看器判断哪些对象已有存量缩略图。
+- 参数：`file-id` 必填、`tag` 可选且 ≤50 字符（超长回
+  `params-validation`）；需登录与文件读关系。
+- 结果：`{object-id: media-id}`；与 Clojure 一样丢弃 `media_id` 为空的行。
+- 接线：`FileStore` 增加 `file_object_thumbnails_by_tag`；PG 侧用
+  `($2::text IS NULL OR tag = $2::text)` 一条 SQL 覆盖有无 tag 两种口径。
+- 测试：rpc 2 条（无 tag/命中 tag/未命中 tag；无关系 404 与超长 tag
+  400）；live 的缩略图 SQL 测试扩展两条断言。workspace 844 passed +
+  52 ignored；fmt 与 clippy（all targets, `-D warnings`）通过。
+- 已知偏差：`media-id` 按 UUID 值返回（参考实现的结果 schema 写成字符串，
+  但该命令在前端没有调用方）。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ## 8. 开发环境备注（本机）
 
 | 工具 | 状态 | 备注 |

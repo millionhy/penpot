@@ -185,6 +185,7 @@ struct Files {
     info: Option<Uuid>,
     bundle: Option<FileBundleRow>,
     object_thumbnails: BTreeMap<String, Uuid>,
+    object_thumbnail_tags: BTreeMap<String, String>,
     fragment: Option<FileFragmentRow>,
     extra_fragments: Arc<BTreeMap<(Uuid, Uuid), FileFragmentRow>>,
     share_links: Vec<(Uuid, Uuid, Vec<Uuid>)>,
@@ -247,6 +248,7 @@ impl Files {
             info: Some(FILE_A),
             bundle: None,
             object_thumbnails: BTreeMap::new(),
+            object_thumbnail_tags: BTreeMap::new(),
             fragment: None,
             extra_fragments: Arc::new(BTreeMap::new()),
             share_links: Vec::new(),
@@ -407,6 +409,25 @@ impl FileStore for Files {
             .object_thumbnails
             .iter()
             .filter(|(object_id, _)| object_ids.iter().any(|id| id == *object_id))
+            .map(|(object_id, media_id)| (object_id.clone(), *media_id))
+            .collect())
+    }
+
+    async fn file_object_thumbnails_by_tag(
+        &self,
+        _file_id: Uuid,
+        tag: Option<&str>,
+    ) -> Result<BTreeMap<String, Uuid>, Cause> {
+        Ok(self
+            .object_thumbnails
+            .iter()
+            .filter(|(object_id, _)| {
+                tag.is_none_or(|tag| {
+                    self.object_thumbnail_tags
+                        .get(*object_id)
+                        .is_some_and(|object_tag| object_tag == tag)
+                })
+            })
             .map(|(object_id, media_id)| (object_id.clone(), *media_id))
             .collect())
     }
@@ -3153,6 +3174,122 @@ async fn thumbnail_data_accepts_revn_and_rejects_unknown_params() {
             "/api/main/methods/get-file-data-for-thumbnail",
             Some(&cookie),
             page_params([(Value::kw("unknown"), Value::Bool(true))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+}
+
+#[tokio::test]
+async fn object_thumbnails_answer_the_optional_tag_filter() {
+    let frame = Uuid::from_u128(360);
+    let icon = Uuid::from_u128(361);
+    let frame_media = Uuid::from_u128(362);
+    let icon_media = Uuid::from_u128(363);
+    let frame_id = format!("{FILE_A}/page/{frame}/frame");
+    let icon_id = format!("{FILE_A}/page/{icon}/icon");
+    let mut files = Files::editor();
+    files.object_thumbnails = BTreeMap::from([
+        (frame_id.clone(), frame_media),
+        (icon_id.clone(), icon_media),
+    ]);
+    files.object_thumbnail_tags = BTreeMap::from([
+        (frame_id.clone(), "frame".to_owned()),
+        (icon_id.clone(), "icon".to_owned()),
+    ]);
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-object-thumbnails",
+            Some(&cookie),
+            page_params([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let thumbnails = body(response)
+        .await
+        .as_map()
+        .cloned()
+        .expect("thumbnail map");
+    assert_eq!(thumbnails.len(), 2);
+    assert_eq!(
+        thumbnails
+            .get(&Value::str(frame_id))
+            .and_then(Value::as_uuid),
+        Some(frame_media)
+    );
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-object-thumbnails",
+            Some(&cookie),
+            page_params([(Value::kw("tag"), Value::str("icon"))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let thumbnails = body(response)
+        .await
+        .as_map()
+        .cloned()
+        .expect("thumbnail map");
+    assert_eq!(thumbnails.len(), 1);
+    assert_eq!(
+        thumbnails
+            .get(&Value::str(icon_id))
+            .and_then(Value::as_uuid),
+        Some(icon_media)
+    );
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-object-thumbnails",
+            Some(&cookie),
+            page_params([(Value::kw("tag"), Value::str("missing"))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body(response).await.as_map().is_some_and(Map::is_empty));
+}
+
+#[tokio::test]
+async fn object_thumbnails_require_a_relation_and_a_short_tag() {
+    let mut files = Files::editor();
+    files.permissions = None;
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-object-thumbnails",
+            Some(&cookie),
+            page_params([]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let mut files = Files::editor();
+    files.object_thumbnails = BTreeMap::from([(
+        format!("{FILE_A}/page/{}/frame", Uuid::from_u128(370)),
+        Uuid::from_u128(371),
+    )]);
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-object-thumbnails",
+            Some(&cookie),
+            page_params([(Value::kw("tag"), Value::str("x".repeat(51)))]),
         ),
     )
     .await;

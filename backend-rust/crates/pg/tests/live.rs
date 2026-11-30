@@ -1760,6 +1760,16 @@ async fn object_thumbnail_lookup_honours_the_object_id_filter() {
         .await
         .expect("empty object id list")
         .is_empty());
+    assert!(store
+        .file_object_thumbnails_by_tag(file, None)
+        .await
+        .expect("every object thumbnail")
+        .is_empty());
+    assert!(store
+        .file_object_thumbnails_by_tag(file, Some("frame"))
+        .await
+        .expect("tagged object thumbnails")
+        .is_empty());
     database.close().await;
 }
 

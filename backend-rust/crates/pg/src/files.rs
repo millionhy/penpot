@@ -131,6 +131,13 @@ const SQL_FILE_OBJECT_THUMBNAILS: &str = "SELECT object_id, media_id \
     AND object_id = ANY($2) \
     AND deleted_at IS NULL";
 
+/// `get-object-thumbnails`, with an optional tag filter (M57).
+const SQL_FILE_OBJECT_THUMBNAILS_BY_TAG: &str = "SELECT object_id, media_id \
+   FROM file_tagged_object_thumbnail \
+  WHERE file_id = $1 \
+    AND ($2::text IS NULL OR tag = $2::text) \
+    AND deleted_at IS NULL";
+
 /// One `file_data` pointer fragment.
 const SQL_FILE_FRAGMENT: &str = "SELECT id, file_id, \
         (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
@@ -559,6 +566,28 @@ impl FileStore for PgFileStore {
         let rows = sqlx::query(SQL_FILE_OBJECT_THUMBNAILS)
             .bind(file_id)
             .bind(object_ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let mut thumbnails = BTreeMap::new();
+        for row in rows {
+            let object_id: String = row.try_get("object_id").map_err(db::map_sqlx)?;
+            let media_id: Option<Uuid> = row.try_get("media_id").map_err(db::map_sqlx)?;
+            if let Some(media_id) = media_id {
+                thumbnails.insert(object_id, media_id);
+            }
+        }
+        Ok(thumbnails)
+    }
+
+    async fn file_object_thumbnails_by_tag(
+        &self,
+        file_id: Uuid,
+        tag: Option<&str>,
+    ) -> Result<BTreeMap<String, Uuid>, Cause> {
+        let rows = sqlx::query(SQL_FILE_OBJECT_THUMBNAILS_BY_TAG)
+            .bind(file_id)
+            .bind(tag)
             .fetch_all(self.database.pool())
             .await
             .map_err(db::map_sqlx)?;
