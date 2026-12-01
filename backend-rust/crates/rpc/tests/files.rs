@@ -32,7 +32,9 @@ use rpc::commands::snapshots::{
     NewSnapshot, RestoreSnapshot, SnapshotBundleRow, SnapshotCommands, SnapshotCounts, SnapshotRef,
     SnapshotRow, SnapshotStore,
 };
+use rpc::commands::update_file::UpdateFileCommands;
 use rpc::errors::Cause;
+use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore};
 use rpc::notify::{NoopNotifier, Notifier};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -341,6 +343,30 @@ struct Files {
 #[derive(Clone, Default)]
 struct Blobs {
     rows: Arc<BTreeMap<Uuid, Vec<u8>>>,
+}
+
+/// Records `update-file` writes and answers the pre-commit revision.
+#[derive(Clone, Default)]
+struct Updates {
+    calls: Arc<Mutex<Vec<FileUpdateInput>>>,
+    revn: i64,
+}
+
+impl Updates {
+    fn calls(&self) -> Vec<FileUpdateInput> {
+        self.calls.lock().expect("update calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl FileUpdateStore for Updates {
+    async fn write_update(&self, input: FileUpdateInput) -> Result<FileUpdateResult, Cause> {
+        self.calls.lock().expect("update calls").push(input);
+        Ok(FileUpdateResult {
+            revn: self.revn,
+            lagged: Vec::new(),
+        })
+    }
 }
 
 impl Blobs {
@@ -1604,6 +1630,7 @@ fn app_with_notifier(files: Files, projects: Projects, notifier: Arc<dyn Notifie
         "http://localhost:3449",
         rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
         notifier,
+        Updates::default(),
     )
 }
 
@@ -1679,6 +1706,7 @@ fn app_with_media_and_fetch(
         public_uri,
         media_max_file_size,
         Arc::new(NoopNotifier),
+        Updates::default(),
     )
 }
 
@@ -1693,6 +1721,7 @@ fn app_full(
     public_uri: &str,
     media_max_file_size: usize,
     notifier: Arc<dyn Notifier>,
+    updates: Updates,
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -1747,6 +1776,11 @@ fn app_full(
         files = files.with_image_transport(fetch);
     }
     files.register(&mut registry);
+    UpdateFileCommands::new(file_store.clone(), Arc::new(updates))
+        .with_enabled_features(enabled_features.clone())
+        .with_notifier(Arc::clone(&notifier))
+        .with_clock(Arc::new(|| NOW))
+        .register(&mut registry);
     CreateFileCommands::new(create_store, Arc::clone(&projects), enabled_features)
         .with_clock(Arc::new(|| NOW))
         .register(&mut registry);
@@ -3907,6 +3941,318 @@ async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+fn app_with_update(files: Files, updates: Updates, notifier: Arc<dyn Notifier>) -> Router {
+    app_full(
+        files,
+        Projects::same_team(),
+        None,
+        None,
+        None,
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+        notifier,
+        updates,
+    )
+}
+
+fn update_params(revn: i64, vern: i64, changes: Value) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (Value::kw("session-id"), Value::Uuid(SESSION)),
+        (Value::kw("revn"), Value::Integer(revn)),
+        (Value::kw("vern"), Value::Integer(vern)),
+        (Value::kw("changes"), changes),
+    ])
+}
+
+fn change(kind: &str) -> Value {
+    Value::map([
+        (Value::kw("type"), Value::kw(kind)),
+        (Value::kw("id"), Value::Uuid(Uuid::from_u128(5_000))),
+    ])
+}
+
+fn unshared_bundle() -> Files {
+    let mut row = bundle_row(FileDataBackend::Db, None);
+    row.is_shared = false;
+    Files {
+        bundle: Some(row),
+        ..Files::editor()
+    }
+}
+
+#[tokio::test]
+async fn update_file_persists_the_changes_and_answers_the_old_revision() {
+    let files = unshared_bundle();
+    let updates = Updates {
+        revn: 7,
+        ..Updates::default()
+    };
+    let notifier = Arc::new(Published::default());
+    let router = app_with_update(files, updates.clone(), notifier.clone());
+    let cookie = login_cookie(&router).await;
+    let changes = Value::vector([change("mod-obj")]);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, changes.clone()),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await,
+        Value::map([(Value::kw("revn"), Value::Integer(7))])
+    );
+
+    assert_eq!(
+        updates.calls(),
+        vec![FileUpdateInput {
+            file_id: FILE_A,
+            profile_id: PROFILE,
+            session_id: SESSION,
+            incoming_revn: 7,
+            expected_vern: 3,
+            features: vec!["components/v2".to_owned()],
+            team_features: None,
+            changes: vec![change("mod-obj")],
+            timestamp_ms: NOW,
+        }]
+    );
+
+    let messages = notifier.messages();
+    assert_eq!(messages.len(), 1);
+    let (topic, message) = &messages[0];
+    assert_eq!(*topic, FILE_A);
+    assert_eq!(
+        message.get_kw("type").and_then(Value::as_keyword),
+        Some("file-change")
+    );
+    assert_eq!(message.get_kw("revn"), Some(&Value::Integer(8)));
+    assert_eq!(message.get_kw("vern"), Some(&Value::Integer(3)));
+    assert_eq!(message.get_kw("profile-id"), Some(&Value::Uuid(PROFILE)));
+    assert_eq!(message.get_kw("session-id"), Some(&Value::Uuid(SESSION)));
+    assert_eq!(message.get_kw("changes"), Some(&changes));
+}
+
+#[tokio::test]
+async fn update_file_flattens_changes_with_metadata() {
+    let files = unshared_bundle();
+    let updates = Updates {
+        revn: 7,
+        ..Updates::default()
+    };
+    let router = app_with_update(files, updates.clone(), Arc::new(NoopNotifier));
+    let cookie = login_cookie(&router).await;
+    let params = Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (Value::kw("session-id"), Value::Uuid(SESSION)),
+        (Value::kw("revn"), Value::Integer(7)),
+        (Value::kw("vern"), Value::Integer(3)),
+        (
+            Value::kw("changes-with-metadata"),
+            Value::vector([
+                Value::map([
+                    (Value::kw("changes"), Value::vector([change("mod-obj")])),
+                    (Value::kw("hint-origin"), Value::kw("workspace")),
+                ]),
+                Value::map([(
+                    Value::kw("changes"),
+                    Value::vector([change("add-color"), change("del-color")]),
+                )]),
+            ]),
+        ),
+    ]);
+    let response = send(
+        &router,
+        post("/api/main/methods/update-file", Some(&cookie), params),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let calls = updates.calls();
+    assert_eq!(
+        calls[0].changes,
+        vec![change("mod-obj"), change("add-color"), change("del-color")]
+    );
+}
+
+#[tokio::test]
+async fn update_file_rejects_a_stale_version() {
+    let files = unshared_bundle();
+    let updates = Updates::default();
+    let router = app_with_update(files, updates.clone(), Arc::new(NoopNotifier));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 2, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let value = body(response).await;
+    assert_eq!(code(&value), Some("vern-conflict"));
+    let context = value
+        .get_kw("context")
+        .expect("context")
+        .as_map()
+        .expect("map");
+    assert_eq!(
+        context.get(&Value::kw("incoming-revn")),
+        Some(&Value::Integer(7))
+    );
+    assert_eq!(
+        context.get(&Value::kw("stored-revn")),
+        Some(&Value::Integer(7))
+    );
+    assert!(updates.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_rejects_a_newer_incoming_revision() {
+    let files = unshared_bundle();
+    let updates = Updates::default();
+    let router = app_with_update(files, updates.clone(), Arc::new(NoopNotifier));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(8, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("revn-conflict"));
+    assert!(updates.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_needs_edition_rights() {
+    let files = Files {
+        permissions: Some(RoleFlags::default()),
+        ..unshared_bundle()
+    };
+    let updates = Updates::default();
+    let router = app_with_update(files, updates.clone(), Arc::new(NoopNotifier));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
+    assert!(updates.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_requires_a_session() {
+    let updates = Updates::default();
+    let router = app_with_update(unshared_bundle(), updates.clone(), Arc::new(NoopNotifier));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            None,
+            update_params(7, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body(response).await), Some("authentication-required"));
+    assert!(updates.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_publishes_a_library_change_for_shared_files() {
+    let files = Files {
+        bundle: Some(bundle_row(FileDataBackend::Db, None)),
+        ..Files::editor()
+    };
+    let updates = Updates {
+        revn: 7,
+        ..Updates::default()
+    };
+    let notifier = Arc::new(Published::default());
+    let router = app_with_update(files, updates, notifier.clone());
+    let cookie = login_cookie(&router).await;
+    let changes = Value::vector([
+        change("add-color"),
+        change("mod-obj"),
+        change("del-color"),
+        change("set-plugin-data"),
+    ]);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, changes),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let messages = notifier.messages();
+    assert_eq!(messages.len(), 2);
+    let (file_topic, file_change) = &messages[0];
+    assert_eq!(*file_topic, FILE_A);
+    assert_eq!(
+        file_change.get_kw("type").and_then(Value::as_keyword),
+        Some("file-change")
+    );
+
+    let (team_topic, library_change) = &messages[1];
+    assert_eq!(*team_topic, TEAM);
+    assert_eq!(
+        library_change.get_kw("type").and_then(Value::as_keyword),
+        Some("library-change")
+    );
+    assert_eq!(
+        library_change.get_kw("modified-at"),
+        Some(&Value::Instant(NOW))
+    );
+    assert_eq!(
+        library_change.get_kw("changes"),
+        Some(&Value::vector([
+            change("add-color"),
+            change("mod-obj"),
+            change("del-color"),
+        ]))
+    );
+}
+
+#[tokio::test]
+async fn update_file_rejects_a_non_vector_change_list() {
+    let updates = Updates::default();
+    let router = app_with_update(unshared_bundle(), updates.clone(), Arc::new(NoopNotifier));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, Value::str("nope")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+    assert!(updates.calls().is_empty());
 }
 
 #[tokio::test]

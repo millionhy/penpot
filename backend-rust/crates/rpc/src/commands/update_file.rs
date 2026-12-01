@@ -1,0 +1,335 @@
+//! `update-file`.
+//!
+//! The command validates the file permission, client/file feature sets and
+//! the incoming `revn`/`vern`, then hands the changes to the store, which
+//! locks the row, applies them to the latest main blob and persists one
+//! `file_change` row. The response keeps only the pre-commit `revn`, matching
+//! the Clojure command's public map; lagged rows stay inside the adapter for
+//! now.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use config::FRONTEND_ONLY_FEATURES;
+use errors::Cause;
+use transit::Value;
+use uuid::Uuid;
+
+use crate::auth::Clock;
+use crate::context::CommandContext;
+use crate::file_update::{FileUpdateInput, FileUpdateStore};
+use crate::notify::{self, NoopNotifier, Notifier};
+use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::registry::{Command, HandlerFuture, Registry};
+use crate::response::CommandResult;
+
+use super::files::{check_client_features, check_file_features, FileStore};
+use super::{authentication_required, not_found, params_validation};
+
+/// Changes that other files of the same team may reference.
+const LIBRARY_CHANGE_TYPES: [&str; 13] = [
+    "add-color",
+    "mod-color",
+    "del-color",
+    "add-media",
+    "mod-media",
+    "del-media",
+    "add-component",
+    "mod-component",
+    "del-component",
+    "restore-component",
+    "add-typography",
+    "mod-typography",
+    "del-typography",
+];
+
+const TOKEN_CHANGE_TYPES: [&str; 8] = [
+    "set-tokens-lib",
+    "set-token",
+    "set-token-set",
+    "set-token-theme",
+    "rename-token-set-group",
+    "move-token-set",
+    "move-token-set-group",
+    "set-base-font-size",
+];
+
+const FILE_CHANGE_TYPES: [&str; 5] = [
+    "add-obj",
+    "mod-obj",
+    "del-obj",
+    "reg-objects",
+    "mov-objects",
+];
+
+/// Registers `update-file`.
+pub struct UpdateFileCommands {
+    pub store: Arc<dyn FileStore>,
+    pub updates: Arc<dyn FileUpdateStore>,
+    notifier: Arc<dyn Notifier>,
+    enabled_features: BTreeSet<String>,
+    clock: Clock,
+}
+
+impl UpdateFileCommands {
+    #[must_use]
+    pub fn new(store: Arc<dyn FileStore>, updates: Arc<dyn FileUpdateStore>) -> Self {
+        Self {
+            store,
+            updates,
+            notifier: Arc::new(NoopNotifier),
+            enabled_features: BTreeSet::new(),
+            clock: Arc::new(system_now_ms),
+        }
+    }
+
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    #[must_use]
+    pub fn with_enabled_features(mut self, features: BTreeSet<String>) -> Self {
+        self.enabled_features = features;
+        self
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn register(&self, registry: &mut Registry) {
+        let store = Arc::clone(&self.store);
+        let updates = Arc::clone(&self.updates);
+        let notifier = Arc::clone(&self.notifier);
+        let enabled = self.enabled_features.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("update-file", move |ctx| {
+                update_file(
+                    Arc::clone(&store),
+                    Arc::clone(&updates),
+                    Arc::clone(&notifier),
+                    enabled.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::required("session-id", ParamKind::Uuid),
+                ParamSpec::required("revn", ParamKind::Int),
+                ParamSpec::required("vern", ParamKind::Int),
+                ParamSpec::optional("features", ParamKind::Any),
+                ParamSpec::optional("changes", ParamKind::Vec(Box::new(ParamKind::Any))),
+                ParamSpec::optional(
+                    "changes-with-metadata",
+                    ParamKind::Vec(Box::new(ParamKind::Any)),
+                ),
+                ParamSpec::optional("skip-validate", ParamKind::Bool),
+            ])),
+        );
+    }
+}
+
+fn update_file(
+    store: Arc<dyn FileStore>,
+    updates: Arc<dyn FileUpdateStore>,
+    notifier: Arc<dyn Notifier>,
+    enabled_features: BTreeSet<String>,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = required_uuid(&ctx, "id")?;
+        let session_id = required_uuid(&ctx, "session-id")?;
+        let revn = required_i64(&ctx, "revn")?;
+        let vern = required_i64(&ctx, "vern")?;
+        if revn < 0 || vern < 0 || vern > i64::from(i32::MAX) {
+            return Err(params_validation());
+        }
+        let vern = i32::try_from(vern).map_err(|_| params_validation())?;
+
+        match store.file_permissions(profile_id, file_id).await? {
+            Some(flags) if flags.edits() => {}
+            Some(_) | None => return Err(not_found()),
+        }
+        let Some(file) = store.file_bundle(file_id).await? else {
+            return Err(not_found());
+        };
+
+        let enabled = config::team_enabled_from(&enabled_features, &file.team_features);
+        check_client_features(&enabled, ctx.param("features"))?;
+        check_file_features(&enabled, &file.features)?;
+
+        if vern != file.vern {
+            return Err(conflict(
+                "vern-conflict",
+                "A different version has been restored for the file.",
+                revn,
+                file.revn,
+            ));
+        }
+        if revn > file.revn {
+            return Err(conflict(
+                "revn-conflict",
+                "The incoming revision number is greater that stored version.",
+                revn,
+                file.revn,
+            ));
+        }
+
+        let changes = read_changes(&ctx)?;
+        let features = file_features(&enabled, &file.features);
+        let team_features = team_feature_update(&features, &file.team_features);
+        let timestamp_ms = clock();
+
+        let result = updates
+            .write_update(FileUpdateInput {
+                file_id,
+                profile_id,
+                session_id,
+                incoming_revn: revn,
+                expected_vern: vern,
+                features: features.clone(),
+                team_features,
+                changes: changes.clone(),
+                timestamp_ms,
+            })
+            .await?;
+
+        let library: Vec<Value> = changes
+            .iter()
+            .filter(|change| library_change(change))
+            .cloned()
+            .collect();
+        notifier
+            .publish(
+                file_id,
+                notify::message([
+                    (Value::kw("type"), Value::kw("file-change")),
+                    (Value::kw("profile-id"), Value::Uuid(profile_id)),
+                    (Value::kw("file-id"), Value::Uuid(file_id)),
+                    (Value::kw("session-id"), Value::Uuid(session_id)),
+                    (Value::kw("revn"), Value::Integer(result.revn + 1)),
+                    (Value::kw("vern"), Value::Integer(i64::from(file.vern))),
+                    (Value::kw("changes"), Value::vector(changes)),
+                ]),
+            )
+            .await;
+
+        if file.is_shared && !library.is_empty() {
+            notifier
+                .publish(
+                    file.team_id,
+                    notify::message([
+                        (Value::kw("type"), Value::kw("library-change")),
+                        (Value::kw("profile-id"), Value::Uuid(profile_id)),
+                        (Value::kw("file-id"), Value::Uuid(file_id)),
+                        (Value::kw("session-id"), Value::Uuid(session_id)),
+                        (Value::kw("revn"), Value::Integer(result.revn + 1)),
+                        (Value::kw("modified-at"), Value::Instant(timestamp_ms)),
+                        (Value::kw("changes"), Value::vector(library)),
+                    ]),
+                )
+                .await;
+        }
+
+        // The compatible answer is the pre-commit `revn` alone. The Clojure
+        // command keeps `:lagged` as map metadata for the webhook/audit
+        // layers, and the shell never reads it from the response body.
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("revn"),
+            Value::Integer(result.revn),
+        )])))
+    })
+}
+
+fn library_change(change: &Value) -> bool {
+    let Some(kind) = change.get_kw("type").and_then(Value::as_keyword) else {
+        return false;
+    };
+    LIBRARY_CHANGE_TYPES.contains(&kind)
+        || TOKEN_CHANGE_TYPES.contains(&kind)
+        || FILE_CHANGE_TYPES.contains(&kind)
+}
+
+fn read_changes(ctx: &CommandContext) -> Result<Vec<Value>, Cause> {
+    if let Some(Value::List(entries) | Value::Array(entries)) = ctx.param("changes-with-metadata") {
+        let mut changes = Vec::new();
+        for entry in entries {
+            let Some(items) = entry.get_kw("changes").and_then(Value::items) else {
+                return Err(params_validation());
+            };
+            changes.extend(items.into_iter().cloned());
+        }
+        return Ok(changes);
+    }
+    match ctx.param("changes") {
+        Some(Value::List(items) | Value::Array(items)) => Ok(items.clone()),
+        Some(Value::Nil) | None => Ok(Vec::new()),
+        Some(_) => Err(params_validation()),
+    }
+}
+
+fn file_features(enabled: &BTreeSet<String>, stored: &[String]) -> Vec<String> {
+    let mut features: BTreeSet<String> = enabled
+        .iter()
+        .filter(|feature| !FRONTEND_ONLY_FEATURES.contains(&feature.as_str()))
+        .cloned()
+        .collect();
+    features.extend(stored.iter().cloned());
+    features.into_iter().collect()
+}
+
+fn team_feature_update(features: &[String], team: &[String]) -> Option<Vec<String>> {
+    let team: BTreeSet<&str> = team.iter().map(String::as_str).collect();
+    let missing: BTreeSet<&str> = features
+        .iter()
+        .map(String::as_str)
+        .filter(|feature| !team.contains(feature))
+        .filter(|feature| !config::NO_TEAM_INHERITABLE_FEATURES.contains(feature))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let mut merged: BTreeSet<String> = team.iter().map(|value| (*value).to_owned()).collect();
+    merged.extend(features.iter().cloned());
+    merged.retain(|feature| !config::NO_TEAM_INHERITABLE_FEATURES.contains(&feature.as_str()));
+    Some(merged.into_iter().collect())
+}
+
+fn required_uuid(ctx: &CommandContext, name: &str) -> Result<Uuid, Cause> {
+    ctx.param(name)
+        .and_then(Value::as_uuid)
+        .ok_or_else(params_validation)
+}
+
+fn required_i64(ctx: &CommandContext, name: &str) -> Result<i64, Cause> {
+    ctx.param(name)
+        .and_then(Value::as_i64)
+        .ok_or_else(params_validation)
+}
+
+fn conflict(code: &str, hint: &str, incoming: i64, stored: i64) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("validation")),
+        (Value::kw("code"), Value::kw(code)),
+        (Value::kw("hint"), Value::str(hint)),
+        (
+            Value::kw("context"),
+            Value::map([
+                (Value::kw("incoming-revn"), Value::Integer(incoming)),
+                (Value::kw("stored-revn"), Value::Integer(stored)),
+            ]),
+        ),
+    ]))
+}
+
+fn system_now_ms() -> i64 {
+    session::now_ms()
+}

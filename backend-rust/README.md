@@ -612,6 +612,20 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   （`allow-altering-copies`/`syncing` 放行）、`after-shape`/`index`
   落位、旧父 `:shapes` 清理与 `:frame-id` 递归刷新。changes 29 条测试。
   已知偏差：`:reg-objects`、`:reorder-children`、`:fix-obj` 未移植。
+- M172 已有：`:reorder-children` 与 `:fix-obj`。前者保留 `-1` 排序
+  规则，未列出的子项排前面，组件 copy 默认拒绝结构变更；后者默认
+  清理不存在的子 id，未知 `:fix` 回 `internal/fix-not-implemented`。
+  changes 33 条测试。
+- M173 已有：`pg::PgFileUpdateStore`。事务内 `FOR UPDATE` 锁文件行，
+  复查 `revn`/`vern`；解码主 blob、应用 changes、浅层去 nil 后按
+  v4 fdata 回写，同时写 `file_change`、项目时间、`file` 与
+  `file_data`，并解码 lagged changes。pg 50 条单测。
+- M174 已有：`update-file`。编辑权限、客户端与文件 feature 检查、
+  `vern`/`revn` 冲突、`changes-with-metadata` 展平；应答只回提交前
+  `{revn}`。提交后发 `:file-change`，共享文件含库相关变更时另发
+  `:library-change` 到团队 topic。rpc 新增 8 条测试。已知偏差：文件
+  迁移、完整校验、自动 snapshot、媒体引用修复、审计/webhook/climit
+  未接，写路径固定 `db` 后端。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

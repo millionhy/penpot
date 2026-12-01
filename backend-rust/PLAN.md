@@ -1720,6 +1720,18 @@ M171 补 `:mov-objects`：子孙环与组件嵌套环校验、copy 结构保护�
 `after-shape`/`:index` 落位、旧父清理与 `:frame-id` 递归刷新。
 下一步补 `:reg-objects`/`:reorder-children`/`:fix-obj`，再落 PG 存储
 与 `update-file` 注册。
+M172 补了 `:reorder-children` 与 `:fix-obj`：前者保留 `-1` 排序
+规则且未列出的子项排前面，copy 默认拒绝结构变更；后者清理不存在
+的子 id，未知 `:fix` 回 `internal/fix-not-implemented`。
+M173 落 `pg::PgFileUpdateStore`：事务内锁文件行并复查
+`revn`/`vern`，解码主 blob、应用 changes、去 nil 后按 v4 fdata
+回写，同时写 `file_change`、项目时间与 `file_data`。
+M174 注册 `update-file`：权限、feature、版本冲突与
+`changes-with-metadata` 展平；应答只回提交前 `revn`，并补
+`:file-change` 与共享文件的 `:library-change` 广播。RPC 命令面
+到此 186 条 Clojure 命令均有同名 Rust 注册。下一步补文件迁移、
+完整校验、自动快照、媒体引用修复与审计/webhook/climit，再收
+storage 写后端。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -38,6 +38,7 @@ mod stats;
 mod summary;
 pub mod teams;
 pub mod templates;
+pub mod update_file;
 pub mod verify_token;
 pub mod viewer;
 pub mod webhooks;

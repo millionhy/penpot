@@ -34,10 +34,11 @@ use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgBinfileImportStore,
     PgCommentStore, PgDashboardStore, PgDemoProfiles, PgEmailChangeStore, PgErrorReportStore,
-    PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFontStore, PgInvitationStore,
-    PgNitrateProfiles, PgPluginRegistryStore, PgProfileSettingsStore, PgProfileStore,
-    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker,
-    PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFileUpdateStore, PgFontStore,
+    PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore, PgProfileSettingsStore,
+    PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator,
+    PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore,
+    PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -77,6 +78,7 @@ use rpc::commands::shares::ShareCommands;
 use rpc::commands::snapshots::{SnapshotCommands, SnapshotStore};
 use rpc::commands::teams::TeamCommands;
 use rpc::commands::templates::{Template, TemplatesCommands};
+use rpc::commands::update_file::UpdateFileCommands;
 use rpc::commands::verify_token::VerifyTokenCommands;
 use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
@@ -989,6 +991,12 @@ fn register_file_commands(
     .with_enabled_features(config::enabled_features(config.flags()))
     .with_notifier(Arc::clone(&notifier))
     .register(registry);
+    let update_store =
+        PgFileUpdateStore::new(database.clone()).with_blob_store(Arc::clone(&blob_store));
+    UpdateFileCommands::new(store.clone(), Arc::new(update_store))
+        .with_enabled_features(config::enabled_features(config.flags()))
+        .with_notifier(Arc::clone(&notifier))
+        .register(registry);
     let viewer_store: Arc<dyn ViewerStore> = store.clone();
     ViewerCommands::new(viewer_store)
         .with_blob_store(Arc::clone(&blob_store))

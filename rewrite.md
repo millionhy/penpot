@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.270 本轮（2026-12-02，第二百六十九批：backend-rust M172–M174 图形变更与 update-file）
+
+- M172（`71da8174f8`）：补 `:reorder-children` 与 `:fix-obj`。
+  `reorder-children` 保留 `-1` 排序规则，未列出的子项排前面；组件
+  copy 默认拒绝结构变更。`fix-obj` 默认清理不存在的子 id；未知
+  `:fix` 回 `internal/fix-not-implemented`。changes 33 条测试。
+- M173（`8c1f90cf20`）：新增 `pg::PgFileUpdateStore`。事务内
+  `FOR UPDATE` 锁文件行，复查 `revn`/`vern`，解码主 blob、应用
+  changes、浅层去 nil，按 v4 fdata 编码；写 `file_change`、项目
+  时间、`file` 与 `file_data`，并解码 lagged changes 行。pg 50 条
+  单测。
+- M174：接上 `update-file`。命令先查编辑权限，做客户端与文件
+  feature 检查，再按 `vern`/`revn` 回 `vern-conflict`（409）或
+  `revn-conflict`（400）；`changes-with-metadata` 按顺序展平。
+  应答只回 `{revn}`（提交前值），不把 `lagged` 带进公开 body。
+  提交后发 `:file-change`；共享文件且含库相关变更时，另发
+  `:library-change` 到团队 topic，过滤表与 Clojure 的 13 条库
+  类型、8 条 token 类型、5 条图形类型一致。server 用
+  `PgFileUpdateStore` 装配该命令。
+- 测试：rpc 新增 8 条（成功写入与旧 revn、metadata 展平、
+  vern 冲突、revn 冲突、无编辑权限、未登录、共享文件库广播、
+  非数组 changes）；workspace 1478 passed + 82 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：文件迁移、完整 schema 校验、自动 snapshot、媒体引用
+  修复、审计/webhook/climit 仍未接；写路径固定 `db` 后端；
+  `:reg-objects` 仍未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.269 本轮（2026-12-02，第二百六十八批：backend-rust M171 图形移动）
 
 - 目标：补 `:mov-objects`，让跨父级拖动与重排能落到后端。

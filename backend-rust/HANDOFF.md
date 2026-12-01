@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.269 为 M171 图形移动；§7.268 为 M170 图形属性变更 |
+| 最新记录 | §7.270 为 M172–M174（图形变更、PG 存储与 `update-file`） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -242,6 +242,12 @@
 | 阶段 B（M170） | **M170 ✅（2026-12-02）**：`:mod-obj`。operations 覆盖 `set`/`assign`/`set-touched`/`set-remote-synced`，未知操作回 `operation-not-implemented`。`ctn/set-shape-attr` 的同步组表、几何 1px 与数值 0.001 容差、copy 的 `:touched`/`remote-synced` 规则、文本 content diff 与 applied-tokens 分组均已移植。changes 25 条（新增 7 条）；记录见 `rewrite.md` §7.268。已知偏差：`::touched` metadata 第二遍未移植、token 键用前后并集代替白名单 |
 
 | 阶段 B（M171） | **M171 ✅（2026-12-02）**：`:mov-objects`。先算子孙集拒绝自嵌套、按 `:component-id` 交集拒绝组件嵌套环、copy 父级在非 `allow-altering-copies`/`syncing` 时拒绝；`after-shape` 优先于 `:index`，落位走 split-at 语义；改 `:parent-id`、清旧父 `:shapes`、递归刷新 `:frame-id`（被移 frame 的子孙不动）。changes 29 条（新增 4 条）；记录见 `rewrite.md` §7.269。已知偏差：`:reg-objects`/`:reorder-children`/`:fix-obj` 未移植 |
+
+| 阶段 B（M172） | **M172 ✅（2026-12-02）**：`:reorder-children` 与 `:fix-obj`。前者保留 `-1` 排序规则，未列出的子项排前面，组件 copy 默认拒绝结构变更；后者清理不存在的子 id，未知 `:fix` 回 `internal/fix-not-implemented`。changes 33 条；记录见 `rewrite.md` §7.270。已知偏差：`:reg-objects` 未移植 |
+
+| 阶段 B（M173） | **M173 ✅（2026-12-02）**：`pg::PgFileUpdateStore`。事务内 `FOR UPDATE` 锁文件行并复查 `revn`/`vern`；解码主 blob、应用 changes、浅层去 nil、v4 fdata 回写，写 `file_change`、项目时间、`file` 与 `file_data`，并解码 lagged changes。pg 50 条单测；记录见 `rewrite.md` §7.270。已知偏差：写路径固定 `db` 后端 |
+
+| 阶段 B（M174） | **M174 ✅（2026-12-02）**：`update-file` 接线。编辑权限、feature 检查、`vern`/`revn` 冲突与 `changes-with-metadata` 展平；应答只回提交前 `{revn}`。提交后发 `:file-change`，共享文件含库变更时另发 `:library-change` 到团队 topic。rpc 8 条新测；workspace 1478 passed + 82 ignored；记录见 `rewrite.md` §7.270。已知偏差：文件迁移、完整校验、自动 snapshot、媒体引用修复、审计/webhook/climit 未接 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
