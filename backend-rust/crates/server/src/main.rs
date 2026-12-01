@@ -56,6 +56,7 @@ use rpc::commands::files::{
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
+use rpc::commands::nitrate::{NitrateClient, NitrateCommands, NitrateHttpClient};
 use rpc::commands::plugins::PluginCommands;
 use rpc::commands::profile::{ProfileCommands, ProfileMediaStore, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::{ProjectCommands, ProjectStore};
@@ -230,6 +231,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
+    register_nitrate_commands(&mut registry, &config);
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -568,6 +570,22 @@ fn register_demo_commands(registry: &mut Registry, database: &Database, config: 
         &format!("{}:default", config.tenant()),
     )
     .register(registry);
+}
+
+fn register_nitrate_commands(registry: &mut Registry, config: &Config) {
+    let enabled = config.flags().contains("admin-console");
+    let client = match (
+        config.admin_console_uri(),
+        config.admin_console_shared_key(),
+    ) {
+        (Some(uri), Some(shared_key)) if enabled => Some(Arc::new(NitrateHttpClient::new(
+            Arc::new(ReqwestTransport::new(SsrfPolicy::unrestricted())),
+            uri,
+            shared_key,
+        )) as Arc<dyn NitrateClient>),
+        _ => None,
+    };
+    NitrateCommands::new(enabled, client).register(registry);
 }
 
 fn email_change_options(config: &Config) -> EmailChangeOptions {
@@ -993,6 +1011,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/delete-profile");
     println!("  GET  /api/main/methods/get-subscription-usage");
     println!("  POST /api/main/methods/create-demo-profile");
+    println!("  GET  /api/main/methods/get-subscription-warning");
     println!("  POST /api/main/methods/add-profile-plugin");
     println!("  POST /api/main/methods/remove-profile-plugin");
     println!("  POST /api/main/methods/update-font");

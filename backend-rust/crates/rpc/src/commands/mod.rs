@@ -19,6 +19,7 @@ pub mod fonts;
 pub mod invitations;
 pub mod libraries;
 pub mod media_refs;
+pub mod nitrate;
 pub mod plugins;
 pub mod profile;
 pub mod projects;

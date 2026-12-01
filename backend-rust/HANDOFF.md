@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.206 为 M108 演示账号创建；§7.205 为 M107 订阅用量 |
+| 最新记录 | §7.207 为 M109 订阅到期提醒；§7.206 为 M108 演示账号创建 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -165,6 +165,8 @@
 | 阶段 B（M107） | **M107 ✅（2026-12-01）**：`get-subscription-usage`。会话鉴权、无参数；`ProfileSettingsStore::subscription_editors` 复述 `sql:get-subscription-editors`，列出当前 profile 拥有的存活团队里所有 `can_edit` 成员，回 `{editors: [{id, name, email}]}`。rpc 1 条路由（含未登录 401）+ pg 1 条 `#[ignore]` live；workspace 1072 passed + 71 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.205。已知偏差：`climit` 与组织/Nitrate 分支未接；live 未跑 |
 
 | 阶段 B（M108） | **M108 ✅（2026-12-01）**：`create-demo-profile`。公开命令，`demo-users` flag 把关；`expires-in` 限在 5 分钟与全局删除延迟之间，`skip-onboarding`/`renderer` 写进 props。`PgDemoProfiles` 单事务插 profile（`is_demo`）、`Default` 团队、`Drafts` 项目、两组 owner 关系与默认引用，并入队 `demo-purge`（优先级 100、重试 3、`now + 延迟`）；回 `{email, password}`。rpc 5 条路由 + pg 1 条 `#[ignore]` live；workspace 1079 passed + 72 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.206。已知偏差：演示密码改用 argon2id（Clojure 用弱 PBKDF2）；live 未跑 |
+
+| 阶段 B（M109） | **M109 ✅（2026-12-01）**：`get-subscription-warning`。会话鉴权、无参数；`admin-console` 关闭回 `null`，打开但缺 URI/共享密钥回 `nitrate-not-configured`。`NitrateHttpClient` 发 `GET <admin-console-uri>/api/subscription-warning/<profile-id>`，带 `x-shared-key`/`x-profile-id`；传输失败共 3 次后回 `nitrate-unavailable`，5xx 立即回 `nitrate-unavailable`（带 `status`），4xx/204/schema 不符回 `null`。结果 `{type?, days-from-expiry?, days-until-expiry?, expiration-date?}`，到期时间接受 ISO 与毫秒整数。rpc 6 条路由 + 命令内 7 条单测；workspace 1092 passed + 72 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.207。已知偏差：非法 JSON 回 `null`、显式 null 字段按缺省、缺共享密钥按未配置、SSRF 检查关闭；未跑真实 Nitrate |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

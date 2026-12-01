@@ -1512,7 +1512,10 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 `create-demo-profile`：`demo-users` flag 把关，`expires-in` 限在
 5 分钟与全局删除延迟之间，`skip-onboarding`/`renderer` 写进 props；
 单事务插 profile、`Default` 团队、`Drafts` 项目与默认引用，并入队
-`demo-purge`。演示密码改用 argon2id。下一步
+`demo-purge`。演示密码改用 argon2id。M109 补了
+`get-subscription-warning`：`admin-console` 关闭时回 `null`，打开时
+经 `NitrateHttpClient` 读 Nitrate 的到期提醒，传输失败重试 3 次，
+5xx 回 `nitrate-unavailable`，4xx/204/schema 不符回 `null`。下一步
 转向 `update-file` 与 binfile 依赖；`clone-template` 仍依赖
 binfile。
 

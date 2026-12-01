@@ -6031,6 +6031,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.207 本轮（2026-12-01，第二百零六批：backend-rust M109 订阅到期提醒）
+
+- 目标：补 `get-subscription-warning`，让设置页不再依赖 Java 后端
+  读取 Nitrate 的许可证到期提醒。
+- rpc：新增 `NitrateCommands`/`NitrateClient`。命令会话鉴权、无参数；
+  `admin-console` flag 关闭时直接回 `null`（与 `nitrate/call` 一致），
+  打开但没有 URI/共享密钥时回 `nitrate-not-configured`。
+- 适配器：`NitrateHttpClient` 发 `GET` 到
+  `<admin-console-uri>/api/subscription-warning/<profile-id>`，带
+  `content-type`/`accept`、`x-shared-key` 与
+  `x-profile-id`，与 Clojure 的 `request-to-nitrate` 一致；传输失败共试
+  3 次，之后回 `nitrate-unavailable`。5xx 不重试、回
+  `nitrate-unavailable`（带 `status`）；4xx（含 404）与 204 回 `null`；
+  成功体按警告 schema 解析，字段不符回 `null`。
+- 结果：`null` 或 `{type?, days-from-expiry?, days-until-expiry?,
+  expiration-date?}`；到期时间同时接受 ISO 字符串与毫秒整数，输出
+  Transit instant。
+- 测试：rpc 6 条路由（未登录 401、flag 关闭回 null、缺配置 503、
+  完整结果、空 map、客户端错误透传）+ 命令内 7 条单测（解析、
+  字段校验、请求形态、三次重试、5xx/4xx/204）；workspace
+  1092 passed + 72 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：非法 JSON 回 `null`（Clojure 会在解码处抛 500）；显式
+  `null` 字段按缺省处理；共享密钥缺失也按未配置处理（Clojure 只查
+  URI）；SSRF 检查按 Clojure 的 `skip-ssrf-check?` 关闭。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.206 本轮（2026-12-01，第二百零五批：backend-rust M108 演示账号创建）
 
 - 目标：补 `create-demo-profile`，让 auth 流程的「试用账号」不再

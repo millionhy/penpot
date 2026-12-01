@@ -274,6 +274,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `skip-onboarding` 与 `renderer`（`svg`/`wasm`）写进 profile props。
   单事务插 profile、`Default` 团队、`Drafts` 项目、owner 关系与默认
   引用，并按延迟入队 `demo-purge`；回 `{email, password}`。
+- M109 已有：`get-subscription-warning`。会话鉴权、无参数；
+  `admin-console` 关闭时回 `null`，打开时经 `NitrateHttpClient` 读
+  `api/subscription-warning/<profile-id>`（带 `x-shared-key` 与
+  `x-profile-id`）。传输失败重试 3 次后回 `nitrate-unavailable`，
+  5xx 立即回 `nitrate-unavailable`，4xx/204 与字段不符回 `null`；
+  结果为 `null` 或 `{type, days-from-expiry, days-until-expiry,
+  expiration-date}`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
