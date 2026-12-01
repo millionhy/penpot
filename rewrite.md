@@ -6031,6 +6031,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.254 本轮（2026-12-01，第二百五十三批：backend-rust M156 页面文档解码）
+
+- 目标：给 `files/<id>/pages/<page>.json` 一个类型化入口，并把
+  `v3.clj/read-file-pages` 的字段处理固定下来。
+- 实现：`crates/binfile::document::PageDoc` 解 `id`、`name`、`index`，
+  其余字段放进 `fields`；按 Clojure 口径去掉 `id`/`name`/`index`、
+  `objects` 与 `options`。`index` 缺省 0，供导入侧排序。
+- 形状：页面对象仍由独立图形文档提供，`PageDoc` 不合并 `objects`；
+  合并与排序由导入器在下一批完成。
+- 测试：2 条（页面字段保留与四个键剥离、index 缺省）；
+  `cargo test -p binfile` 59 passed；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：`fields` 仍是 camelCase JSON，未做 schema 类型还原；
+  图形文档未解。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.253 本轮（2026-12-01，第二百五十二批：backend-rust M155 文件文档解码）
 
 - 目标：给 `files/<id>.json` 一个类型化入口，后续导入器不用再从

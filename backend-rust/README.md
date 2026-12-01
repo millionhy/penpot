@@ -541,6 +541,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   id/name/revn/createdAt/modifiedAt/vern/version/features/options/
   tokensSource，camelCase 与 kebab-case 都收；revn 缺省 1，时间缺省
   导入时间戳，instant 接受 RFC 3339 与整数毫秒。单测 5 条。
+- M156 已有：页面文档解码。`crates/binfile::document::PageDoc` 解
+  id/name/index，其余字段放 `fields`，剥离 objects/options；index
+  缺省 0。单测 2 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
