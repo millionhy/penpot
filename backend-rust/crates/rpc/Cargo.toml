@@ -21,6 +21,7 @@ image.workspace = true
 mailer = { path = "../mailer" }
 password = { path = "../password" }
 quick-xml.workspace = true
+rand.workspace = true
 session = { path = "../session" }
 tokio.workspace = true
 tracing.workspace = true

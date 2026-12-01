@@ -94,7 +94,7 @@ pub use comment::PgCommentStore;
 pub use cron::PgCronLock;
 pub use dashboard::PgDashboardStore;
 pub use delete_object::PgDeleteObject;
-pub use demo::PgDemoPurge;
+pub use demo::{PgDemoProfiles, PgDemoPurge};
 pub use email_change::PgEmailChangeStore;
 pub use error_reports::PgErrorReportStore;
 pub use feedback::PgFeedbackMailQueue;

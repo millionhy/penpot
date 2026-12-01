@@ -32,16 +32,18 @@ use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
-    PgEmailChangeStore, PgErrorReportStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore,
-    PgFontStore, PgInvitationStore, PgPluginRegistryStore, PgProfileSettingsStore, PgProfileStore,
-    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker,
-    PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgDemoProfiles, PgEmailChangeStore, PgErrorReportStore, PgFeedbackMailQueue, PgFileCreateStore,
+    PgFileStore, PgFontStore, PgInvitationStore, PgPluginRegistryStore, PgProfileSettingsStore,
+    PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator,
+    PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore,
+    PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
 use rpc::commands::auth::{AuthCommands, LoginLockout, LogoutCommands};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
+use rpc::commands::demo::{DemoCommands, DemoOptions};
 use rpc::commands::email_change::{EmailChangeCommands, EmailChangeOptions};
 use rpc::commands::environment::EnvironmentCommands;
 use rpc::commands::error_reports::ErrorReportCommands;
@@ -227,6 +229,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_comment_commands(&mut registry, &database);
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
+    register_demo_commands(&mut registry, &database, &config);
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -550,6 +553,21 @@ fn register_audit_commands(registry: &mut Registry, database: &Database, config:
 fn register_error_report_commands(registry: &mut Registry, database: &Database) {
     ErrorReportCommands::new(Arc::new(PgErrorReportStore::new(database.clone())))
         .register(registry);
+}
+
+fn register_demo_commands(registry: &mut Registry, database: &Database, config: &Config) {
+    let flags = config.flags();
+    let options = DemoOptions {
+        enabled: flags.contains("demo-users"),
+        deletion_delay_ms: i64::try_from(deletion_delay(config).as_millis()).unwrap_or(i64::MAX),
+        version: registration_options(config).version,
+    };
+    DemoCommands::new(
+        Arc::new(PgDemoProfiles::new(database.clone(), team_features(config))),
+        options,
+        &format!("{}:default", config.tenant()),
+    )
+    .register(registry);
 }
 
 fn email_change_options(config: &Config) -> EmailChangeOptions {
@@ -974,6 +992,7 @@ fn print_routes() {
     println!("  POST /api/main/methods/delete-profile-photo");
     println!("  POST /api/main/methods/delete-profile");
     println!("  GET  /api/main/methods/get-subscription-usage");
+    println!("  POST /api/main/methods/create-demo-profile");
     println!("  POST /api/main/methods/add-profile-plugin");
     println!("  POST /api/main/methods/remove-profile-plugin");
     println!("  POST /api/main/methods/update-font");

@@ -1508,7 +1508,11 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 同时接受 RFC 3339 字符串，GET 游标可直接传 ISO 时间。M107 补了
 `get-subscription-usage`：会话鉴权、无参数，按
 `sql:get-subscription-editors` 列出当前 profile 拥有的存活团队里
-所有 `can_edit` 成员，回 `{editors: [{id, name, email}]}`。下一步
+所有 `can_edit` 成员，回 `{editors: [{id, name, email}]}`。M108 补了
+`create-demo-profile`：`demo-users` flag 把关，`expires-in` 限在
+5 分钟与全局删除延迟之间，`skip-onboarding`/`renderer` 写进 props；
+单事务插 profile、`Default` 团队、`Drafts` 项目与默认引用，并入队
+`demo-purge`。演示密码改用 argon2id。下一步
 转向 `update-file` 与 binfile 依赖；`clone-template` 仍依赖
 binfile。
 

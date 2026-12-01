@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod comments;
 pub mod dashboard;
+pub mod demo;
 pub mod email_change;
 pub mod environment;
 pub mod error_reports;

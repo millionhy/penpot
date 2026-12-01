@@ -6031,6 +6031,34 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.206 本轮（2026-12-01，第二百零五批：backend-rust M108 演示账号创建）
+
+- 目标：补 `create-demo-profile`，让 auth 流程的「试用账号」不再
+  依赖 Java 后端。
+- rpc：新增 `DemoCommands`/`DemoStore`。命令公开（`auth false`），
+  由 `demo-users` flag 把关；参数 `skip-onboarding`（bool）、
+  `expires-in`（duration/整数/字符串）、`renderer`（`:svg`/`:wasm`）。
+  有效清理延迟取 `expires-in`，缺省用全局删除延迟；低于 5 分钟或
+  高于全局延迟都回 `validation/invalid-expires-in`。邮箱
+  `demo-<uuid>@demo.example.com`、密码 16 随机字节的 URL-safe
+  base64，回 `{email, password}`。
+- PG：`PgDemoProfiles` 在单事务里插 profile（`is_demo = true`）、
+  `Default` 团队与 owner 关系、`Drafts` 项目与项目 owner 关系、
+  回填两张默认引用，并按 `now + 延迟` 入队优先级 100、重试 3 的
+  `demo-purge` 任务。
+- 偏差：Clojure 用弱 `pbkdf2+sha256` 哈希演示密码，本实现改用默认
+  argon2id，保证同一行也能走 Rust 登录路径；props 仍按
+  `auth/create-profile` 的默认集合生成。
+- 测试：rpc 5 条路由（缺省值、参数覆盖、duration/整数、
+  非法值、flag 关闭）+ pg 1 条 `#[ignore]` live（资料、团队/项目
+  关系、默认引用与 `demo-purge` 的排期）；workspace
+  1079 passed + 72 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。live 用例因本机未设
+  `PENPOT_TEST_DATABASE_URL` 未跑。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.205 本轮（2026-12-01，第二百零四批：backend-rust M107 订阅用量）
 
 - 目标：补 `get-subscription-usage`，让设置页的订阅用量不再依赖

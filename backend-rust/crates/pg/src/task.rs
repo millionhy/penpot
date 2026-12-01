@@ -580,6 +580,34 @@ pub(crate) async fn enqueue_sendmail(
     Ok(())
 }
 
+/// `wrk/submit!` with `:task :demo-purge` and the deletion delay of
+/// `create-demo-profile`. The `submit!` defaults are priority 100,
+/// max-retries 3 and an empty label.
+pub(crate) async fn enqueue_demo_purge(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_id: Uuid,
+    delay_ms: i64,
+    now_ms: i64,
+    queue: &str,
+) -> std::result::Result<(), sqlx::Error> {
+    let props = Value::map([(Value::kw("profile-id"), Value::Uuid(profile_id))]);
+    let scheduled_at_ms = now_ms.saturating_add(delay_ms);
+    sqlx::query(SQL_INSERT_TASK)
+        .bind(Uuid::new_v4())
+        .bind("demo-purge")
+        .bind(transit::encode_verbose(&props))
+        .bind(queue)
+        .bind("")
+        .bind(100_i16)
+        .bind(3_i16)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(scheduled_at_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;

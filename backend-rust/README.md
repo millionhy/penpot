@@ -269,6 +269,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M107 已有：`get-subscription-usage`。会话鉴权、无参数；按
   `sql:get-subscription-editors` 列出当前 profile 拥有的存活团队里
   所有 `can_edit` 成员，回 `{editors: [{id, name, email}]}`。
+- M108 已有：`create-demo-profile`。公开命令，由 `demo-users` flag
+  把关；`expires-in` 只接受 5 分钟到全局删除延迟之间的值，
+  `skip-onboarding` 与 `renderer`（`svg`/`wasm`）写进 profile props。
+  单事务插 profile、`Default` 团队、`Drafts` 项目、owner 关系与默认
+  引用，并按延迟入队 `demo-purge`；回 `{email, password}`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
