@@ -1662,6 +1662,10 @@ M146 补了 `crates/binfile` 的 JSON 编码器：关键字键转 lowerCamelCase
 字符串键不动，关键字/符号值去标记，UUID 与 instant 转字符串，集合转
 数组，二进制转 base64，`PathData` 转段数组。非有限浮点、未知 tag 与
 非标量键报错。下一步用它写 binfile 导出布局。
+M147 补了 `crates/binfile` 的 `layout`：按 v3 路径产出文件、页面、图形、
+组件、颜色、字体排版与 tokens 条目，`manifest.json` 带文件表、关系与外部
+库；detach 去掉指向别的文件的颜色、组件与文本引用并删 `:libraries`。
+下一步把它接进 RPC，并补媒体、缩略图与存储对象。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

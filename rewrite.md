@@ -6031,6 +6031,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.245 本轮（2026-12-01，第二百四十四批：backend-rust M147 binfile 导出布局）
+
+- 目标：给 `crates/binfile` 加 `layout`，产出 v3 归档的 JSON 条目与
+  `manifest.json`。
+- 路径：`files/<id>.json`；`files/<id>/pages/<page>.json` 去掉 `objects`
+  并补 `index`；`files/<id>/pages/<page>/<shape>.json` 补 `page-id`；
+  另有 `components/`、`colors/`（去 `file-id`、空 `path` 删除）、
+  `typographies/` 与 `tokens.json`。
+- detach：按 `ctf/detach-external-references` 去掉指向别的文件的
+  fill/stroke 颜色引用、组件引用与文本节点引用；导出时同时删
+  `:libraries`。
+- manifest：`type`/`version`/`generatedBy`/`referer`/`files`/`relations`，
+  有外部库时再带 `externalLibraries`。
+- 测试：6 条布局用例（路径与内容、颜色清理、detach 外部与同文件引用、
+  manifest、空 tokens）；`cargo test -p binfile` 15 passed；clippy 干净。
+- 已知偏差：媒体二进制、对象存储、缩略图与 `tokens-status` 仍留待上层；
+  `tokens-lib` 暂按原样写，DTCG 导出未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.244 本轮（2026-12-01，第二百四十三批：backend-rust M146 binfile JSON 编码器）
 
 - 目标：新增 `crates/binfile`，为 `export-binfile` 提供 transit→JSON 的

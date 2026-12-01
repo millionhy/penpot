@@ -6,5 +6,10 @@
 //! This crate turns those values into the JSON documents the archive carries.
 
 pub mod json;
+pub mod layout;
 
 pub use json::{camel_key, to_json, JsonError};
+pub use layout::{
+    detach_external_references, export_entries, manifest_files, manifest_json, ExportFile,
+    ExportType, ExternalLibrary, FileEntry, LayoutError, LayoutOptions, ManifestFile, Relation,
+};

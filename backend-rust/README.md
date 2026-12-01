@@ -502,6 +502,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   字符串键原样，关键字/符号值去标记，UUID 与 instant 转字符串，集合与
   向量转数组，二进制转 base64，`PathData` 转段数组；非有限浮点、未知
   tag 与非标量键报错。9 条单测。
+- M147 已有：`crates/binfile::layout`。按 v3 路径产出文件、页面（去
+  `objects` 补 `index`）、图形（补 `page-id`）、组件、颜色、字体排版与
+  tokens 条目，以及 `manifest.json`；detach 去掉指向别的文件的颜色、
+  组件与文本引用并删 `:libraries`。布局 6 条 + 编码 9 条单测。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
