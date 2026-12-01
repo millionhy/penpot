@@ -18,6 +18,7 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::auth::AuthProfile;
 use rpc::commands::invitations::EmailReports;
+use rpc::commands::nitrate::NitrateBulkCreateStore;
 use rpc::commands::registration::{InvitationTarget, NewProfile, RegistrationStore};
 use sqlx::Row;
 use transit::Value;
@@ -283,4 +284,19 @@ fn invalid_token() -> Cause {
         (Value::kw("type"), Value::kw("validation")),
         (Value::kw("code"), Value::kw("invalid-token")),
     ]))
+}
+
+/// `bulk-create-profiles` reuses the registration transaction without an
+/// invitation or a verification mail.
+#[async_trait]
+impl NitrateBulkCreateStore for PgRegistrationStore {
+    async fn profile_by_email(&self, email: &str) -> Result<Option<AuthProfile>, Cause> {
+        RegistrationStore::profile_by_email(self, email).await
+    }
+
+    async fn create_active_profile(&self, profile: NewProfile, now_ms: i64) -> Result<(), Cause> {
+        RegistrationStore::create_profile(self, profile, None, None, "", now_ms)
+            .await
+            .map(|_| ())
+    }
 }

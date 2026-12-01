@@ -1633,6 +1633,11 @@ M139 补了 `notify-organization-sso-change`：`updated-props` 为 true
 `announce-activation` 为 true 时给成员与待处理邀请人发
 `organization-setup-sso` 邮件，邮箱按小写去重并跳过 muted、bounce
 或 complaint 超阈值的 profile。下一步接批量建号与导入导出那批命令。
+M140 补了 `bulk-create-profiles`：地址按顺序清洗，已有或本批先前刚建的
+地址记入 `skipped`，其余写为已激活账号并共用一次派生的密码哈希；
+props 合并 `create-profile` 默认值。旗标
+`admin-console-bulk-create-profiles` 关闭时回限制错误。下一步接
+binfile 导入导出与 `update-file`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

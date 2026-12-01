@@ -695,6 +695,16 @@ fn register_nitrate_commands(
         email_change_options(config),
     )
     .with_team_details(Arc::new(PgTeamStore::new(database.clone())))
+    .with_bulk_create(
+        Arc::new(PgRegistrationStore::new(
+            database.clone(),
+            team_features(config),
+        )),
+        config
+            .flags()
+            .contains("admin-console-bulk-create-profiles"),
+        registration_options(config).version,
+    )
     .with_notifier(notifier)
     .register(registry);
 }

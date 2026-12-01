@@ -791,7 +791,7 @@ fn with_newsletter(props: &Value) -> Value {
 }
 
 /// `create-profile` defaults merged over the prepared props.
-fn profile_props(props: &Value, version: &str) -> Value {
+pub(crate) fn profile_props(props: &Value, version: &str) -> Value {
     let mut map = match props {
         Value::Map(map) => map.clone(),
         _ => Map::new(),

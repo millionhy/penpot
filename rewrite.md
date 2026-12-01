@@ -6031,6 +6031,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.238 本轮（2026-12-01，第二百三十七批：backend-rust M140 批量建号）
+
+- 目标：补 `bulk-create-profiles`。
+- 行为：公开命令；`password` 须非空且不超 500 个 UTF-16 单位，
+  `emails` 为地址向量。`admin-console-bulk-create-profiles` 未开启时回
+  400 `bulk-create-profiles-not-allowed`。开启后按请求顺序处理：地址过
+  `clean_email`（去空白、转小写、去 `mailto:` 与尖括号），已有 profile
+  的记入 `skipped`，其余写入已激活账号并记入 `created`。同一批里的重复
+  地址会被后面那条看到，从而进入 `skipped`。
+- 建号：密码只派生一次，所有新账号共用同一哈希；`fullname` 取 `@` 前
+  的本地部分；props 为 `{:onboarding-viewed true}` 再合并
+  `create-profile` 的默认值（`viewed-tutorial?`、`viewed-walkthrough?`、
+  `nudge`、`v2-info-shown`、`release-notes-viewed`）；不写验证邮件，
+  直接置为 active。
+- 存储：新增窄接口 `NitrateBulkCreateStore`，由 `PgRegistrationStore`
+  复用注册事务实现（无邀请、无邮件）；server 按
+  `admin-console-bulk-create-profiles` 旗标接线。
+- 测试：rpc nitrate 118 条（清洗与去重、旗标关闭、空密码）；workspace
+  1292 passed + 81 ignored；fmt 与 clippy（all targets，`-D warnings`）
+  通过。RPC 清单 181/189。
+- 已知偏差：逐账号独立事务，Clojure 是整个循环共用一个事务；未跑真实
+  PG；`release-notes-viewed` 沿用注册流程的 `0.0`。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.237 本轮（2026-12-01，第二百三十六批：backend-rust M139 组织 SSO 变更通知）
 
 - 目标：补 `notify-organization-sso-change`。

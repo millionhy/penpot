@@ -9,11 +9,12 @@ use axum::Router;
 use base64::Engine as _;
 use errors::Cause;
 use http_body_util::BodyExt;
+use rpc::commands::auth::AuthProfile;
 use rpc::commands::email_change::EmailChangeOptions;
 use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
-    NewOrganizationInvitation, NitrateClient, NitrateCommands, NitrateConnectivity,
-    NitrateIdentity, NitrateInvitationStore, NitrateOrganizationInviteStore,
+    NewOrganizationInvitation, NitrateBulkCreateStore, NitrateClient, NitrateCommands,
+    NitrateConnectivity, NitrateIdentity, NitrateInvitationStore, NitrateOrganizationInviteStore,
     NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateRenewalStore,
     NitrateSsoChangeStore, NitrateTeamDetailStore, NitrateTeamMemberRow, NitrateTeamRow,
     NitrateTeamStore, OidcDiscovery, OrganizationInvitation, OrganizationMembership,
@@ -22,6 +23,7 @@ use rpc::commands::nitrate::{
     SubscriptionWarning, TeamDetailRow, TeamOrganization,
 };
 use rpc::commands::projects::RoleFlags;
+use rpc::commands::registration::NewProfile;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
 use session::Token;
 use tower::ServiceExt;
@@ -5521,4 +5523,177 @@ async fn send_renewal_email_skips_a_missing_name() {
     let text = renewal_text(&store.mails.lock().expect("mails")[0].0);
     assert!(text.contains("Hi,"));
     assert!(!text.contains("Hi ,"));
+}
+
+#[derive(Default)]
+struct BulkCreateStore {
+    known: Mutex<Vec<String>>,
+    created: Mutex<Vec<NewProfile>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateBulkCreateStore for BulkCreateStore {
+    async fn profile_by_email(&self, email: &str) -> Result<Option<AuthProfile>, Cause> {
+        let known = self.known.lock().expect("known");
+        if !known.iter().any(|value| value == email) {
+            return Ok(None);
+        }
+        Ok(Some(AuthProfile {
+            id: Uuid::from_u128(0x51),
+            email: email.to_owned(),
+            fullname: email.to_owned(),
+            password_hash: String::new(),
+            is_active: true,
+            is_blocked: false,
+            is_demo: false,
+            is_muted: false,
+            photo_id: None,
+            lang: None,
+            theme: None,
+            auth_backend: Some("penpot".to_owned()),
+            default_project_id: None,
+            default_team_id: None,
+            created_at_ms: 0,
+            modified_at_ms: 0,
+            props: Value::map([]),
+        }))
+    }
+
+    async fn create_active_profile(&self, profile: NewProfile, _now_ms: i64) -> Result<(), Cause> {
+        self.known
+            .lock()
+            .expect("known")
+            .push(profile.email.clone());
+        self.created.lock().expect("created").push(profile);
+        Ok(())
+    }
+}
+
+fn bulk_create_router(store: Arc<BulkCreateStore>, allowed: bool) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        None,
+        Arc::new(Profiles::default()),
+        Arc::new(Teams::default()),
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_bulk_create(store, allowed, "0.0")
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn bulk_create_params(password: &str, emails: &[&str]) -> Value {
+    Value::map([
+        (Value::kw("password"), Value::str(password)),
+        (
+            Value::kw("emails"),
+            Value::List(emails.iter().map(|email| Value::str(*email)).collect()),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn bulk_create_profiles_creates_clean_and_skips() {
+    let store = Arc::new(BulkCreateStore {
+        known: Mutex::new(vec!["taken@example.com".to_owned()]),
+        ..BulkCreateStore::default()
+    });
+    let router = bulk_create_router(Arc::clone(&store), true);
+    let response = send(
+        &router,
+        post_params(
+            "bulk-create-profiles",
+            None,
+            bulk_create_params(
+                "shared-secret",
+                &[" New@Example.com ", "taken@example.com", "new@example.com"],
+            ),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("created"),
+        Some(&Value::List(vec![Value::str("new@example.com")]))
+    );
+    assert_eq!(
+        body.get_kw("skipped"),
+        Some(&Value::List(vec![
+            Value::str("taken@example.com"),
+            Value::str("new@example.com"),
+        ]))
+    );
+    let created = store.created.lock().expect("created");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].email, "new@example.com");
+    assert_eq!(created[0].fullname, "new");
+    assert!(created[0].is_active);
+    assert_eq!(
+        created[0].props.get_kw("onboarding-viewed"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        created[0].props.get_kw("viewed-tutorial?"),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(
+        created[0].props.get_kw("release-notes-viewed"),
+        Some(&Value::str("0.0"))
+    );
+    assert!(password::verify("shared-secret", &created[0].password_hash).expect("verify"));
+}
+
+#[tokio::test]
+async fn bulk_create_profiles_requires_the_feature_flag() {
+    let store = Arc::new(BulkCreateStore::default());
+    let router = bulk_create_router(Arc::clone(&store), false);
+    let response = send(
+        &router,
+        post_params(
+            "bulk-create-profiles",
+            None,
+            bulk_create_params("shared-secret", &["new@example.com"]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("bulk-create-profiles-not-allowed")
+    );
+    assert!(store.created.lock().expect("created").is_empty());
+}
+
+#[tokio::test]
+async fn bulk_create_profiles_rejects_a_blank_password() {
+    let store = Arc::new(BulkCreateStore::default());
+    let router = bulk_create_router(Arc::clone(&store), true);
+    let response = send(
+        &router,
+        post_params(
+            "bulk-create-profiles",
+            None,
+            bulk_create_params("   ", &["new@example.com"]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("params-validation")
+    );
+    assert!(store.created.lock().expect("created").is_empty());
 }

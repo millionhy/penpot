@@ -463,6 +463,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `organization-setup-sso` 邮件，邮箱按小写去重并跳过 muted、bounce 或
   complaint 超阈值的 profile。rpc nitrate 115 条 + mailer 60 条；
   workspace 1289 passed + 81 ignored。
+- M140 已有：`bulk-create-profiles`。公开命令，`password` 非空且不超
+  500 个 UTF-16 单位，`emails` 为地址向量。旗标
+  `admin-console-bulk-create-profiles` 关闭时回
+  `bulk-create-profiles-not-allowed`；开启后按顺序清洗地址，已存在或本批
+  先前刚建的地址记入 `skipped`，其余建为已激活账号并共用一次派生的密码
+  哈希，props 合并 `create-profile` 默认值。rpc nitrate 118 条；
+  workspace 1292 passed + 81 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

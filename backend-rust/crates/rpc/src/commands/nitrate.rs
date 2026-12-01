@@ -35,10 +35,12 @@ use crate::response::CommandResult;
 use super::projects::RoleFlags;
 use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
+use crate::commands::auth::{clean_email, AuthProfile};
 use crate::commands::email_change::EmailChangeOptions;
 use crate::commands::invitations::{
     identity_claims, mail_value, member_is_muted, EmailReports, InviteeProfile, InviterProfile,
 };
+use crate::commands::registration::{profile_props, NewProfile, PASSWORD_MAX};
 
 /// `(with-retries 3)` counts three total attempts.
 const ATTEMPTS: usize = 3;
@@ -486,6 +488,17 @@ pub trait NitrateSsoChangeStore: Send + Sync {
     async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause>;
 }
 
+/// Reads and writes of `bulk-create-profiles`.
+#[async_trait]
+pub trait NitrateBulkCreateStore: Send + Sync {
+    /// The live profile with this email, active or not.
+    async fn profile_by_email(&self, email: &str) -> Result<Option<AuthProfile>, Cause>;
+
+    /// One transaction: insert the already-active profile, its default team
+    /// and its `Drafts` project.
+    async fn create_active_profile(&self, profile: NewProfile, now_ms: i64) -> Result<(), Cause>;
+}
+
 /// One `sql:get-organization-invitations` row, `photo-id` resolved by the
 /// command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -647,6 +660,12 @@ pub struct NitrateCommands {
     sso_mail_options: EmailChangeOptions,
     /// `sql:get-teams-detail`; absent in the read-only test routers.
     team_details: Option<Arc<dyn NitrateTeamDetailStore>>,
+    /// `bulk-create-profiles`; absent in the read-only test routers.
+    bulk_create: Option<Arc<dyn NitrateBulkCreateStore>>,
+    /// `admin-console-bulk-create-profiles` flag.
+    bulk_create_allowed: bool,
+    /// `cf/version`'s `:main`, stored as `release-notes-viewed`.
+    bulk_create_version: String,
     /// Realtime publisher of `notify-team-change`; absent in the read-only
     /// test routers.
     notifier: Option<Arc<dyn Notifier>>,
@@ -685,6 +704,9 @@ impl NitrateCommands {
             sso_mail: None,
             sso_mail_options: EmailChangeOptions::default(),
             team_details: None,
+            bulk_create: None,
+            bulk_create_allowed: false,
+            bulk_create_version: "0.0".to_owned(),
             notifier: None,
         }
     }
@@ -772,6 +794,21 @@ impl NitrateCommands {
     #[must_use]
     pub fn with_team_details(mut self, details: Arc<dyn NitrateTeamDetailStore>) -> Self {
         self.team_details = Some(details);
+        self
+    }
+
+    /// Wire `bulk-create-profiles` and its
+    /// `admin-console-bulk-create-profiles` flag.
+    #[must_use]
+    pub fn with_bulk_create(
+        mut self,
+        store: Arc<dyn NitrateBulkCreateStore>,
+        allowed: bool,
+        version: impl Into<String>,
+    ) -> Self {
+        self.bulk_create = Some(store);
+        self.bulk_create_allowed = allowed;
+        self.bulk_create_version = version.into();
         self
     }
 
@@ -1107,6 +1144,28 @@ impl NitrateCommands {
                     ])),
                 );
             }
+        }
+
+        if let Some(bulk_create) = self.bulk_create.clone() {
+            let allowed = self.bulk_create_allowed;
+            let version = self.bulk_create_version.clone();
+            let clock = Arc::clone(&self.clock);
+            registry.register(
+                Command::new("bulk-create-profiles", move |ctx| {
+                    bulk_create_profiles(
+                        allowed,
+                        Arc::clone(&bulk_create),
+                        version.clone(),
+                        Arc::clone(&clock),
+                        ctx,
+                    )
+                })
+                .public()
+                .params(ParamSchema::new([
+                    ParamSpec::required("password", ParamKind::Str),
+                    ParamSpec::required("emails", ParamKind::Vec(Box::new(ParamKind::Email))),
+                ])),
+            );
         }
 
         if enabled {
@@ -2347,6 +2406,80 @@ async fn send_organization_setup_sso_emails(
         mail_store.enqueue_mail(mail, queue, now_ms).await?;
     }
     Ok(())
+}
+
+/// `bulk-create-profiles`: create already-active accounts that share one
+/// password, skipping addresses that already have a profile.
+fn bulk_create_profiles(
+    allowed: bool,
+    store: Arc<dyn NitrateBulkCreateStore>,
+    version: String,
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if !allowed {
+            return Err(cause(
+                "restriction",
+                "bulk-create-profiles-not-allowed",
+                Some("Bulk profile creation is disabled by config."),
+            ));
+        }
+        let Some(password) = ctx.param("password").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        if password.trim().is_empty() || password.encode_utf16().count() > PASSWORD_MAX {
+            return Err(params_validation());
+        }
+        let Some(Value::List(values)) = ctx.param("emails") else {
+            return Err(params_validation());
+        };
+        let mut emails = Vec::with_capacity(values.len());
+        for value in values {
+            let Some(text) = value.as_str() else {
+                return Err(params_validation());
+            };
+            emails.push(clean_email(text));
+        }
+
+        let hash = password::derive(password).map_err(|error| {
+            Cause::other(format!("could not derive the password hash: {error}"))
+        })?;
+        let now_ms = (clock)();
+        let mut created = Vec::new();
+        let mut skipped = Vec::new();
+        for email in emails {
+            if store.profile_by_email(&email).await?.is_some() {
+                skipped.push(email);
+                continue;
+            }
+            let fullname = email.split('@').next().unwrap_or_default().to_owned();
+            store
+                .create_active_profile(
+                    NewProfile {
+                        id: Uuid::new_v4(),
+                        email: email.clone(),
+                        fullname,
+                        password_hash: hash.clone(),
+                        props: profile_props(
+                            &Value::map([(Value::kw("onboarding-viewed"), Value::Bool(true))]),
+                            &version,
+                        ),
+                        is_active: true,
+                    },
+                    now_ms,
+                )
+                .await?;
+            created.push(email);
+        }
+
+        let vector =
+            |values: Vec<String>| Value::List(values.into_iter().map(Value::str).collect());
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("created"), vector(created)),
+            (Value::kw("skipped"), vector(skipped)),
+        ])))
+    })
 }
 
 /// The command-level half of `ssrf/safe-url?`: a http(s) URL with a host,
