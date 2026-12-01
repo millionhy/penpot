@@ -297,6 +297,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `api/activation-codes/redeem`，把 410/409/其它 4xx 映射成
   `expired-/used-/invalid-activation-code`，成功回
   `{cancel-at: instant|null}`。`CommandResult::text` 负责原样文本体。
+- M112 已有：`check-organization-members`。参数
+  `organization-id` 与 `emails`（邮箱向量）；flag 关闭回 `{}`。
+  打开时先 `assert-membership`，组织不存在与用户非成员分别回
+  `organization-does-not-exist`/`user-doesnt-belong-organization`；
+  随后按 `sql:get-profiles-by-emails` 查未删除 profile，对照
+  `api/organizations/<org>/members-list`，逐邮箱回布尔值。成员列表
+  不可用时全部 false，与 Clojure 一致。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
@@ -692,9 +699,10 @@ M5 起依赖 `aws-sdk-s3 1.123` / `aws-config 1.8`，二者声明 Rust 1.91，�
   GL `gpu_state`），要先抽平台无关 core，且需要 file-data 解码 → 暂缓。
 - **file data blob**：`file.data` / `file_data.data` 是 **Fressian v4/v5**（`app.common.fressian`，JVM 专有，
   Rust 无实现）。本阶段不读不写，也不引入 `fressian`/`lz4`/`zstd` 依赖。
-  因此 `add-file-transient-changes`、binfile 导入导出、`update-file` 写路径、缩略图渲染生成、nitrate
-  一律列为永久排除。缩略图的读取、上传存储、元数据写入与原始图片上传
-  （M56–M64）不在排除范围内。
+  因此 `add-file-transient-changes`、binfile 导入导出、`update-file` 写路径与
+  缩略图渲染生成一律列为永久排除。nitrate 的只读命令与激活码流程已从
+  M109 起单独移植，不在该排除范围内。缩略图的读取、上传存储、元数据写入
+  与原始图片上传（M56–M64）同样不在排除范围内。
 
 ## 认证说明
 

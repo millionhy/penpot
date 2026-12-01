@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.210 本轮（2026-12-01，第二百零九批：backend-rust M112 组织成员检查）
+
+- 目标：补 `check-organization-members`，让组织的邀请与成员表单
+  不再依赖 Java 后端。
+- 参数：`organization-id`（uuid）与 `emails`（`[:vector ::sm/email]`）。
+- 行为：flag 关闭回 `{}`；打开时会话鉴权，先 `assert-membership`
+  （`api/organizations/<org>/members/<profile>`，要求 `isMember` 为真
+  且 `organizationId` 非空；组织不存在回 `organization-does-not-exist`，
+  非成员回 `user-doesnt-belong-organization`），再按
+  `sql:get-profiles-by-emails` 查未删除 profile，最后读
+  `api/organizations/<org>/members-list`。结果按输入邮箱逐个回布尔值，
+  未知邮箱或已知但非组织成员都为 false。
+- 公共件：`NitrateClient` 增 `organization_membership` 与
+  `organization_members`；`NitrateProfileStore` 增
+  `profile_ids_by_emails`，pg 侧按 `email = ANY($1)` 读未删除行。
+  成员列表不可用时按 Clojure 的 `(into #{} nil)` 处理为全 false。
+- 顺带：Rust 1.98 的 pedantic lint 命中旧代码，修了 `parse_warning`
+  的重复分支、`parse_redeem` 与 `optional_integer` 的
+  `Option<Option<_>>`、测试里多余 raw 字符串；`demo.rs` 的
+  `parse_duration_ms` 加 `#[must_use]` 并标注两处有意 cast。
+- 测试：rpc 路由 6 条 + 命令内 3 条单测 + pg 1 条 `#[ignore]` live；
+  workspace 1120 passed + 73 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：Clojure 的 `::db/transaction` 未移植（这里只有两次只读）；
+  参数邮箱的去重依赖 Transit map，与 Clojure `into {}` 一致；未跑真实
+  Nitrate 与 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.209 本轮（2026-12-01，第二百零八批：backend-rust M111 激活码请求与兑换）
 
 - 目标：补 Nitrate 激活码两条命令：

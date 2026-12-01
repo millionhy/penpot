@@ -9,6 +9,7 @@
 //! HTTP status, `null` for 4xx and 204, and `null` again when the JSON body
 //! does not fit the warning schema.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -67,12 +68,24 @@ pub struct NitrateIdentity {
     pub public_key: String,
 }
 
+/// `schema:profile-organization` narrowed to the fields `assert-membership`
+/// reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizationMembership {
+    pub is_member: bool,
+    pub organization_id: Option<Uuid>,
+}
+
 /// The one profile field the activation-code commands read.
 #[async_trait]
 pub trait NitrateProfileStore: Send + Sync {
     /// `(db/get cfg :profile {:id profile-id})`'s email; `None` when the row
     /// is missing or soft-deleted.
     async fn profile_email(&self, profile_id: Uuid) -> Result<Option<String>, Cause>;
+
+    /// `sql:get-profiles-by-emails`: the live profiles whose email is in
+    /// `emails`, returned as `(email, profile-id)` pairs.
+    async fn profile_ids_by_emails(&self, emails: &[String]) -> Result<Vec<(String, Uuid)>, Cause>;
 }
 
 /// One call to the admin console.
@@ -104,6 +117,19 @@ pub trait NitrateClient: Send + Sync {
         profile_id: Uuid,
         email: Option<&str>,
     ) -> Result<Option<Option<i64>>, Cause>;
+
+    /// `api/organizations/<org>/members/<profile>`; `None` when the payload
+    /// breaks the schema.
+    async fn organization_membership(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationMembership>, Cause>;
+
+    /// `api/organizations/<org>/members-list`; `None` when the payload breaks
+    /// the schema.
+    async fn organization_members(&self, organization_id: Uuid)
+        -> Result<Option<Vec<Uuid>>, Cause>;
 }
 
 /// Registers `get-subscription-warning`.
@@ -180,6 +206,18 @@ impl NitrateCommands {
                 "activation-code",
                 ParamKind::Str,
             )])),
+        );
+
+        let client = self.client.clone();
+        let profiles = Arc::clone(&self.profiles);
+        registry.register(
+            Command::new("check-organization-members", move |ctx| {
+                check_organization_members(enabled, client.clone(), Arc::clone(&profiles), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("organization-id", ParamKind::Uuid),
+                ParamSpec::required("emails", ParamKind::Vec(Box::new(ParamKind::Email))),
+            ])),
         );
     }
 }
@@ -384,6 +422,85 @@ fn identity_unavailable() -> Cause {
     )
 }
 
+/// `app.nitrate/assert-membership`: a missing organization answers
+/// `organization-does-not-exist`, and a known organization the profile does
+/// not belong to answers `user-doesnt-belong-organization`.
+async fn assert_membership(
+    client: &dyn NitrateClient,
+    profile_id: Uuid,
+    organization_id: Uuid,
+) -> Result<(), Cause> {
+    let membership = client
+        .organization_membership(profile_id, organization_id)
+        .await?;
+    match membership {
+        None => Err(organization_does_not_exist()),
+        Some(membership) if membership.organization_id.is_none() => {
+            Err(organization_does_not_exist())
+        }
+        Some(membership) if !membership.is_member => {
+            Err(cause("validation", "user-doesnt-belong-organization", None))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+fn organization_does_not_exist() -> Cause {
+    cause("validation", "organization-does-not-exist", None)
+}
+
+fn check_organization_members(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    profiles: Arc<dyn NitrateProfileStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if !enabled {
+            return Ok(CommandResult::ok(Value::map([])));
+        }
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let emails: Vec<String> = ctx
+            .param("emails")
+            .and_then(Value::items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect();
+
+        assert_membership(client.as_ref(), profile_id, organization_id).await?;
+
+        let by_email: HashMap<String, Uuid> = profiles
+            .profile_ids_by_emails(&emails)
+            .await?
+            .into_iter()
+            .collect();
+        // A missing or unusable member list behaves like Clojure's
+        // `(into #{} nil)`: every address answers false.
+        let member_ids: HashSet<Uuid> = client
+            .organization_members(organization_id)
+            .await?
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        Ok(CommandResult::ok(Value::map(emails.iter().map(|email| {
+            let is_member = by_email
+                .get(email)
+                .is_some_and(|profile_id| member_ids.contains(profile_id));
+            (Value::str(email.clone()), Value::Bool(is_member))
+        }))))
+    })
+}
+
 fn invalid_activation_code() -> Cause {
     cause(
         "validation",
@@ -525,7 +642,37 @@ impl NitrateClient for NitrateHttpClient {
         if status == 204 {
             return Ok(None);
         }
-        Ok(parse_redeem(&response.body))
+        Ok(parse_redeem(&response.body).map(|cancel| match cancel {
+            RedeemCancel::Null => None,
+            RedeemCancel::At(milliseconds) => Some(milliseconds),
+        }))
+    }
+
+    async fn organization_membership(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationMembership>, Cause> {
+        let body = self
+            .fetch(
+                &format!("api/organizations/{organization_id}/members/{profile_id}"),
+                Some(profile_id),
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_membership(&body)))
+    }
+
+    async fn organization_members(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<Vec<Uuid>>, Cause> {
+        let body = self
+            .fetch(
+                &format!("api/organizations/{organization_id}/members-list"),
+                None,
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_organization_members(&body)))
     }
 }
 
@@ -640,15 +787,14 @@ fn unavailable(uri: &str, status: Option<u16>) -> Cause {
 fn parse_warning(body: &str) -> Option<SubscriptionWarning> {
     let json = decode_json(body)?;
     match json {
-        Json::Null => None,
         Json::Object(map) => {
             let kind = match map.get("type").or_else(|| map.get(":type")) {
                 None | Some(Json::Null) => None,
                 Some(Json::String(kind)) => Some(kind.clone()),
                 Some(_) => return None,
             };
-            let days_from_expiry = optional_integer(&map, "days-from-expiry")?;
-            let days_until_expiry = optional_integer(&map, "days-until-expiry")?;
+            let days_from_expiry = optional_integer(&map, "days-from-expiry").ok()?;
+            let days_until_expiry = optional_integer(&map, "days-until-expiry").ok()?;
             let expiration_date = match map.get("expiration-date") {
                 None | Some(Json::Null) => None,
                 Some(value) => Some(parse_instant(value)?),
@@ -746,26 +892,70 @@ fn parse_identity(body: &str) -> Option<NitrateIdentity> {
     })
 }
 
+/// The three states `[:map [:cancel-at [:maybe timestamp]]]` distinguishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RedeemCancel {
+    /// The key is present and null.
+    Null,
+    /// The key is present with an instant in epoch milliseconds.
+    At(i64),
+}
+
 /// `[:map [:cancel-at [:maybe timestamp]]]`: the key is required, `null` is
 /// allowed.
-fn parse_redeem(body: &str) -> Option<Option<i64>> {
+fn parse_redeem(body: &str) -> Option<RedeemCancel> {
     let Json::Object(map) = decode_json(body)? else {
         return None;
     };
     match map.get("cancel-at").or_else(|| map.get("cancelAt")) {
         None => None,
-        Some(Json::Null) => Some(None),
-        Some(value) => Some(Some(parse_instant(value)?)),
+        Some(Json::Null) => Some(RedeemCancel::Null),
+        Some(value) => Some(RedeemCancel::At(parse_instant(value)?)),
     }
 }
 
-/// `Some(None)` when the key is absent or null, `Some(Some(days))` for an
-/// integer, and `None` when the value breaks the schema.
-fn optional_integer(map: &serde_json::Map<String, Json>, key: &str) -> Option<Option<i64>> {
+/// `schema:profile-organization`; only `is-member` is required, and
+/// `organization-id` may be absent or null.
+fn parse_membership(body: &str) -> Option<OrganizationMembership> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    let is_member = match map.get("is-member").or_else(|| map.get("isMember"))? {
+        Json::Bool(flag) => *flag,
+        _ => return None,
+    };
+    let organization_id = match map
+        .get("organization-id")
+        .or_else(|| map.get("organizationId"))
+    {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => Some(Uuid::parse_str(text).ok()?),
+        Some(_) => return None,
+    };
+    Some(OrganizationMembership {
+        is_member,
+        organization_id,
+    })
+}
+
+/// `[:vector ::sm/uuid]` of `api/organizations/<org>/members-list`.
+fn parse_organization_members(body: &str) -> Option<Vec<Uuid>> {
+    let Json::Array(items) = decode_json(body)? else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| item.as_str().and_then(|text| Uuid::parse_str(text).ok()))
+        .collect()
+}
+
+/// `Ok(None)` when the key is absent or null, `Ok(Some(days))` for an
+/// integer, and `Err(())` when the value breaks the schema.
+fn optional_integer(map: &serde_json::Map<String, Json>, key: &str) -> Result<Option<i64>, ()> {
     match map.get(key) {
-        None | Some(Json::Null) => Some(None),
-        Some(Json::Number(number)) => number.as_i64().map(Some),
-        Some(_) => None,
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Number(number)) => number.as_i64().map(Some).ok_or(()),
+        Some(_) => Err(()),
     }
 }
 
@@ -820,7 +1010,7 @@ mod tests {
     #[test]
     fn rejects_schema_mismatches() {
         for body in [
-            r#"[]"#,
+            r"[]",
             r#""warning""#,
             r#"{"type":7}"#,
             r#"{"days-from-expiry":"5"}"#,
@@ -858,6 +1048,10 @@ mod tests {
         }
     }
 
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "one shape for every scripted transport answer"
+    )]
     fn response(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
         Ok(HttpResponse {
             status,
@@ -992,7 +1186,7 @@ mod tests {
     #[test]
     fn rejects_bad_organization_rows() {
         for body in [
-            r#"{}"#,
+            r"{}",
             r#"[{"id":"nope","name":"a","slug":"a","team-count":1,"member-count":1}]"#,
             r#"[{"id":"00000000-0000-0000-0000-00000000000a","slug":"a","team-count":1,"member-count":1}]"#,
             r#"[{"id":"00000000-0000-0000-0000-00000000000a","name":"a","slug":"a","team-count":1.5,"member-count":1}]"#,
@@ -1077,12 +1271,110 @@ mod tests {
         assert_eq!(parse_identity(r#"{"nitrate-id":"n"}"#), None);
         assert_eq!(parse_identity("[]"), None);
 
-        assert_eq!(parse_redeem(r#"{"cancel-at":null}"#), Some(None));
+        assert_eq!(
+            parse_redeem(r#"{"cancel-at":null}"#),
+            Some(RedeemCancel::Null)
+        );
         assert_eq!(
             parse_redeem(r#"{"cancel-at":"2026-12-06T12:00:00Z"}"#),
-            Some(Some(1_796_558_400_000))
+            Some(RedeemCancel::At(1_796_558_400_000))
         );
         assert_eq!(parse_redeem("{}"), None);
         assert_eq!(parse_redeem(r#"{"cancel-at":"soon"}"#), None);
+    }
+
+    #[test]
+    fn parses_membership() {
+        assert_eq!(
+            parse_membership(
+                r#"{"isMember":true,"organizationId":"00000000-0000-0000-0000-00000000000a",
+                    "defaultTeamId":null,"createdAt":"2026-12-01T00:00:00Z"}"#
+            ),
+            Some(OrganizationMembership {
+                is_member: true,
+                organization_id: Some(Uuid::from_u128(0x0a)),
+            })
+        );
+        assert_eq!(
+            parse_membership(r#"{"is-member":false}"#),
+            Some(OrganizationMembership {
+                is_member: false,
+                organization_id: None,
+            })
+        );
+        assert_eq!(
+            parse_membership(r#"{"isMember":false,"organizationId":null}"#),
+            Some(OrganizationMembership {
+                is_member: false,
+                organization_id: None,
+            })
+        );
+        for body in [
+            r"{}",
+            r#"{"isMember":"yes"}"#,
+            r#"{"isMember":true,"organizationId":"nope"}"#,
+            r#"{"isMember":true,"organizationId":7}"#,
+            "[]",
+            "nope",
+        ] {
+            assert_eq!(parse_membership(body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn parses_organization_members() {
+        assert_eq!(
+            parse_organization_members(
+                r#"["00000000-0000-0000-0000-00000000000a",
+                    "00000000-0000-0000-0000-00000000000b"]"#
+            ),
+            Some(vec![Uuid::from_u128(0x0a), Uuid::from_u128(0x0b)])
+        );
+        assert_eq!(parse_organization_members("[]"), Some(Vec::new()));
+        for body in [r"{}", r#"["nope"]"#, r"[7]", "null"] {
+            assert_eq!(parse_organization_members(body), None, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn membership_and_member_list_use_the_clojure_paths() {
+        let organization_id = Uuid::from_u128(0x0a);
+        let profile_id = Uuid::from_u128(7);
+        let transport = FakeTransport::new(vec![
+            response(
+                200,
+                r#"{"isMember":true,"organizationId":"00000000-0000-0000-0000-00000000000a"}"#,
+            ),
+            response(200, r#"["00000000-0000-0000-0000-000000000007"]"#),
+        ]);
+        let client = client(Arc::clone(&transport));
+        let membership = client
+            .organization_membership(profile_id, organization_id)
+            .await
+            .expect("membership")
+            .expect("some");
+        assert!(membership.is_member);
+        let members = client
+            .organization_members(organization_id)
+            .await
+            .expect("members")
+            .expect("some");
+        assert_eq!(members, vec![profile_id]);
+
+        let requests = transport.requests();
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/members/{profile_id}")
+        );
+        assert!(requests[0]
+            .headers
+            .contains(&("x-profile-id".to_owned(), profile_id.to_string())));
+        assert_eq!(
+            requests[1].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/members-list")
+        );
+        assert!(requests[1]
+            .headers
+            .contains(&("x-profile-id".to_owned(), String::new())));
     }
 }

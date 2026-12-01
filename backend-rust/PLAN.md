@@ -1523,9 +1523,15 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 `api/identity`，把身份与邮箱编码成 base64 文本附件）和
 `redeem-nitrate-activation-code`（POST 兑换接口，410/409/其它 4xx
 分别映射为过期/已用/无效）；`response` 新增原样文本体，
-`PgNitrateProfiles` 提供邮箱读取。下一步
-转向 `update-file` 与 binfile 依赖；`clone-template` 仍依赖
-binfile。
+`PgNitrateProfiles` 提供邮箱读取。M112 补了
+`check-organization-members`：flag 关闭回 `{}`，打开时先
+`assert-membership`（不存在/非成员两种校验错误），再按
+`sql:get-profiles-by-emails` 查未删除 profile，对照
+`api/organizations/<org>/members-list` 逐邮箱回布尔值；成员列表
+不可用时全 false，与 Clojure 的 `(into #{} nil)` 一致。下一步
+转向 `all-organization-members-in-team` 等组织成员读命令；
+`update-file` 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile
+约束。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

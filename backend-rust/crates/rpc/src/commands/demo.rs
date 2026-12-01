@@ -219,6 +219,12 @@ fn expires_in(ctx: &crate::context::CommandContext) -> Result<Option<i64>, Cause
 
 /// `ct/duration`'s string form: `d`, `h`, `m`, `s` and `ms` segments, with
 /// an optional leading minus.
+#[must_use]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "duration values stay far inside f64's exact integer range"
+)]
 pub fn parse_duration_ms(text: &str) -> Option<i64> {
     let text = text.trim();
     let (negative, mut rest) = match text.strip_prefix('-') {

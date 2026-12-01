@@ -10,7 +10,7 @@ use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
     NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateProfileStore,
-    OwnedOrganizationSummary, SubscriptionWarning,
+    OrganizationMembership, OwnedOrganizationSummary, SubscriptionWarning,
 };
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
 use tower::ServiceExt;
@@ -47,7 +47,13 @@ struct Client {
     connectivity: Option<NitrateConnectivity>,
     organizations: Option<Vec<OwnedOrganizationSummary>>,
     identity: Option<NitrateIdentity>,
+    #[allow(
+        clippy::option_option,
+        reason = "mirrors the wire schema's three states"
+    )]
     redeem: Option<Option<i64>>,
+    membership: Option<OrganizationMembership>,
+    members: Option<Vec<Uuid>>,
     error: Option<Cause>,
 }
 
@@ -118,25 +124,75 @@ impl NitrateClient for Client {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
-        Ok(self.redeem.clone())
+        Ok(self.redeem)
+    }
+
+    async fn organization_membership(
+        &self,
+        profile_id: Uuid,
+        _organization_id: Uuid,
+    ) -> Result<Option<OrganizationMembership>, Cause> {
+        self.calls.lock().expect("calls").push(profile_id);
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.membership.clone())
+    }
+
+    async fn organization_members(
+        &self,
+        _organization_id: Uuid,
+    ) -> Result<Option<Vec<Uuid>>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.members.clone())
     }
 }
 
-struct Profiles(Option<String>);
+#[derive(Default)]
+struct Profiles {
+    email: Option<String>,
+    ids: Vec<(String, Uuid)>,
+}
 
 #[async_trait::async_trait]
 impl NitrateProfileStore for Profiles {
     async fn profile_email(&self, _profile_id: Uuid) -> Result<Option<String>, Cause> {
-        Ok(self.0.clone())
+        Ok(self.email.clone())
+    }
+
+    async fn profile_ids_by_emails(&self, emails: &[String]) -> Result<Vec<(String, Uuid)>, Cause> {
+        Ok(self
+            .ids
+            .iter()
+            .filter(|(email, _)| emails.contains(email))
+            .cloned()
+            .collect())
     }
 }
 
 fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
+    app_with_profiles(
+        enabled,
+        client,
+        Arc::new(Profiles {
+            email: Some("user@example.com".to_owned()),
+            ids: Vec::new(),
+        }),
+    )
+}
+
+fn app_with_profiles(
+    enabled: bool,
+    client: Option<Arc<Client>>,
+    profiles: Arc<Profiles>,
+) -> Router {
     let mut registry = Registry::new();
     NitrateCommands::new(
         enabled,
         client.map(|client| client as Arc<dyn NitrateClient>),
-        Arc::new(Profiles(Some("user@example.com".to_owned()))),
+        profiles,
         "http://penpot.test/",
     )
     .register(&mut registry);
@@ -517,6 +573,189 @@ async fn redeem_requires_the_activation_code() {
     let response = send(
         &router,
         post_to("redeem-nitrate-activation-code", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("params-validation")
+    );
+}
+
+const ORGANIZATION: Uuid = Uuid::from_u128(0x0a);
+
+fn member_params(emails: &[&str]) -> Value {
+    Value::map([
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+        (
+            Value::kw("emails"),
+            Value::List(emails.iter().map(|email| Value::str(*email)).collect()),
+        ),
+    ])
+}
+
+fn membership(is_member: bool) -> OrganizationMembership {
+    OrganizationMembership {
+        is_member,
+        organization_id: Some(ORGANIZATION),
+    }
+}
+
+#[tokio::test]
+async fn check_organization_members_is_empty_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-members",
+            Some(PROFILE),
+            member_params(&["a@example.com"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::map([]));
+}
+
+#[tokio::test]
+async fn check_organization_members_maps_each_email() {
+    let alice = Uuid::from_u128(0x11);
+    let bob = Uuid::from_u128(0x12);
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        members: Some(vec![alice]),
+        ..Client::default()
+    });
+    let profiles = Arc::new(Profiles {
+        email: None,
+        ids: vec![
+            ("alice@example.com".to_owned(), alice),
+            ("bob@example.com".to_owned(), bob),
+        ],
+    });
+    let router = app_with_profiles(true, Some(Arc::clone(&client)), profiles);
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-members",
+            Some(PROFILE),
+            member_params(&["alice@example.com", "bob@example.com", "carol@example.com"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(
+        data.get(&Value::str("alice@example.com".to_owned())),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        data.get(&Value::str("bob@example.com".to_owned())),
+        Some(&Value::Bool(false)),
+        "a known profile outside the organization is false"
+    );
+    assert_eq!(
+        data.get(&Value::str("carol@example.com".to_owned())),
+        Some(&Value::Bool(false)),
+        "an unknown address is false"
+    );
+    assert_eq!(client.calls(), vec![PROFILE]);
+}
+
+#[tokio::test]
+async fn check_organization_members_without_a_member_list_answers_false() {
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        members: None,
+        ..Client::default()
+    });
+    let profiles = Arc::new(Profiles {
+        email: None,
+        ids: vec![("alice@example.com".to_owned(), Uuid::from_u128(0x11))],
+    });
+    let router = app_with_profiles(true, Some(client), profiles);
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-members",
+            Some(PROFILE),
+            member_params(&["alice@example.com"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await,
+        Value::map([(
+            Value::str("alice@example.com".to_owned()),
+            Value::Bool(false)
+        )])
+    );
+}
+
+#[tokio::test]
+async fn check_organization_members_requires_membership() {
+    let router = app(
+        true,
+        Some(Arc::new(Client {
+            membership: Some(membership(false)),
+            ..Client::default()
+        })),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-members",
+            Some(PROFILE),
+            member_params(&["alice@example.com"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("user-doesnt-belong-organization")
+    );
+}
+
+#[tokio::test]
+async fn check_organization_members_requires_an_existing_organization() {
+    let router = app(true, Some(Arc::new(Client::default())));
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-members",
+            Some(PROFILE),
+            member_params(&["alice@example.com"]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("organization-does-not-exist")
+    );
+}
+
+#[tokio::test]
+async fn check_organization_members_rejects_bad_addresses() {
+    let router = app(true, Some(Arc::new(Client::default())));
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-members",
+            Some(PROFILE),
+            member_params(&["not-an-email"]),
+        ),
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
