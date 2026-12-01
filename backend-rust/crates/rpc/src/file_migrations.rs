@@ -19,7 +19,7 @@
 //! `ObjectsMap`) so an objects map stays an objects map.
 
 use errors::Cause;
-use transit::{Map, Value};
+use transit::{Map, Set, Value};
 use uuid::Uuid;
 
 use crate::commands::cause;
@@ -33,8 +33,10 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-10",
     "legacy-12",
     "legacy-13",
+    "legacy-26",
     "legacy-27",
     "legacy-31",
+    "legacy-32",
     "legacy-34",
     "legacy-36",
     "legacy-37",
@@ -46,11 +48,15 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-52",
     "0002-normalize-bool-content-v2",
     "0005-deprecate-image-type",
+    "0011-fix-invalid-text-touched-flags",
     "0013-fix-component-path",
     "0014-clear-components-nil-objects",
     "0017-fix-layout-flex-dir",
     "0021-fix-shape-svg-attrs",
+    "0023-repair-token-themes-with-inexistent-sets",
     "0024b-fix-stroke-cap-placement",
+    "0025-repair-empty-text-content",
+    "0026-fix-svg-raw-shapes-uuids",
     "0028-normalize-constrained-values",
     "0029-move-background-blur-out-of-blur",
     "0030-remove-stroke-per-side-attr",
@@ -160,6 +166,10 @@ fn legacy_version(name: &str) -> Option<i64> {
     name.strip_prefix("legacy-")?.parse().ok()
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one dispatch arm per ported migration"
+)]
 fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
     match id {
         "legacy-2" => update_containers(data, |shape| Ok(normalize_shape_seq(shape))),
@@ -184,8 +194,10 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         "legacy-10" => update_pages(data, |page| Ok(drop_page_root_rect(page))),
         "legacy-12" => update_pages(data, |page| Ok(fix_saved_grids(page))),
         "legacy-13" => update_containers(data, |shape| Ok(add_image_radius(shape))),
+        "legacy-26" => update_containers(data, |shape| Ok(fix_nil_transforms(shape))),
         "legacy-27" => update_containers(data, |shape| Ok(rename_component_flags(shape))),
         "legacy-31" => update_containers(data, |shape| Ok(rename_thumbnail_flag(shape))),
+        "legacy-32" => update_containers(data, |shape| Ok(fix_svg_attrs(shape))),
         "legacy-34" => update_containers(data, |shape| Ok(drop_path_geometry(shape))),
         "legacy-36" => update_container_maps(data, |container| Ok(drop_nil_object_key(container))),
         "legacy-37" => {
@@ -205,6 +217,9 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }
         "0005-deprecate-image-type" => {
             update_containers(data, |shape| Ok(deprecate_image_type(shape)))
+        }
+        "0011-fix-invalid-text-touched-flags" => {
+            update_containers(data, |shape| Ok(fix_text_touched_flags(shape)))
         }
         "0013-fix-component-path" => {
             let Some(components) = data.get_kw("components").cloned() else {
@@ -230,8 +245,20 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }
         "0017-fix-layout-flex-dir" => update_containers(data, |shape| Ok(fix_flex_dir(shape))),
         "0021-fix-shape-svg-attrs" => update_containers(data, |shape| Ok(fix_svg_attrs(shape))),
+        "0023-repair-token-themes-with-inexistent-sets" => {
+            if let Some(tokens) = data.get_kw("tokens-lib").cloned() {
+                set_key(data, "tokens-lib", repair_token_themes(&tokens));
+            }
+            Ok(())
+        }
         "0024b-fix-stroke-cap-placement" => {
             update_containers(data, |shape| Ok(fix_stroke_caps(shape)))
+        }
+        "0025-repair-empty-text-content" => {
+            update_containers(data, |shape| Ok(repair_text_content(shape)))
+        }
+        "0026-fix-svg-raw-shapes-uuids" => {
+            update_containers(data, |shape| Ok(fix_svg_raw_shape_uuids(shape)))
         }
         "0028-normalize-constrained-values" => {
             update_pages(data, |page| Ok(repair_constrained_page(page)))?;
@@ -262,7 +289,7 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
 
 fn migration_features(id: &str) -> &'static [&'static str] {
     match id {
-        "0021-fix-shape-svg-attrs" => &["fdata/shape-data-type"],
+        "0021-fix-shape-svg-attrs" | "legacy-32" => &["fdata/shape-data-type"],
         _ => &[],
     }
 }
@@ -471,6 +498,329 @@ fn make_rect(x: f64, y: f64, width: f64, height: f64) -> Value {
         (Value::kw("x2"), Value::Double(x + width)),
         (Value::kw("y2"), Value::Double(y + height)),
     ])
+}
+
+/// legacy-26: every shape carries its transform and inverse.
+fn fix_nil_transforms(shape: &Value) -> Value {
+    let mut out = shape.clone();
+    for key in ["transform", "transform-inverse"] {
+        if out.get_kw(key).is_none_or(Value::is_nil) {
+            set_key(&mut out, key, identity_matrix());
+        }
+    }
+    out
+}
+
+fn identity_matrix() -> Value {
+    Value::map([
+        (Value::kw("a"), Value::Double(1.0)),
+        (Value::kw("b"), Value::Double(0.0)),
+        (Value::kw("c"), Value::Double(0.0)),
+        (Value::kw("d"), Value::Double(1.0)),
+        (Value::kw("e"), Value::Double(0.0)),
+        (Value::kw("f"), Value::Double(0.0)),
+    ])
+}
+
+const TEXT_TOUCHED_GROUPS: [&str; 3] = [
+    "text-content-text",
+    "text-content-attribute",
+    "text-content-structure",
+];
+
+/// 0011: text-level touched flags imply the content group.
+fn fix_text_touched_flags(shape: &Value) -> Value {
+    let Some(touched) = shape.get_kw("touched") else {
+        return shape.clone();
+    };
+    let mut has_content_group = false;
+    let mut has_text_group = false;
+    if let Some(items) = touched.items() {
+        for item in items {
+            let Some(group) = item.as_keyword() else {
+                continue;
+            };
+            if group.starts_with("swap-slot-") {
+                continue;
+            }
+            has_content_group |= group == "content-group";
+            has_text_group |= TEXT_TOUCHED_GROUPS.contains(&group);
+        }
+    }
+    if !has_text_group || has_content_group {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    set_key(
+        &mut out,
+        "touched",
+        add_touched_group(touched, "content-group"),
+    );
+    out
+}
+
+fn add_touched_group(touched: &Value, group: &str) -> Value {
+    match touched {
+        Value::Set(set) => {
+            let mut out = set.clone();
+            out.insert(Value::kw(group));
+            Value::Set(out)
+        }
+        Value::OrderedSet(set) => {
+            let mut out = set.clone();
+            out.insert(Value::kw(group));
+            Value::OrderedSet(out)
+        }
+        Value::List(items) => {
+            let mut out = items.clone();
+            out.push(Value::kw(group));
+            Value::List(out)
+        }
+        Value::Array(items) => {
+            let mut out = items.clone();
+            out.push(Value::kw(group));
+            Value::Array(out)
+        }
+        Value::Nil => {
+            let mut out = Set::new();
+            out.insert(Value::kw(group));
+            Value::Set(out)
+        }
+        other => other.clone(),
+    }
+}
+
+/// 0026: `svg-raw` child ids were persisted as plain strings.
+fn fix_svg_raw_shape_uuids(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("svg-raw") {
+        return shape.clone();
+    }
+    let Some(shapes) = shape.get_kw("shapes") else {
+        return shape.clone();
+    };
+    let Some(updated) = map_sequence(shapes, |item| match item {
+        Value::Str(text) => Uuid::parse_str(text).map_or(Value::Nil, Value::Uuid),
+        other => other.clone(),
+    }) else {
+        return shape.clone();
+    };
+    let mut out = shape.clone();
+    set_key(&mut out, "shapes", updated);
+    out
+}
+
+fn default_text_span() -> Value {
+    Value::map([
+        (Value::kw("text"), Value::str("")),
+        (
+            Value::kw("fills"),
+            Value::List(vec![Value::map([
+                (Value::kw("fill-color"), Value::str("#000000")),
+                (Value::kw("fill-opacity"), Value::Integer(1)),
+            ])]),
+        ),
+    ])
+}
+
+fn default_text_paragraph() -> Value {
+    Value::map([
+        (Value::kw("type"), Value::str("paragraph")),
+        (
+            Value::kw("children"),
+            Value::List(vec![default_text_span()]),
+        ),
+    ])
+}
+
+fn default_text_paragraph_set() -> Value {
+    Value::map([
+        (Value::kw("type"), Value::str("paragraph-set")),
+        (
+            Value::kw("children"),
+            Value::List(vec![default_text_paragraph()]),
+        ),
+    ])
+}
+
+/// 0025: repair text trees with empty or missing children levels.
+fn repair_text_content(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let content = shape.get_kw("content").cloned().unwrap_or(Value::Nil);
+    let mut out = shape.clone();
+    set_key(&mut out, "content", repair_text_root(&content));
+    out
+}
+
+fn repair_text_root(content: &Value) -> Value {
+    let is_root = content.get_kw("type").and_then(Value::as_str) == Some("root");
+    let Some(map) = content.as_map().filter(|_| is_root) else {
+        let mut out = Map::new();
+        out.insert(Value::kw("vertical-align"), Value::str("top"));
+        out.insert(Value::kw("type"), Value::str("root"));
+        out.insert(
+            Value::kw("children"),
+            Value::List(vec![default_text_paragraph_set()]),
+        );
+        if let Some(map) = content.as_map() {
+            if let Some(align) = map.get_kw("vertical-align") {
+                out.insert(Value::kw("vertical-align"), align.clone());
+            }
+        }
+        return Value::Map(out);
+    };
+    let children = match map.get_kw("children") {
+        Some(children) if sequence_len(children) > 0 => children.clone(),
+        _ => Value::List(vec![default_text_paragraph_set()]),
+    };
+    let mut out = Map::new();
+    out.insert(Value::kw("vertical-align"), Value::str("top"));
+    out.insert(Value::kw("type"), Value::str("root"));
+    if let Some(align) = map.get_kw("vertical-align") {
+        out.insert(Value::kw("vertical-align"), align.clone());
+    }
+    let repaired = map_sequence(&children, repair_text_paragraph_set)
+        .unwrap_or_else(|| Value::List(vec![default_text_paragraph_set()]));
+    out.insert(Value::kw("children"), repaired);
+    Value::Map(out)
+}
+
+fn repair_text_paragraph_set(node: &Value) -> Value {
+    if node.get_kw("type").and_then(Value::as_str) != Some("paragraph-set") {
+        return default_text_paragraph_set();
+    }
+    let Some(children) = node.get_kw("children") else {
+        return with_children(node, vec![default_text_paragraph()]);
+    };
+    if sequence_len(children) == 0 {
+        return with_children(node, vec![default_text_paragraph()]);
+    }
+    let Some(updated) = map_sequence(children, repair_text_paragraph) else {
+        return with_children(node, vec![default_text_paragraph()]);
+    };
+    with_key(node, "children", updated)
+}
+
+fn repair_text_paragraph(node: &Value) -> Value {
+    if node.get_kw("type").and_then(Value::as_str) != Some("paragraph") {
+        return default_text_paragraph();
+    }
+    let Some(children) = node.get_kw("children") else {
+        return with_children(node, vec![default_text_span()]);
+    };
+    if sequence_len(children) == 0 {
+        return with_children(node, vec![default_text_span()]);
+    }
+    let Some(updated) = map_sequence(children, repair_text_span) else {
+        return with_children(node, vec![default_text_span()]);
+    };
+    with_key(node, "children", updated)
+}
+
+fn repair_text_span(node: &Value) -> Value {
+    match (node.as_map(), node.get_kw("text").and_then(Value::as_str)) {
+        (Some(_), Some(_)) => node.clone(),
+        _ => default_text_span(),
+    }
+}
+
+fn with_children(node: &Value, children: Vec<Value>) -> Value {
+    with_key(node, "children", Value::List(children))
+}
+
+fn with_key(node: &Value, key: &str, value: Value) -> Value {
+    let mut out = node.clone();
+    set_key(&mut out, key, value);
+    out
+}
+
+fn sequence_len(value: &Value) -> usize {
+    match value {
+        Value::List(items) | Value::Array(items) => items.len(),
+        _ => 0,
+    }
+}
+
+/// 0023: theme `:sets` may name token sets that no longer exist.
+fn repair_token_themes(tokens_lib: &Value) -> Value {
+    let Some(sets) = tokens_lib.get_kw("sets") else {
+        return tokens_lib.clone();
+    };
+    let mut names = std::collections::BTreeSet::new();
+    collect_token_set_names(sets, &mut names);
+    let Some(themes) = tokens_lib.get_kw("themes") else {
+        return tokens_lib.clone();
+    };
+    let updated = map_token_themes(themes, &names);
+    let mut out = tokens_lib.clone();
+    set_key(&mut out, "themes", updated);
+    out
+}
+
+fn collect_token_set_names(value: &Value, names: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            if map.get_kw("tokens").is_some() {
+                if let Some(name) = map.get_kw("name").and_then(Value::as_str) {
+                    names.insert(name.to_owned());
+                }
+            }
+            for (_, item) in map.iter() {
+                collect_token_set_names(item, names);
+            }
+        }
+        Value::List(items) | Value::Array(items) => {
+            for item in items {
+                collect_token_set_names(item, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn map_token_themes(value: &Value, names: &std::collections::BTreeSet<String>) -> Value {
+    let (Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map)) = value else {
+        return value.clone();
+    };
+    let mut out = Map::new();
+    for (key, item) in map.iter() {
+        let item = if key.as_keyword() == Some("sets") {
+            repair_theme_sets(item, names)
+        } else {
+            map_token_themes(item, names)
+        };
+        out.insert(key.clone(), item);
+    }
+    rebuild_like(value, out)
+}
+
+fn repair_theme_sets(sets: &Value, names: &std::collections::BTreeSet<String>) -> Value {
+    let keep = |item: &Value| item.as_str().is_some_and(|name| names.contains(name));
+    match sets {
+        Value::Set(set) => {
+            let mut out = Set::new();
+            for item in set.iter() {
+                if keep(item) {
+                    out.insert(item.clone());
+                }
+            }
+            Value::Set(out)
+        }
+        Value::OrderedSet(set) => {
+            let mut out = Set::new();
+            for item in set.iter() {
+                if keep(item) {
+                    out.insert(item.clone());
+                }
+            }
+            Value::OrderedSet(out)
+        }
+        Value::List(_) | Value::Array(_) => {
+            filter_sequence(sets, keep).unwrap_or_else(|| sets.clone())
+        }
+        other => other.clone(),
+    }
 }
 
 /// legacy-41: shapes with a selrect but missing geometry copy it back.
@@ -2512,5 +2862,233 @@ mod tests {
             .expect("value");
         assert_eq!(value.encode_utf16().count(), VARIANT_PROPERTY_MAX_LENGTH);
         assert_eq!(value, "\u{1f642}".repeat(30));
+    }
+
+    #[test]
+    fn legacy_26_fills_missing_transforms() {
+        let shape = Value::map([(Value::kw("name"), Value::str("rect"))]);
+        let shape = fix_nil_transforms(&shape);
+        assert_eq!(shape.get_kw("transform"), Some(&identity_matrix()));
+        assert_eq!(shape.get_kw("transform-inverse"), Some(&identity_matrix()));
+
+        let existing = Value::map([(Value::kw("a"), Value::Double(2.0))]);
+        let shape = Value::map([
+            (Value::kw("transform"), existing.clone()),
+            (Value::kw("transform-inverse"), Value::Nil),
+        ]);
+        let shape = fix_nil_transforms(&shape);
+        assert_eq!(shape.get_kw("transform"), Some(&existing));
+        assert_eq!(shape.get_kw("transform-inverse"), Some(&identity_matrix()));
+    }
+
+    #[test]
+    fn legacy_32_converts_svg_attrs_and_registers_the_feature() {
+        let mut data = single_shape(Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("svg-attrs"),
+                Value::map([(Value::kw("class"), Value::str("hero"))]),
+            ),
+            (
+                Value::kw("svg-viewbox"),
+                Value::map([
+                    (Value::kw("x"), Value::Integer(0)),
+                    (Value::kw("y"), Value::Integer(0)),
+                    (Value::kw("width"), Value::Integer(10)),
+                    (Value::kw("height"), Value::Integer(20)),
+                ]),
+            ),
+        ]));
+        let outcome = migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-32"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        assert_eq!(outcome.features, vec!["fdata/shape-data-type".to_owned()]);
+        let shape = shape_in(&data);
+        assert_eq!(
+            shape
+                .get_kw("svg-attrs")
+                .and_then(|attrs| attrs.get_kw("className"))
+                .and_then(Value::as_str),
+            Some("hero")
+        );
+        assert_eq!(
+            shape
+                .get_kw("svg-viewbox")
+                .and_then(|viewbox| viewbox.get_kw("x2")),
+            Some(&Value::Double(10.0))
+        );
+    }
+
+    #[test]
+    fn text_touched_flags_gain_the_content_group() {
+        let touched = Value::Set(Set::from_iter([
+            Value::kw("text-content-text"),
+            Value::kw("swap-slot-00000000-0000-0000-0000-000000000001"),
+        ]));
+        let shape = Value::map([(Value::kw("touched"), touched.clone())]);
+        let shape = fix_text_touched_flags(&shape);
+        let Some(Value::Set(out)) = shape.get_kw("touched") else {
+            panic!("touched")
+        };
+        assert!(out.contains(&Value::kw("content-group")));
+        assert!(out.contains(&Value::kw("text-content-text")));
+
+        let complete = Value::Set(Set::from_iter([
+            Value::kw("text-content-text"),
+            Value::kw("content-group"),
+        ]));
+        let shape = Value::map([(Value::kw("touched"), complete.clone())]);
+        assert_eq!(
+            fix_text_touched_flags(&shape).get_kw("touched"),
+            Some(&complete)
+        );
+
+        let plain = Value::map([(Value::kw("name"), Value::str("rect"))]);
+        assert_eq!(fix_text_touched_flags(&plain), plain);
+    }
+
+    #[test]
+    fn svg_raw_child_ids_become_uuids() {
+        let id = Uuid::from_u128(5);
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("svg-raw")),
+            (
+                Value::kw("shapes"),
+                Value::List(vec![Value::str(id.to_string()), Value::Uuid(id)]),
+            ),
+        ]);
+        let shape = fix_svg_raw_shape_uuids(&shape);
+        let Some(Value::List(shapes)) = shape.get_kw("shapes") else {
+            panic!("shapes")
+        };
+        assert_eq!(shapes[0].as_uuid(), Some(id));
+        assert_eq!(shapes[1].as_uuid(), Some(id));
+
+        let invalid = Value::map([
+            (Value::kw("type"), Value::kw("svg-raw")),
+            (Value::kw("shapes"), Value::List(vec![Value::str("nope")])),
+        ]);
+        let invalid = fix_svg_raw_shape_uuids(&invalid);
+        let Some(Value::List(shapes)) = invalid.get_kw("shapes") else {
+            panic!("shapes")
+        };
+        assert!(shapes[0].is_nil());
+
+        let rect = Value::map([(Value::kw("type"), Value::kw("rect"))]);
+        assert_eq!(fix_svg_raw_shape_uuids(&rect), rect);
+    }
+
+    #[test]
+    fn repair_empty_text_content_seeds_missing_levels() {
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("text")),
+            (
+                Value::kw("content"),
+                Value::map([
+                    (Value::kw("type"), Value::str("root")),
+                    (Value::kw("vertical-align"), Value::str("bottom")),
+                    (Value::kw("children"), Value::List(Vec::new())),
+                ]),
+            ),
+        ]);
+        let shape = repair_text_content(&shape);
+        let content = shape.get_kw("content").expect("content");
+        assert_eq!(content.get_kw("type").and_then(Value::as_str), Some("root"));
+        assert_eq!(
+            content.get_kw("vertical-align").and_then(Value::as_str),
+            Some("bottom")
+        );
+        let Some(Value::List(paragraph_sets)) = content.get_kw("children") else {
+            panic!("paragraph sets")
+        };
+        assert_eq!(paragraph_sets.len(), 1);
+        let Some(Value::List(paragraphs)) = paragraph_sets[0].get_kw("children") else {
+            panic!("paragraphs")
+        };
+        assert_eq!(paragraphs.len(), 1);
+        let Some(Value::List(spans)) = paragraphs[0].get_kw("children") else {
+            panic!("spans")
+        };
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].get_kw("text").and_then(Value::as_str), Some(""));
+        let Some(Value::List(fills)) = spans[0].get_kw("fills") else {
+            panic!("fills")
+        };
+        assert_eq!(
+            fills[0].get_kw("fill-color").and_then(Value::as_str),
+            Some("#000000")
+        );
+
+        let broken = Value::map([
+            (Value::kw("type"), Value::kw("text")),
+            (Value::kw("content"), Value::str("broken")),
+        ]);
+        let broken = repair_text_content(&broken);
+        assert_eq!(
+            broken
+                .get_kw("content")
+                .and_then(|content| content.get_kw("type"))
+                .and_then(Value::as_str),
+            Some("root")
+        );
+    }
+
+    #[test]
+    fn token_themes_drop_missing_set_names() {
+        let tokens = Value::map([
+            (
+                Value::kw("sets"),
+                Value::map([(
+                    Value::Uuid(Uuid::from_u128(1)),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+                        (Value::kw("name"), Value::str("core")),
+                        (Value::kw("tokens"), Value::Map(Map::new())),
+                    ]),
+                )]),
+            ),
+            (
+                Value::kw("themes"),
+                Value::map([(
+                    Value::Uuid(Uuid::from_u128(2)),
+                    Value::map([
+                        (Value::kw("name"), Value::str("Group")),
+                        (
+                            Value::kw("themes"),
+                            Value::map([(
+                                Value::Uuid(Uuid::from_u128(3)),
+                                Value::map([
+                                    (Value::kw("id"), Value::Uuid(Uuid::from_u128(3))),
+                                    (Value::kw("name"), Value::str("Theme")),
+                                    (
+                                        Value::kw("sets"),
+                                        Value::Set(Set::from_iter([
+                                            Value::str("core"),
+                                            Value::str("missing"),
+                                        ])),
+                                    ),
+                                ]),
+                            )]),
+                        ),
+                    ]),
+                )]),
+            ),
+        ]);
+        let tokens = repair_token_themes(&tokens);
+        let theme = tokens
+            .get_kw("themes")
+            .and_then(|groups| groups.get(&Value::Uuid(Uuid::from_u128(2))))
+            .and_then(|group| group.get_kw("themes"))
+            .and_then(|themes| themes.get(&Value::Uuid(Uuid::from_u128(3))))
+            .expect("theme");
+        let Some(Value::Set(sets)) = theme.get_kw("sets") else {
+            panic!("sets")
+        };
+        assert_eq!(sets.len(), 1);
+        assert!(sets.contains(&Value::str("core")));
     }
 }

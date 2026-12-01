@@ -761,6 +761,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   快照、`file_change` 与 `file.features`；`file_migrations` 38
   条测试通过。已实现 27/86 条迁移。已知偏差：svg 属性白名单
   过滤未做，其余 59 条变换未移植。
+- M195 已有：文本、tokens 与形状迁移。新增 `legacy-26`
+  （补单位矩阵）、`legacy-32`（svg 属性转换与 feature）、
+  `0011`（补 `:content-group` touched 标记）、`0025`（修复四层
+  文本树）、`0026`（svg-raw 子 id 转 UUID）、`0023`（去掉主题
+  里不存在的 token set 名）。`file_migrations` 44 条测试通过。
+  已实现 33/86 条迁移。已知偏差：主题缺少 `:sets` 时不补空集，
+  svg 属性白名单仍未做，其余 53 条变换未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

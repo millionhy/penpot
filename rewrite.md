@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.291 本轮（2026-12-02，第二百九十批：backend-rust M195 文本、tokens 与形状迁移）
+
+- 目标：补一批不依赖 libs 的清洗类变换，继续压缩剩余迁移。
+- 新增 `legacy-26`（缺失的 transform/transform-inverse 补单位矩阵）、
+  `legacy-32`（同 0021 的 svg 属性转换并登记
+  `fdata/shape-data-type`）、`0011-fix-invalid-text-touched-flags`
+  （有文本级 touched 时补 `:content-group`，跳过 swap-slot）、
+  `0025-repair-empty-text-content`（root/paragraph-set/paragraph/span
+  四层补默认节点，保留 `:vertical-align`）、
+  `0026-fix-svg-raw-shapes-uuids`（`:shapes` 字符串 id 转 UUID）、
+  `0023-repair-token-themes-with-inexistent-sets`（主题 `:sets`
+  与现存 token set 名求交集）。
+- 新增 `identity_matrix`、`add_touched_group`、文本树修复与
+  token set 名收集助手。
+- 测试：`file_migrations` 44 条通过；`rpc` 全量通过；fmt 与 clippy
+  （`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已实现 33/86 条迁移。
+- 已知偏差：主题缺少 `:sets` 时不补空集；svg 属性白名单过滤未做；
+  其余 53 条变换未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.290 本轮（2026-12-02，第二百八十九批：backend-rust M194 文本树与几何迁移）
 
 - 目标：补齐依赖文本树与几何/约束归一化的四条变换，并让迁移新增

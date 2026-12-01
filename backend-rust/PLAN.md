@@ -1873,8 +1873,15 @@ rect 并登记 `fdata/shape-data-type`，`0028` 钳制圆角、布局、
 `features`，PG 把它并进自动快照、`file_change` 与
 `file.features`。`file_migrations` 38 条测试通过；fmt 与 clippy
 （`-p rpc -p pg --all-targets`）通过。已实现 27/86 条迁移。
-已知偏差：svg 属性白名单过滤未做，其余 59 条变换未移植。下一步
-M195：补 token/主题与组件类变换。
+已知偏差：svg 属性白名单过滤未做，其余 59 条变换未移植。
+M195 补文本、tokens 与形状清洗：`legacy-26` 补单位矩阵，
+`legacy-32` 复用 svg 属性转换并登记 feature，`0011` 补
+`:content-group` touched 标记，`0025` 修复四层文本树，
+`0026` 把 svg-raw 子 id 转 UUID，`0023` 去掉主题里不存在的
+token set 名。`file_migrations` 44 条测试通过；fmt 与 clippy
+（`-p rpc -p pg --all-targets`）通过。已实现 33/86 条迁移。
+已知偏差：主题缺少 `:sets` 时不补空集，svg 属性白名单仍未做，
+其余 53 条变换未移植。下一步 M196：描边/填充清洗与阴影颜色。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
