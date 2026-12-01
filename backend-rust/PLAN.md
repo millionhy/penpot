@@ -1839,6 +1839,15 @@ M190 补齐命令级限流元数据：`climit::COMMAND_LIMITS` 记录 21 条
 对拍（解析 `(sv/defmethod ::x` 与 `::climit/id`）；workspace
 1539 passed + 82 ignored。已知偏差：`::climit/key-fn` 与 Clojure
 一样无效，指标与 bucket 回收未接。下一步补迁移变换与完整校验。
+M191 落文件迁移骨架：`rpc::file_migrations` 提供待办差集、按数字
+版本合成 `legacy-N`、`need_migration` 判定与 `migrate_file` 主循环；
+容器遍历保留 map 变体，`data` 补 `:id` 并删内嵌 `:version`。首批
+移植 `legacy-2`、`legacy-5`、`0017`、`0029`、`0030` 五条变换，
+其余待办回 `internal/migration-not-implemented`，不静默标记。
+15 条单测通过；fmt 与 clippy（`-p rpc --all-targets`）通过。已知
+偏差：执行尚未接 `update-file`、`check-file-data`/`libs`/新增
+feature 未移植。下一步 M192：再落一批变换并把迁移接进
+`update-file` 的写事务。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

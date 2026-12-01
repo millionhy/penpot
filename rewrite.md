@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M190 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M191 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（其余迁移变换/执行接线/完整校验与审计中间件），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,37 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.287 本轮（2026-12-02，第二百八十六批：backend-rust M191 文件迁移骨架）
+
+- 目标：把 `app.common.files.migrations` 的判定与集合规则搬进
+  Rust，并落第一批不依赖几何库的变换；迁移执行仍未接
+  `update-file`。
+- 新增 `rpc::file_migrations`：`pending_migrations` 按
+  `available-migrations` 顺序求差集；`generate_migrations_from_version`
+  从数字版本合成 `legacy-N`；`need_migration` 覆盖缺版本、版本不是
+  67、以及缺任意迁移三种情况。
+- `migrate_file` 在无历史迁移时先用版本合成 legacy 集，再按顺序
+  应用待办；`data` 补 `:id`、跑完删掉内嵌 `:version`，返回完整
+  迁移集、实际应用列表与 v67 版本号。容器遍历同时覆盖
+  `:pages-index` 与 `:components`，并保留
+  `Map`/`OrderedMap`/`ObjectsMap` 变体。
+- 已移植 5 条：`legacy-2`（shapes 序列转向量）、`legacy-5`
+  （本地组件实例补 `component-file`）、`0017`（flex 方向关键字）、
+  `0029`（background blur 移出 `:blur`）、`0030`（删
+  `stroke-per-side`）。其余迁移遇到时回
+  `internal/migration-not-implemented`，不静默标记为已迁移。
+- 测试：15 条，覆盖顺序、版本合成、need-migration、5 条变换、
+  完整集回报、未实现失败与幂等；`cargo test -p rpc file_migrations`
+  15 passed；fmt 与 clippy（`-p rpc --all-targets -D warnings`）
+  通过。
+- 已知偏差：未接 `update-file`（M192）；`check-file-data`、迁移
+  新增 feature（`cfeat/*new*`）与库解析（`libs`）未移植；v4
+  fressian 把 vector/seq 折成同一变体，`legacy-2` 只对 v1/v3
+  transit 块有可观察效果。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

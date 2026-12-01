@@ -50,6 +50,7 @@ pub mod binfile_import;
 pub mod climit;
 pub mod commands;
 mod context;
+pub mod file_migrations;
 pub mod file_update;
 pub mod media;
 pub mod notify;

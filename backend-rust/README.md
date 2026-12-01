@@ -730,6 +730,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `get-limits` 反转成 global → by-profile。新增顺序用例与 Clojure
   源对拍；workspace 1539 passed + 82 ignored。已知偏差：
   `::climit/key-fn` 与 Clojure 一样无效。
+- M191 已有：文件迁移骨架。`rpc::file_migrations` 按
+  `available-migrations` 顺序求待办差集，按数字版本合成
+  `legacy-N`，`need_migration` 覆盖缺版本/版本不符/缺迁移三种
+  情况；`migrate_file` 补 `:id`、删内嵌 `:version`、返回完整迁移
+  集。首批 5 条变换：`legacy-2`、`legacy-5`、`0017`、`0029`、
+  `0030`；其余待办回 `internal/migration-not-implemented`。
+  `cargo test -p rpc file_migrations` 15 passed。已知偏差：执行未接
+  `update-file`，`check-file-data`、`libs` 与迁移新增 feature 未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
