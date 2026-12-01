@@ -11,6 +11,7 @@ publish.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 axum.workspace = true
+binfile = { path = "../binfile" }
 chrono.workspace = true
 config = { path = "../config" }
 db = { path = "../db" }

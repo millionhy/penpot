@@ -30,6 +30,7 @@ use super::media_refs::collect_used_media;
 use super::zipfile::store_zip;
 use super::{authentication_required, cause, not_found, params_validation};
 
+pub use super::binfile_import::{BinfileImportCommands, BinfileImportStorage};
 pub use crate::binfile_import::{BinfileImportSessions, BinfileImportStore};
 
 /// Time the exported archive stays in the `tempfile` bucket.

@@ -31,17 +31,20 @@ use config::Config;
 use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
-    PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
-    PgDemoProfiles, PgEmailChangeStore, PgErrorReportStore, PgFeedbackMailQueue, PgFileCreateStore,
-    PgFileStore, PgFontStore, PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore,
-    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore,
-    PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore,
-    PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgBinfileImportStore,
+    PgCommentStore, PgDashboardStore, PgDemoProfiles, PgEmailChangeStore, PgErrorReportStore,
+    PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFontStore, PgInvitationStore,
+    PgNitrateProfiles, PgPluginRegistryStore, PgProfileSettingsStore, PgProfileStore,
+    PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker,
+    PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
 use rpc::commands::auth::{AuthCommands, LoginLockout, LogoutCommands};
-use rpc::commands::binfile::{BinfileCommands, BinfileStorage, StoredObject};
+use rpc::commands::binfile::{
+    BinfileCommands, BinfileImportCommands, BinfileImportSessions, BinfileImportStorage,
+    BinfileStorage, StoredObject,
+};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::demo::{DemoCommands, DemoOptions};
@@ -121,6 +124,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let logo_store: Arc<dyn OrganizationLogoStore> = storage_blobs.clone();
     let tempfile_store: Arc<dyn TempfileStore> = storage_blobs.clone();
     let binfile_storage: Arc<dyn BinfileStorage> = storage_blobs.clone();
+    let binfile_import_storage: Arc<dyn BinfileImportStorage> = storage_blobs.clone();
     let media_store: Arc<dyn FileMediaStore> = storage_blobs;
 
     let token = Token::new(secret)?;
@@ -243,6 +247,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         deletion_delay,
         blob_store,
         binfile_storage,
+        binfile_import_storage,
         media_store,
         font_assets,
         Arc::clone(&bus),
@@ -936,6 +941,7 @@ fn register_file_commands(
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
     binfile_storage: Arc<dyn BinfileStorage>,
+    binfile_import_storage: Arc<dyn BinfileImportStorage>,
     media_store: Arc<dyn FileMediaStore>,
     font_assets: Arc<dyn FontAssetStore>,
     bus: Arc<dyn ws::RedisBus>,
@@ -979,7 +985,7 @@ fn register_file_commands(
         .with_enabled_features(config::enabled_features(config.flags()))
         .register(registry);
     let library_store: Arc<dyn LibraryStore> = store.clone();
-    LibraryCommands::new(Arc::clone(&library_store), projects)
+    LibraryCommands::new(Arc::clone(&library_store), Arc::clone(&projects))
         .with_blob_store(Arc::clone(&blob_store))
         .register(registry);
     let binfile_source: Arc<dyn rpc::commands::binfile::BinfileSource> =
@@ -994,6 +1000,17 @@ fn register_file_commands(
         public_uri: config.public_uri().to_owned(),
         version: registration_options(config).version,
     }
+    .register(registry);
+    let binfile_sessions: Arc<dyn BinfileImportSessions> = store.clone();
+    BinfileImportCommands::new(
+        Arc::new(PgBinfileImportStore::new(database.clone())),
+        Arc::clone(&projects),
+        binfile_sessions,
+        Arc::clone(&binfile_import_storage),
+        import_limits(config),
+    )
+    .with_blob_store(Arc::clone(&blob_store))
+    .with_enabled_features(config::enabled_features(config.flags()))
     .register(registry);
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
@@ -1021,6 +1038,29 @@ fn register_file_commands(
         .register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
+}
+
+/// `setup-limits` of `app.binfile.v3`, with the namespace defaults.
+fn import_limits(config: &Config) -> binfile::ArchiveLimits {
+    let defaults = binfile::ArchiveLimits::default();
+    binfile::ArchiveLimits {
+        max_binary_entry_size: config
+            .i64("binfile-import-max-binary-entry-size")
+            .and_then(|value| u64::try_from(value).ok())
+            .unwrap_or(defaults.max_binary_entry_size),
+        max_text_entry_size: config
+            .i64("binfile-import-max-text-entry-size")
+            .and_then(|value| u64::try_from(value).ok())
+            .unwrap_or(defaults.max_text_entry_size),
+        max_text_total_size: config
+            .i64("binfile-import-max-text-total-size")
+            .and_then(|value| u64::try_from(value).ok())
+            .unwrap_or(defaults.max_text_total_size),
+        max_zip_entries: config
+            .i64("binfile-import-max-zip-entries")
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(defaults.max_zip_entries),
+    }
 }
 
 struct StorageFileBlobs {
@@ -1138,6 +1178,36 @@ impl BinfileStorage for StorageFileBlobs {
             hash: object.metadata.hash.clone(),
             data,
         }))
+    }
+}
+
+#[async_trait::async_trait]
+impl BinfileImportStorage for StorageFileBlobs {
+    async fn put_import_object(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        bucket: &str,
+        touched_at_ms: i64,
+    ) -> Result<Uuid, String> {
+        let touched_at = DateTime::<Utc>::from_timestamp_millis(touched_at_ms)
+            .ok_or_else(|| format!("invalid import touched-at {touched_at_ms}"))?;
+        let bucket =
+            Bucket::from_name(bucket).ok_or_else(|| format!("unknown storage bucket {bucket}"))?;
+        let content = Content::bytes(content);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(bucket, content_type).with_hash(hash);
+        let params = PutParams::new(content, metadata)
+            .touch(true)
+            .touched_at(Some(touched_at))
+            .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
     }
 }
 

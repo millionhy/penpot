@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use config::{
     feature_for_flag, ValueKind, ALL_FLAGS, BACKEND_ONLY_FEATURES, DEFAULT_FEATURES, DEFAULT_FLAGS,
-    FRONTEND_ONLY_FEATURES, KNOWN_KEYS, NO_MIGRATION_FEATURES, PENDING_KEYS,
+    FRONTEND_ONLY_FEATURES, KNOWN_KEYS, NO_MIGRATION_FEATURES, PENDING_KEYS, SUPPORTED_FEATURES,
 };
 
 fn source(relative: &[&str]) -> String {
@@ -173,6 +173,20 @@ fn feature_partitions_match_the_cljc_sets() {
             .collect::<BTreeSet<_>>(),
         no_migration,
         "NO_MIGRATION_FEATURES drifted from features.cljc"
+    );
+}
+
+#[test]
+fn supported_features_match_the_cljc_set() {
+    let source = features_source();
+    let expected = quoted_strings(block(&source, "supported-features", '#', '}'));
+    let actual: BTreeSet<String> = SUPPORTED_FEATURES
+        .iter()
+        .map(|feature| (*feature).to_owned())
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "SUPPORTED_FEATURES drifted from features.cljc"
     );
 }
 

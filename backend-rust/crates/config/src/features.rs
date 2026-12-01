@@ -34,6 +34,25 @@ pub const FRONTEND_ONLY_FEATURES: &[&str] = &[
     "tokens/numeric-input",
 ];
 
+/// `supported-features` (sorted): every feature this backend understands.
+pub const SUPPORTED_FEATURES: &[&str] = &[
+    "components/v2",
+    "design-tokens/v1",
+    "fdata/objects-map",
+    "fdata/path-data",
+    "fdata/pointer-map",
+    "fdata/shape-data-type",
+    "layout/grid",
+    "plugins/runtime",
+    "render-wasm/v1",
+    "styles/v2",
+    "text-editor-wasm/v1",
+    "text-editor/v2",
+    "text-editor/v2-html-paste",
+    "tokens/numeric-input",
+    "variants/v1",
+];
+
 /// `backend-only-features` (sorted).
 pub const BACKEND_ONLY_FEATURES: &[&str] = &["fdata/objects-map", "fdata/pointer-map"];
 

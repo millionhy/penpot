@@ -1696,7 +1696,10 @@ plugin-data）。M163 定稿文件行字段与存储版 `file.data`（去 nil、
 `pg::binfile_import` 锁项目后写 `file`/`file_data`/媒体/缩略图/
 库关系并 touch 项目，`file_data` 用 v4 fdata blob，重复文件 id 回
 `object-not-found`；导入不写 `file_profile_rel`，访问按项目团队算。
-下一步接 `import-binfile` 命令。
+M166 接上 `import-binfile`：multipart/upload-id、v3 版本识别、
+feature 检查、对象上传、SSE progress/end 与 server 接线；
+`resolution` 仍是空 map。下一步补导入完成度（会话消费、外部库、
+migrations）并转 `clone-template`。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

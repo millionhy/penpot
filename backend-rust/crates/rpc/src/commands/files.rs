@@ -2564,7 +2564,12 @@ pub(crate) async fn upload_session_chunk_list(
     session_id: Uuid,
     profile_id: Uuid,
 ) -> Result<Vec<(Uuid, i64)>, Cause> {
-    match store.upload_session_chunks(session_id, profile_id).await? {
+    ready_chunks(store.upload_session_chunks(session_id, profile_id).await?)
+}
+
+/// Validate one upload-session read and return its ordered chunks.
+pub(crate) fn ready_chunks(outcome: UploadSessionChunks) -> Result<Vec<(Uuid, i64)>, Cause> {
+    match outcome {
         UploadSessionChunks::Ready { chunks, .. } => Ok(chunks),
         UploadSessionChunks::NotFound => Err(cause(
             "not-found",

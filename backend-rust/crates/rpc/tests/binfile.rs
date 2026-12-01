@@ -12,9 +12,14 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::binfile::{
-    BinfileCommands, BinfileSource, BinfileStorage, StoredObject, EXPORT_TTL_MS,
+    BinfileCommands, BinfileImportCommands, BinfileImportSessions, BinfileImportStorage,
+    BinfileImportStore, BinfileSource, BinfileStorage, StoredObject, EXPORT_TTL_MS,
 };
-use rpc::commands::files::{FileMediaObjectRow, LibraryRow};
+use rpc::commands::dashboard::ProjectRow;
+use rpc::commands::files::{FileBlobStore, FileMediaObjectRow, LibraryRow, UploadSessionChunks};
+use rpc::commands::projects::{
+    AllProjectRow, ProjectCopy, ProjectDetail, ProjectFileRow, ProjectStore, RoleFlags,
+};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -631,4 +636,624 @@ async fn export_binfile_reports_a_missing_storage_object() {
         Some("binfile-storage-object")
     );
     assert!(harness.storage.puts.lock().expect("puts").is_empty());
+}
+
+// --- import-binfile (M166) -------------------------------------------------
+
+const IMPORT_FILE: Uuid = Uuid::from_u128(80);
+const IMPORT_PAGE: Uuid = Uuid::from_u128(81);
+const IMPORT_MEDIA: Uuid = Uuid::from_u128(82);
+const IMPORT_OBJECT: Uuid = Uuid::from_u128(900);
+const IMPORT_CHUNK: Uuid = Uuid::from_u128(901);
+
+#[derive(Default)]
+struct ImportStore {
+    writes: Mutex<Vec<(binfile::ImportWritePlan, Uuid, Uuid, i64)>>,
+}
+
+#[async_trait::async_trait]
+impl BinfileImportStore for ImportStore {
+    async fn team_features(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(vec![
+            "design-tokens/v1".to_owned(),
+            "tokens/numeric-input".to_owned(),
+        ])
+    }
+
+    async fn write_import(
+        &self,
+        plan: &binfile::ImportWritePlan,
+        profile_id: Uuid,
+        project_id: Uuid,
+        timestamp_ms: i64,
+    ) -> Result<(), Cause> {
+        self.writes.lock().expect("writes").push((
+            plan.clone(),
+            profile_id,
+            project_id,
+            timestamp_ms,
+        ));
+        Ok(())
+    }
+}
+
+/// `(content, content-type, bucket, touched-at)` of one stored object.
+type ImportPut = (Vec<u8>, String, String, i64);
+
+#[derive(Default)]
+struct ImportStorage {
+    puts: Mutex<Vec<ImportPut>>,
+}
+
+#[async_trait::async_trait]
+impl BinfileImportStorage for ImportStorage {
+    async fn put_import_object(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        bucket: &str,
+        touched_at_ms: i64,
+    ) -> Result<Uuid, String> {
+        self.puts.lock().expect("puts").push((
+            content,
+            content_type.to_owned(),
+            bucket.to_owned(),
+            touched_at_ms,
+        ));
+        Ok(IMPORT_OBJECT)
+    }
+}
+
+struct ImportSessions {
+    calls: std::sync::atomic::AtomicUsize,
+    chunks: Option<Vec<(Uuid, i64)>>,
+}
+
+impl ImportSessions {
+    fn new(chunks: Option<Vec<(Uuid, i64)>>) -> Self {
+        Self {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            chunks,
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl BinfileImportSessions for ImportSessions {
+    async fn session_chunks(
+        &self,
+        _session_id: Uuid,
+        _profile_id: Uuid,
+    ) -> Result<UploadSessionChunks, Cause> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(match &self.chunks {
+            Some(chunks) => UploadSessionChunks::Ready {
+                total_chunks: i32::try_from(chunks.len()).expect("chunk count"),
+                chunks: chunks.clone(),
+            },
+            None => UploadSessionChunks::NotFound,
+        })
+    }
+}
+
+struct ImportChunks(BTreeMap<Uuid, Vec<u8>>);
+
+#[async_trait::async_trait]
+impl FileBlobStore for ImportChunks {
+    async fn read(&self, id: Uuid) -> Result<Vec<u8>, String> {
+        self.0
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| "missing chunk".to_owned())
+    }
+}
+
+struct ImportProject {
+    flags: Option<RoleFlags>,
+}
+
+const EDIT: RoleFlags = RoleFlags {
+    is_owner: false,
+    is_admin: false,
+    can_edit: true,
+};
+
+#[async_trait::async_trait]
+impl ProjectStore for ImportProject {
+    async fn team_permissions(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok(self.flags)
+    }
+
+    async fn project_permissions(
+        &self,
+        profile_id: Uuid,
+        project_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        if profile_id != PROFILE || project_id != PROJECT {
+            return Ok(None);
+        }
+        Ok(self.flags)
+    }
+
+    async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        Ok((project_id == PROJECT).then_some(TEAM))
+    }
+
+    async fn project_detail(&self, _project_id: Uuid) -> Result<Option<ProjectDetail>, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn project_files(&self, _project_id: Uuid) -> Result<Vec<ProjectFileRow>, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn all_projects(&self, _profile_id: Uuid) -> Result<Vec<AllProjectRow>, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn create_project(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+        _name: &str,
+        _now_ms: i64,
+    ) -> Result<ProjectRow, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn set_project_pin(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+        _project_id: Uuid,
+        _is_pinned: bool,
+    ) -> Result<bool, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn rename_project(&self, _project_id: Uuid, _name: &str) -> Result<(), Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn delete_project(
+        &self,
+        _project_id: Uuid,
+        _deleted_at_ms: i64,
+        _now_ms: i64,
+        _queue: &str,
+    ) -> Result<(), Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn team_features(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn project_file_features(&self, _project_id: Uuid) -> Result<Vec<Vec<String>>, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn move_project(&self, _project_id: Uuid, _team_id: Uuid) -> Result<(), Cause> {
+        unimplemented!("not used by the import tests")
+    }
+
+    async fn duplicate_project(&self, _copy: ProjectCopy) -> Result<ProjectRow, Cause> {
+        unimplemented!("not used by the import tests")
+    }
+}
+
+struct ImportHarness {
+    router: Router,
+    store: Arc<ImportStore>,
+    storage: Arc<ImportStorage>,
+    sessions: Arc<ImportSessions>,
+}
+
+fn import_app(
+    flags: Option<RoleFlags>,
+    chunks: Option<Vec<(Uuid, i64)>>,
+    blobs: BTreeMap<Uuid, Vec<u8>>,
+) -> ImportHarness {
+    let store = Arc::new(ImportStore::default());
+    let storage = Arc::new(ImportStorage::default());
+    let sessions = Arc::new(ImportSessions::new(chunks));
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+        lockout: None,
+    }
+    .register(&mut registry);
+    BinfileImportCommands::new(
+        store.clone(),
+        Arc::new(ImportProject { flags }),
+        sessions.clone(),
+        storage.clone(),
+        binfile::ArchiveLimits::default(),
+    )
+    .with_blob_store(Arc::new(ImportChunks(blobs)))
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    ImportHarness {
+        router: build_router(AppState::new(registry).with_resolver(Arc::new(resolver))),
+        store,
+        storage,
+        sessions,
+    }
+}
+
+fn stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut local = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        let crc = crc.sum();
+        let size = u32::try_from(data.len()).expect("entry size");
+        let name_len = u16::try_from(name.len()).expect("name length");
+        let offset = u32::try_from(local.len()).expect("entry offset");
+
+        local.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        local.extend_from_slice(&20_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(&crc.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&name_len.to_le_bytes());
+        local.extend_from_slice(&0_u16.to_le_bytes());
+        local.extend_from_slice(name.as_bytes());
+        local.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+
+    let directory_offset = u32::try_from(local.len()).expect("directory offset");
+    let directory_size = u32::try_from(central.len()).expect("directory size");
+    let count = u16::try_from(entries.len()).expect("entry count");
+    local.extend_from_slice(&central);
+    local.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    local.extend_from_slice(&0_u16.to_le_bytes());
+    local.extend_from_slice(&0_u16.to_le_bytes());
+    local.extend_from_slice(&count.to_le_bytes());
+    local.extend_from_slice(&count.to_le_bytes());
+    local.extend_from_slice(&directory_size.to_le_bytes());
+    local.extend_from_slice(&directory_offset.to_le_bytes());
+    local.extend_from_slice(&0_u16.to_le_bytes());
+    local
+}
+
+fn import_entries(feature: &str, include_object: bool) -> Vec<(String, Vec<u8>)> {
+    let json = |value: serde_json::Value| serde_json::to_vec(&value).expect("json");
+    let mut entries = vec![
+        (
+            "manifest.json".to_owned(),
+            json(serde_json::json!({
+                "version": 1,
+                "type": "penpot/export-files",
+                "generatedBy": "penpot/2.19.0",
+                "referer": "workspace",
+                "files": [{"id": IMPORT_FILE.to_string(), "name": "Imported", "features": [feature]}],
+                "relations": []
+            })),
+        ),
+        (
+            format!("files/{IMPORT_FILE}.json"),
+            json(serde_json::json!({
+                "id": IMPORT_FILE.to_string(),
+                "name": "Document",
+                "revn": 3,
+                "vern": 1,
+                "features": [feature]
+            })),
+        ),
+        (
+            format!("files/{IMPORT_FILE}/pages/{IMPORT_PAGE}.json"),
+            json(serde_json::json!({
+                "id": IMPORT_PAGE.to_string(),
+                "name": "Page 1",
+                "index": 0
+            })),
+        ),
+        (
+            format!("files/{IMPORT_FILE}/media/{IMPORT_MEDIA}.json"),
+            json(serde_json::json!({
+                "id": IMPORT_MEDIA.to_string(),
+                "mediaId": IMPORT_MEDIA.to_string(),
+                "name": "a.png",
+                "width": 4,
+                "height": 5,
+                "mtype": "image/png"
+            })),
+        ),
+        (
+            format!("objects/{IMPORT_MEDIA}.json"),
+            json(serde_json::json!({
+                "id": IMPORT_MEDIA.to_string(),
+                "size": 3,
+                "contentType": "image/png",
+                "bucket": "file-media-object"
+            })),
+        ),
+    ];
+    if include_object {
+        entries.push((format!("objects/{IMPORT_MEDIA}.png"), b"png".to_vec()));
+    }
+    entries
+}
+
+fn import_zip(feature: &str) -> Vec<u8> {
+    stored_zip(&import_entries(feature, true))
+}
+
+fn multipart_body(fields: &[(&str, String)], file: Option<&[u8]>) -> Vec<u8> {
+    const BOUNDARY: &str = "penpot-test-boundary";
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    if let Some(bytes) = file {
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; \
+                 filename=\"import.penpot\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    body
+}
+
+fn import_request(cookie: &str, fields: &[(&str, String)], file: Option<&[u8]>) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/main/methods/import-binfile")
+        .header(
+            header::CONTENT_TYPE,
+            "multipart/form-data; boundary=penpot-test-boundary",
+        )
+        .header(header::COOKIE, cookie)
+        .body(Body::from(multipart_body(fields, file)))
+        .expect("request")
+}
+
+fn import_fields() -> Vec<(&'static str, String)> {
+    vec![
+        ("name", "Imported".to_owned()),
+        ("project-id", PROJECT.to_string()),
+    ]
+}
+
+#[tokio::test]
+async fn import_binfile_writes_a_v3_archive() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let zip = import_zip("design-tokens/v1");
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/event-stream;charset=UTF-8")
+    );
+    let payload = text(response).await;
+    assert!(
+        payload.contains("\"~:section\":\"~:manifest\""),
+        "{payload}"
+    );
+    assert!(
+        payload.contains("\"~:section\":\"~:storage-objects\""),
+        "{payload}"
+    );
+    assert!(payload.contains("\"~:section\":\"~:media\""), "{payload}");
+    assert!(payload.contains("\"~:section\":\"~:file\""), "{payload}");
+    assert!(payload.contains("event: end"), "{payload}");
+
+    let puts = harness.storage.puts.lock().expect("puts");
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].0, b"png");
+    assert_eq!(puts[0].2, "file-media-object");
+    assert_eq!(puts[0].3, NOW);
+
+    let writes = harness.store.writes.lock().expect("writes");
+    assert_eq!(writes.len(), 1);
+    let (plan, profile_id, project_id, timestamp) = &writes[0];
+    assert_eq!(*profile_id, PROFILE);
+    assert_eq!(*project_id, PROJECT);
+    assert_eq!(*timestamp, NOW);
+    assert_eq!(plan.files.len(), 1);
+    let file = &plan.files[0];
+    assert_eq!(file.file.name, "Imported");
+    assert!(file.file.features.contains(&"design-tokens/v1".to_owned()));
+    assert!(!file
+        .file
+        .features
+        .contains(&"tokens/numeric-input".to_owned()));
+    assert_eq!(file.media.len(), 1);
+    assert!(file.media[0].is_local);
+    assert_eq!(file.media[0].file_id, file.file.id);
+    assert_eq!(file.media[0].media_id, IMPORT_OBJECT);
+    assert!(payload.contains(&file.file.id.to_string()), "{payload}");
+}
+
+#[tokio::test]
+async fn import_binfile_checks_permission_before_reading_chunks() {
+    let harness = import_app(None, Some(vec![(IMPORT_CHUNK, 3)]), BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let mut fields = import_fields();
+    fields.push(("upload-id", Uuid::from_u128(500).to_string()));
+    let response = send(&harness.router, import_request(&cookie, &fields, None)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("object-not-found")
+    );
+    assert_eq!(harness.sessions.calls(), 0);
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+    assert!(harness.storage.puts.lock().expect("puts").is_empty());
+}
+
+#[tokio::test]
+async fn import_binfile_rejects_unported_versions() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let zip = import_zip("design-tokens/v1");
+    for version in ["1", "2"] {
+        let mut fields = import_fields();
+        fields.push(("version", version.to_owned()));
+        let response = send(
+            &harness.router,
+            import_request(&cookie, &fields, Some(&zip)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body(response).await;
+        assert_eq!(
+            body.get_kw("code").and_then(Value::as_keyword),
+            Some("unsupported-version")
+        );
+    }
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+    assert!(harness.storage.puts.lock().expect("puts").is_empty());
+}
+
+#[tokio::test]
+async fn import_binfile_rejects_unknown_features_before_uploading() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let zip = import_zip("no-such-feature/v1");
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("feature-not-supported")
+    );
+    assert!(harness.storage.puts.lock().expect("puts").is_empty());
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+}
+
+#[tokio::test]
+async fn import_binfile_rejects_a_corrupt_archive() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(b"PK\x03\x04broken")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("invalid-binfile-v3")
+    );
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+}
+
+#[tokio::test]
+async fn import_binfile_rejects_a_missing_storage_object() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let zip = stored_zip(&import_entries("design-tokens/v1", false));
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("invalid-binfile-v3")
+    );
+    assert!(harness.storage.puts.lock().expect("puts").is_empty());
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+}
+
+#[tokio::test]
+async fn import_binfile_reads_a_chunked_upload() {
+    let zip = import_zip("design-tokens/v1");
+    let chunks = vec![(IMPORT_CHUNK, i64::try_from(zip.len()).expect("size"))];
+    let blobs = BTreeMap::from([(IMPORT_CHUNK, zip)]);
+    let harness = import_app(Some(EDIT), Some(chunks), blobs);
+    let cookie = login_cookie(&harness.router).await;
+    let mut fields = import_fields();
+    fields.push(("upload-id", Uuid::from_u128(500).to_string()));
+    let response = send(&harness.router, import_request(&cookie, &fields, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(harness.sessions.calls(), 1);
+    assert_eq!(harness.store.writes.lock().expect("writes").len(), 1);
+}
+
+#[tokio::test]
+async fn import_binfile_requires_the_archive_bytes() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("params-validation")
+    );
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
 }

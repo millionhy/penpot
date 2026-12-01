@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.263 为 M165 导入事务；§7.262 为 M164 导入写计划 |
+| 最新记录 | §7.264 为 M166 import-binfile；§7.263 为 M165 导入事务 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -230,6 +230,8 @@
 | 阶段 B（M164） | **M164 ✅（2026-12-01）**：导入写计划。`crates/binfile::write` 的 `plan_write` 按 archive 顺序组装文件，用 `file_ids` 映射目标文件 id 并重映射 tokens-source；media/thumbnail 行改用目标文件 id（`rows` 两函数增 `file_id` 参数）；relations 两端都可映射才保留；存储对象原样带出待上传。binfile 95 条单测；workspace 1418 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.262。已知偏差：上传顺序与事务边界由适配层执行；fdata 编码、objects-map/pointer-map 与迁移未做 |
 
 | 阶段 B（M165） | **M165 ✅（2026-12-01）**：导入事务。`crates/pg::binfile_import` 锁活项目后按 archive 顺序写 `file`、`file_data`、媒体行、对象缩略图与库关系并 touch 项目；`file_data` 用 `fdata::encode` 产 v4 blob，metadata 只留 generated-by/referer，后端固定 db；重复文件 id 回 `object-not-found`；不写 `file_profile_rel`。rpc 新增 `BinfileImportStore` 与 `BinfileImportSessions` 接口。pg 单测 3 条 + live 1 条 `#[ignore]`；`cargo check -p pg --offline --locked` 通过；记录见 `rewrite.md` §7.263。已知偏差：file_data 后端固定 db、migrations 与 overwrite 未接 |
+
+| 阶段 B（M166） | **M166 ✅（2026-12-01）**：`import-binfile`。`commands/binfile_import` 支持 multipart 与 upload-id；先查项目编辑权限再读 archive，ZIP 魔数判 v3、v1 回 `unsupported-version`；`read_archive`→`plan_import`→`SUPPORTED_FEATURES`→对象上传→`plan_write`→feature 并集→`write_import`，成功回 SSE progress/end。`StorageFileBlobs` 实现 `BinfileImportStorage`；导入限制读四个 `binfile-import-*` 键。rpc binfile 15 条（新增 8 条）、config 表对齐 9 条、workspace 1430 passed + 82 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.264。已知偏差：外部库 resolution 为空、upload-id 会话未消费、file_data 固定 db 后端、progress 为一次回放 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

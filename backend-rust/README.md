@@ -578,6 +578,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   v4 fdata blob；重复文件 id 回 `object-not-found`。rpc 侧新增
   `BinfileImportStore` 与 `BinfileImportSessions` 两个接口。pg 单测 3 条
   + live 1 条 `#[ignore]`。
+- M166 已有：`import-binfile` 命令。multipart 或 upload-id 读 archive，
+  默认按 ZIP 魔数选 v3（v1 回 `unsupported-version`），依次做项目编辑
+  权限、feature 检查、对象上传、写计划、team/文件 feature 并集与事务，
+  成功后回 SSE progress/end；`config::SUPPORTED_FEATURES` 与 CLJC 对齐。
+  rpc 8 条新增测试。已知偏差：外部库 resolution 为空、upload-id 会话
+  未消费、`file_data` 固定 db 后端。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

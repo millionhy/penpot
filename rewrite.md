@@ -6031,6 +6031,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.264 本轮（2026-12-01，第二百六十三批：backend-rust M166 import-binfile）
+
+- 目标：把导入事务接到 RPC，覆盖 multipart 与 upload-id 两条输入。
+- 实现：`commands/binfile_import.rs` 注册 `import-binfile`。先校验
+  `name`/`project-id` 与项目编辑权限，再读 archive（Clojure 同样先查
+  权限再 assemble）；`PK\x03\x04` 判为 v3，其余按 v1 回
+  `unsupported-version`；`read_archive` → `plan_import` →
+  `SUPPORTED_FEATURES` 检查 → 逐对象写存储 → `plan_write` →
+  team/文件 feature 并集去 frontend-only → `write_import` 事务 →
+  SSE `progress`/`end`。`end.file-ids` 是新 id，progress 的 `file-id`
+  用 manifest 原 id，媒体 progress 的 `id` 用映射后的媒体 id。
+- 接口：`config::SUPPORTED_FEATURES` 与 `features.cljc` 表对齐；
+  `files::ready_chunks` 抽出上传会话校验；命令只依赖
+  `BinfileImportSessions`。
+- server：`StorageFileBlobs` 实现 `BinfileImportStorage`（bucket 校验、
+  BLAKE2b 去重、touch），导入限制读 `binfile-import-*` 四个配置键。
+- 测试：rpc 新增 8 条（v3 写入、权限先于分块、v1/v2、未知 feature、
+  坏 ZIP、缺对象、upload-id、缺 archive），binfile 测试 15 条全过；
+  config 表对齐 9 条；workspace 1430 passed + 82 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：v1 未移植；外部库解析未接，`resolution` 恒空；
+  upload-id 会话未消费；`file_data` 固定 db 后端；progress 为成功后
+  一次回放。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.263 本轮（2026-12-01，第二百六十二批：backend-rust M165 导入事务）
 
 - 目标：把 M164 的写计划落进一个 PostgreSQL 事务。

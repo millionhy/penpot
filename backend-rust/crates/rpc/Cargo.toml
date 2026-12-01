@@ -33,6 +33,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 http-body-util.workspace = true
 image.workspace = true
 tower.workspace = true
