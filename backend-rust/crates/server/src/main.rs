@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{Error as IoError, ErrorKind};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -84,8 +85,8 @@ use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
 use rpc::file_update::{AutoSnapshotPolicy, FileDataWriter};
 use rpc::{
-    build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult, Options,
-    Registry, TokenResolver,
+    build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult,
+    ConcurrencyLimiter, Options, Registry, TokenResolver,
 };
 use session::{CookiePolicy, Token};
 use storage::{
@@ -308,6 +309,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .with_resolver(Arc::new(resolver))
         .with_public_uri(config.public_uri())
         .with_options(options);
+    if flags.contains("rpc-climit") {
+        if let Some(limiter) = load_climiter(&config) {
+            state = state.with_climiter(Arc::new(limiter));
+        }
+    }
     if let Some(key) = admin_console_shared_key(&config, secret) {
         state = state.with_shared_key("admin-console", key);
     }
@@ -385,6 +391,42 @@ async fn wait_for_shutdown(mut shutdown: watch::Receiver<bool>) {
             return;
         }
     }
+}
+
+/// `app.rpc.climit`: load `rpc-climit-config` when `rpc-climit` is on.
+///
+/// The Clojure component returns `nil` when the file cannot be read, and
+/// `climit/wrap` then passes every handler through. Log and do the same.
+fn load_climiter(config: &Config) -> Option<ConcurrencyLimiter> {
+    let path = config
+        .str("rpc-climit-config")
+        .unwrap_or("resources/climit.edn");
+    let path = resolve_climit_path(path);
+    match ConcurrencyLimiter::from_file(&path.to_string_lossy()) {
+        Ok(limiter) => {
+            println!("backend-rust: rpc climit enabled ({})", path.display());
+            Some(limiter)
+        }
+        Err(error) => {
+            eprintln!("backend-rust: rpc climit disabled: {error}");
+            tracing::warn!(%error, "rpc climit disabled");
+            None
+        }
+    }
+}
+
+/// The Clojure default is relative to `backend/`; also try the same file one
+/// level down so a run from the repository root finds it.
+fn resolve_climit_path(path: &str) -> PathBuf {
+    let direct = PathBuf::from(path);
+    if direct.exists() {
+        return direct;
+    }
+    let nested = Path::new("backend").join(path);
+    if nested.exists() {
+        return nested;
+    }
+    direct
 }
 
 fn register_invitation_commands(

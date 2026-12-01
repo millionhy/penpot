@@ -8,6 +8,7 @@ use std::sync::Arc;
 use errors::Cause;
 use transit::{Set, Value};
 
+use crate::climit::ClimitLimit;
 use crate::context::{AuthType, CommandContext, Identity};
 use crate::params::ParamSchema;
 use crate::response::CommandResult;
@@ -81,6 +82,9 @@ pub struct Command {
     pub params: Option<ParamSchema>,
     /// `::db/transaction` metadata: the transaction hook wraps the call.
     pub transaction: bool,
+    /// `::climit/id` metadata, already in wrapping order (`get-limits`
+    /// reverses a multi-limit vector, `wrap` prepends the root limits).
+    pub climits: Vec<ClimitLimit>,
     pub handler: Handler,
 }
 
@@ -95,6 +99,7 @@ impl Command {
             auth: AuthPolicy::authenticated(),
             params: None,
             transaction: false,
+            climits: Vec::new(),
             handler: Arc::new(handler),
         }
     }
@@ -120,6 +125,12 @@ impl Command {
     #[must_use]
     pub fn transaction(mut self) -> Self {
         self.transaction = true;
+        self
+    }
+
+    #[must_use]
+    pub fn climits(mut self, limits: impl IntoIterator<Item = ClimitLimit>) -> Self {
+        self.climits = limits.into_iter().collect();
         self
     }
 }

@@ -16,6 +16,7 @@ use transit::Value;
 use uuid::Uuid;
 
 use crate::auth::Clock;
+use crate::climit::ClimitLimit;
 use crate::context::CommandContext;
 use crate::file_update::{FileUpdateInput, FileUpdateStore};
 use crate::notify::{self, NoopNotifier, Notifier};
@@ -155,7 +156,13 @@ impl UpdateFileCommands {
                     ParamKind::Vec(Box::new(ParamKind::Any)),
                 ),
                 ParamSpec::optional("skip-validate", ParamKind::Bool),
-            ])),
+            ]))
+            // Clojure declares `[[:update-file/by-profile] [:update-file/global]]`
+            // and `get-limits` reverses it, so the global bucket wraps first.
+            .climits([
+                ClimitLimit::global("update-file/global"),
+                ClimitLimit::profile("update-file/by-profile"),
+            ]),
         );
     }
 }

@@ -1820,6 +1820,17 @@ team-id → project-id → file-id 查活动 hook，写一条 `webhook`/`trigger
 各新增 1 条用例；workspace 1526 passed + 82 ignored。已知偏差：
 未跑真实 PG/Redis，审计中间件仍未移植。下一步补迁移变换、
 完整校验与 climit。
+M189 补 RPC 并发限流：`rpc::climit` 解析 `climit.edn`（最小 EDN
+读取器），按 `(limit-id, key)` 缓存信号量，`Global` 单桶、
+`Profile` 每 profile 一桶，队列满回 `:concurrency-limit/:queue-full`、
+等待超时回 `:timeout`。`Command::climits` 携带命令级 id，
+`scope` 固定先取 `root/global`、`root/by-profile`；`update-file`
+按 `rseq` 后的顺序声明 global → by-profile。路由在 metrics span
+内、db-transaction 外接入，server 只在 `rpc-climit` flag 下加载
+`rpc-climit-config`，失败只 warn。climit 8 条 + router 2 条 +
+files 1 条；workspace 1537 passed + 82 ignored。已知偏差：仅
+`update-file` 有命令级桶，指标与缓存回收未接。下一步补迁移变换
+与完整校验。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

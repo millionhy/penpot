@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M188 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（迁移变换/校验/climit 与审计中间件），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M189 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.285 本轮（2026-12-02，第二百八十四批：backend-rust M189 RPC 并发限流）
+
+- 目标：把 `app.rpc.climit` 的并发限流中间件搬到 Rust：按
+  `resources/climit.edn` 的 `:permits`/`:queue`/`:timeout` 建信号量，
+  超出队列回 `:concurrency-limit/:queue-full`，等待超时回
+  `:concurrency-limit/:timeout`。
+- `rpc::climit` 用最小 EDN 读取器解析真实配置文件（map/keyword/int），
+  缺失 `:permits` 或为 0 直接报错；`ConcurrencyLimiter` 按
+  `(limit-id, key)` 缓存信号量，`Global` 一个桶、`Profile` 每个 profile
+  一个桶，无登录态时跳过 profile 桶（对应 `::auth false` 分支）。
+- `Command` 新增 `climits` 元数据与 `.climits([...])`；`update-file`
+  声明 `[update-file/global, update-file/by-profile]`（Clojure 写
+  `[[:update-file/by-profile] [:update-file/global]]`，`get-limits` 用
+  `rseq` 反转）。`scope` 固定先取 `root/global`、`root/by-profile`，
+  再取命令自己的 id，与 `wrap` 拼接 `global-limits` 的顺序一致。
+- 路由在 metrics span 之内、db-transaction 之外接入：`AppState` 新增
+  `climiter: Option<Arc<ConcurrencyLimiter>>` 与 `with_climiter`；
+  server 在 `rpc-climit` flag 打开时读 `rpc-climit-config`（新登记为
+  已知键，缺省 `resources/climit.edn`，找不到时回退到 `backend/` 下
+  同名文件），解析失败只 warn 并保持限流关闭。
+- 测试：climit 8 条（真实配置解析、缺 permits、尾随数据、队列满、
+  超时、profile 分桶、缺 id 跳过、命令桶顺序），router 2 条（满桶
+  429、未配 limiter 直通），files 1 条（update-file 元数据顺序）；
+  workspace 1537 passed + 82 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：只在 `update-file` 上声明命令级桶，其余命令仍只有 root
+  两桶；`rpc-climit-*` 指标与 enqueued/acquired/rejected 日志未接；
+  bucket 不像 Clojure 缓存那样 5 分钟回收。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

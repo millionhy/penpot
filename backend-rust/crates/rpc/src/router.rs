@@ -16,6 +16,7 @@ use tracing::Instrument as _;
 use transit::Value;
 use uuid::Uuid;
 
+use crate::climit::ConcurrencyLimiter;
 use crate::context::{CommandContext, Identity, Module};
 use crate::params::{merge_params, parse_query, ValidationError};
 use crate::registry::{authorize, HandlerFuture, Registry};
@@ -102,6 +103,8 @@ pub struct AppState {
     pub registry: Arc<Registry>,
     pub resolver: Arc<dyn SessionResolver>,
     pub transactions: Arc<dyn TransactionHook>,
+    /// `app.rpc.climit`: `None` leaves the stage a no-op.
+    pub climiter: Option<Arc<ConcurrencyLimiter>>,
     pub shared_keys: SharedKeys,
     pub public_uri: String,
     pub options: Options,
@@ -114,6 +117,7 @@ impl AppState {
             registry: Arc::new(registry),
             resolver: Arc::new(NoSessions),
             transactions: Arc::new(NoTransactions),
+            climiter: None,
             shared_keys: SharedKeys::new(),
             public_uri: "http://localhost:3449".to_owned(),
             options: Options::default(),
@@ -129,6 +133,12 @@ impl AppState {
     #[must_use]
     pub fn with_transactions(mut self, transactions: Arc<dyn TransactionHook>) -> Self {
         self.transactions = transactions;
+        self
+    }
+
+    #[must_use]
+    pub fn with_climiter(mut self, climiter: Arc<ConcurrencyLimiter>) -> Self {
+        self.climiter = Some(climiter);
         self
     }
 
@@ -202,6 +212,10 @@ async fn dispatch(state: AppState, module: Module, name: String, request: Reques
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear pass over the wrapper stages keeps the order visible"
+)]
 async fn dispatch_inner(
     state: AppState,
     module: Module,
@@ -274,8 +288,9 @@ async fn dispatch_inner(
         None => raw,
     };
 
-    // Stages nitrate-sso / audit / rlimit have no M3 behaviour; metrics is the
-    // span below; climit / retry / cond are no-ops until their modules exist.
+    // Stages nitrate-sso / audit / rlimit have no behaviour yet; metrics is the
+    // span below, climit runs when `AppState::climiter` is set, and retry /
+    // cond stay no-ops until their modules exist.
 
     let request_id = Uuid::new_v4();
     let verbose = state.options.transit_readable || query_has_transit_verbose(parts.uri.query());
@@ -292,6 +307,8 @@ async fn dispatch_inner(
         headers: parts.headers,
     };
 
+    let profile_id = ctx.profile_id();
+
     // Stage: db-transaction (placeholder).
     let future = (command.handler)(ctx.clone());
     let future = if command.transaction {
@@ -300,7 +317,8 @@ async fn dispatch_inner(
         future
     };
 
-    // Stage: metrics (a tracing span plus a completion event).
+    // Stage: metrics (a tracing span plus a completion event). The span sits
+    // outside climit so it also covers the time spent in the queue.
     let span = tracing::info_span!(
         "rpc",
         command = %name,
@@ -308,7 +326,14 @@ async fn dispatch_inner(
         request_id = %request_id
     );
     let started = Instant::now();
-    let result = future.instrument(span).await;
+    let result = async {
+        match &state.climiter {
+            Some(limiter) => limiter.scope(&command.climits, profile_id, future).await,
+            None => future.await,
+        }
+    }
+    .instrument(span)
+    .await;
     tracing::debug!(
         command = %name,
         elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -677,4 +702,88 @@ pub fn context_snapshot(ctx: &CommandContext) -> CommandResult {
     }
     body.insert(Value::kw("params"), ctx.params.clone());
     CommandResult::ok(Value::Map(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::climit::{ClimitLimit, ConcurrencyLimiter, LimitTable};
+    use crate::registry::Command;
+
+    /// Return a router whose only command holds one `test/global` permit until
+    /// the caller drops the request future.
+    fn held_router(entered: Arc<AtomicBool>) -> Router {
+        let mut registry = Registry::new();
+        registry.register(
+            Command::new("get-hold", move |_| {
+                let entered = Arc::clone(&entered);
+                Box::pin(async move {
+                    entered.store(true, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                    Ok::<_, Cause>(CommandResult::empty())
+                })
+            })
+            .public()
+            .climits([ClimitLimit::global("test/global")]),
+        );
+        let table = LimitTable::parse("{:test/global {:permits 1 :queue 0}}").expect("table");
+        build_router(
+            AppState::new(registry).with_climiter(Arc::new(ConcurrencyLimiter::new(table))),
+        )
+    }
+
+    fn held_request() -> Request<Body> {
+        Request::get("/api/main/methods/get-hold")
+            .body(Body::empty())
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn a_full_bucket_answers_429() {
+        let entered = Arc::new(AtomicBool::new(false));
+        let app = held_router(Arc::clone(&entered));
+        let holder = tokio::spawn({
+            let app = app.clone();
+            async move { app.oneshot(held_request()).await }
+        });
+
+        for _ in 0..1_000 {
+            if entered.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(entered.load(Ordering::SeqCst), "handler did not start");
+
+        let response = app.clone().oneshot(held_request()).await.expect("response");
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        holder.abort();
+    }
+
+    #[tokio::test]
+    async fn without_a_limiter_every_request_runs() {
+        let mut registry = Registry::new();
+        registry.register(
+            Command::new("get-echo", |ctx| {
+                Box::pin(async move { Ok::<_, Cause>(context_snapshot(&ctx)) })
+            })
+            .public()
+            .climits([ClimitLimit::global("test/global")]),
+        );
+        let app = build_router(AppState::new(registry));
+        let response = app.oneshot(held_request_echo()).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    fn held_request_echo() -> Request<Body> {
+        Request::get("/api/main/methods/get-echo")
+            .body(Body::empty())
+            .expect("request")
+    }
 }

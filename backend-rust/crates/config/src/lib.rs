@@ -522,6 +522,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: true,
     },
     KeySpec {
+        name: "rpc-climit-config",
+        kind: ValueKind::Str,
+        default: Some("resources/climit.edn"),
+        required: false,
+    },
+    KeySpec {
         name: "user-feedback-destination",
         kind: ValueKind::Str,
         default: None,

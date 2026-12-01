@@ -94,7 +94,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "quotes-team-access-requests-per-requester",
     "quotes-team-access-requests-per-team",
     "quotes-teams-per-profile",
-    "rpc-climit-config",
     "rpc-rlimit-config",
     "scheduled-executor-parallelism",
     "ssrf-allowed-hosts",

@@ -41,7 +41,8 @@ use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore};
 use rpc::notify::{NoopNotifier, Notifier};
 use rpc::webhook_events::WebhookEvents;
 use rpc::{
-    build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
+    build_router, AppState, AuthOptions, ClimitLimit, Registry, SessionRecord, SessionStore,
+    TokenResolver,
 };
 use tower::ServiceExt;
 use transit::{Map, Value};
@@ -8717,4 +8718,19 @@ async fn upload_file_media_object_rejects_bad_uploads() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn update_file_declares_the_climit_buckets_in_wrapping_order() {
+    let mut registry = Registry::new();
+    UpdateFileCommands::new(Arc::new(Files::editor()), Arc::new(Updates::default()))
+        .register(&mut registry);
+    let command = registry.get("update-file").expect("update-file");
+    assert_eq!(
+        command.climits,
+        vec![
+            ClimitLimit::global("update-file/global"),
+            ClimitLimit::profile("update-file/by-profile"),
+        ]
+    );
 }

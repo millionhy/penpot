@@ -47,6 +47,7 @@
 
 pub mod auth;
 pub mod binfile_import;
+pub mod climit;
 pub mod commands;
 mod context;
 pub mod file_update;
@@ -61,6 +62,7 @@ pub mod webhook_events;
 pub use auth::{
     AccessTokenRecord, AccessTokenStore, AuthOptions, SessionRecord, SessionStore, TokenResolver,
 };
+pub use climit::{ClimitKey, ClimitLimit, ConcurrencyLimiter, LimitSpec, LimitTable};
 pub use context::{AuthType, CommandContext, Identity, Module};
 pub use notify::{NoopNotifier, Notifier};
 pub use params::{ParamKind, ParamSchema, ParamSpec, ValidationError};
