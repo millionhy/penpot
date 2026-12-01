@@ -4,14 +4,19 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use errors::Cause;
+use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
-    NitrateInvitationStore, NitrateOrganizationStore, NitrateProfileStore, NitrateTeamDetailStore,
-    OrganizationInvitation, SsoSessionStore, TeamDetailRow,
+    NewOrganizationInvitation, NitrateInvitationStore, NitrateOrganizationInviteStore,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamDetailStore, OrganizationInvitation,
+    SsoSessionStore, StoredOrganizationInvitation, TeamDetailRow,
 };
 use rpc::commands::teams::TeamStore;
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
+
+use crate::invitation::allow_email_invites;
+use crate::task;
 
 /// `(db/get cfg :profile {:id profile-id})`, which skips soft-deleted rows.
 const SQL_PROFILE_EMAIL: &str = "SELECT email FROM profile \
@@ -231,6 +236,147 @@ impl NitrateInvitationStore for crate::PgTeamStore {
             .await
             .map_err(db::map_sqlx)?;
         Ok(())
+    }
+}
+
+/// The inviting profile of `create-organization-invitation`.
+const SQL_ORG_INVITE_INVITER: &str = "SELECT id, fullname, is_muted FROM profile \
+  WHERE id = $1 AND deleted_at IS NULL";
+
+/// `profile/get-profile-by-email` for the invited address.
+const SQL_ORG_INVITE_PROFILE_BY_EMAIL: &str = "SELECT id, email, is_muted, props::text AS props \
+   FROM profile \
+  WHERE email = $1 AND deleted_at IS NULL";
+
+/// `has-bounce-reports?` / `has-complaint-reports?` with threshold 1.
+const SQL_ORG_INVITE_EMAIL_REPORTS: &str = "SELECT \
+        count(*) FILTER (WHERE type = 'bounce') AS bounces, \
+        count(*) FILTER (WHERE type = 'complaint') AS complaints \
+   FROM global_complaint_report \
+  WHERE email = $1";
+
+/// `created-by` of the pending organization invitation.
+const SQL_ORG_INVITATION_CREATOR: &str = "SELECT created_by FROM team_invitation \
+  WHERE org_id = $1 AND email_to = $2 AND team_id IS NULL";
+
+/// `sql:check-recent-org-invitation`.
+const SQL_RECENT_ORG_INVITATION: &str = "SELECT 1 FROM team_invitation \
+  WHERE org_id = $1 AND email_to = $2 \
+    AND updated_at > now() - interval '5 minutes' \
+  LIMIT 1";
+
+/// `sql:upsert-organization-invitation`: the `team_id IS NULL` row is the
+/// organization-scope invitation.
+const SQL_UPSERT_ORG_INVITATION: &str = "INSERT INTO team_invitation \
+        (id, team_id, org_id, email_to, created_by, role, valid_until) \
+   VALUES ($1, NULL, $2, $3, $4, $5, \
+           to_timestamp($6::bigint::double precision / 1000.0)) \
+   ON CONFLICT (org_id, email_to) WHERE team_id IS NULL DO UPDATE \
+           SET role = EXCLUDED.role, \
+               valid_until = EXCLUDED.valid_until, \
+               updated_at = now()";
+
+#[async_trait]
+impl NitrateOrganizationInviteStore for crate::PgTeamStore {
+    async fn inviter(&self, profile_id: Uuid) -> Result<Option<InviterProfile>, Cause> {
+        let row = sqlx::query(SQL_ORG_INVITE_INVITER)
+            .bind(profile_id)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(InviterProfile {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            fullname: row.try_get("fullname").map_err(db::map_sqlx)?,
+            is_muted: row.try_get("is_muted").map_err(db::map_sqlx)?,
+        }))
+    }
+
+    async fn profile_by_email(&self, email: &str) -> Result<Option<InviteeProfile>, Cause> {
+        let row = sqlx::query(SQL_ORG_INVITE_PROFILE_BY_EMAIL)
+            .bind(email)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let props: Option<String> = row.try_get("props").map_err(db::map_sqlx)?;
+        Ok(Some(InviteeProfile {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            email: row.try_get("email").map_err(db::map_sqlx)?,
+            is_muted: row.try_get("is_muted").map_err(db::map_sqlx)?,
+            allow_email_invites: allow_email_invites(props),
+        }))
+    }
+
+    async fn email_reports(&self, email: &str) -> Result<EmailReports, Cause> {
+        let row = sqlx::query(SQL_ORG_INVITE_EMAIL_REPORTS)
+            .bind(email)
+            .fetch_one(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let bounces: i64 = row.try_get("bounces").map_err(db::map_sqlx)?;
+        let complaints: i64 = row.try_get("complaints").map_err(db::map_sqlx)?;
+        Ok(EmailReports {
+            bounce: bounces >= 1,
+            complaint: complaints >= 1,
+        })
+    }
+
+    async fn invitation_creator(
+        &self,
+        organization_id: Uuid,
+        email: &str,
+    ) -> Result<Option<Uuid>, Cause> {
+        let row = sqlx::query(SQL_ORG_INVITATION_CREATOR)
+            .bind(organization_id)
+            .bind(email)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("created_by").map_err(db::map_sqlx))
+            .transpose()
+    }
+
+    async fn upsert_organization_invitation(
+        &self,
+        invitation: NewOrganizationInvitation,
+        queue: &str,
+    ) -> Result<StoredOrganizationInvitation, Cause> {
+        let mut tx = self.database().begin().await?;
+
+        let recent = sqlx::query(SQL_RECENT_ORG_INVITATION)
+            .bind(invitation.organization_id)
+            .bind(&invitation.email)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?
+            .is_some();
+
+        sqlx::query(SQL_UPSERT_ORG_INVITATION)
+            .bind(invitation.id)
+            .bind(invitation.organization_id)
+            .bind(&invitation.email)
+            .bind(invitation.created_by)
+            .bind(&invitation.role)
+            .bind(invitation.valid_until_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        if let Some(mail) = invitation.mail {
+            if !recent {
+                task::enqueue_sendmail(&mut tx, &mail, queue, invitation.now_ms)
+                    .await
+                    .map_err(db::map_sqlx)?;
+            }
+        }
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(StoredOrganizationInvitation { recent })
     }
 }
 

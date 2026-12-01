@@ -268,7 +268,7 @@ impl InvitationStore for PgInvitationStore {
 
 /// `allow-invitation-emails?`: a missing profile or an unreadable props
 /// document allows the mail; only an explicit `:none` blocks it.
-fn allow_email_invites(props: Option<String>) -> bool {
+pub(crate) fn allow_email_invites(props: Option<String>) -> bool {
     let Some(props) = props else {
         return true;
     };

@@ -28,7 +28,8 @@ pub use mailer::{render_email, SmtpMailer};
 pub use mime::{Attachment, Body, Email, MimeDefaults, RenderedMessage, MAX_MESSAGE_BYTES};
 pub use smtp::{dot_stuff, SmtpClient, SmtpConfig, SmtpTransport, DEFAULT_TIMEOUT};
 pub use template::{
-    render_change_email, render_feedback, render_invite_to_team, render_password_changed,
-    render_password_recovery, render_register, ChangeEmailEmail, FeedbackEmail, InviteTeamEmail,
-    PasswordChangedEmail, PasswordRecoveryEmail, RegisterEmail, RenderedEmail,
+    render_change_email, render_feedback, render_invite_to_organization, render_invite_to_team,
+    render_password_changed, render_password_recovery, render_register, ChangeEmailEmail,
+    FeedbackEmail, InviteOrganizationEmail, InviteTeamEmail, PasswordChangedEmail,
+    PasswordRecoveryEmail, RegisterEmail, RenderedEmail,
 };

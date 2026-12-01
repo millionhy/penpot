@@ -9,13 +9,15 @@ use axum::Router;
 use base64::Engine as _;
 use errors::Cause;
 use http_body_util::BodyExt;
+use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
-    NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateInvitationStore,
+    NewOrganizationInvitation, NitrateClient, NitrateCommands, NitrateConnectivity,
+    NitrateIdentity, NitrateInvitationStore, NitrateOrganizationInviteStore,
     NitrateOrganizationStore, NitrateProfileStore, NitrateTeamDetailStore, NitrateTeamMemberRow,
     NitrateTeamRow, NitrateTeamStore, OidcDiscovery, OrganizationInvitation,
     OrganizationMembership, OrganizationPermissions, OrganizationSso, OrganizationSummary,
-    OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning,
-    TeamDetailRow, TeamOrganization,
+    OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore, StoredOrganizationInvitation,
+    SubscriptionWarning, TeamDetailRow, TeamOrganization,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
@@ -1780,6 +1782,9 @@ fn leave_summary() -> OrganizationSummary {
         id: ORGANIZATION,
         name: "Acme".to_owned(),
         owner_id: Uuid::from_u128(1),
+        logo_id: None,
+        avatar_bg_url: None,
+        sso_active: false,
         teams: [
             DEFAULT_TEAM,
             SOLO_TEAM,
@@ -2488,6 +2493,9 @@ fn summary_with(teams: Vec<OrganizationTeam>, name: &str) -> Arc<Client> {
             id: ORGANIZATION,
             name: name.to_owned(),
             owner_id: PROFILE,
+            logo_id: None,
+            avatar_bg_url: None,
+            sso_active: false,
             teams,
         }),
         ..Client::default()
@@ -2723,6 +2731,9 @@ fn owned_summary(id: Uuid, name: &str, teams: Vec<OrganizationTeam>) -> Organiza
         id,
         name: name.to_owned(),
         owner_id: PROFILE,
+        logo_id: None,
+        avatar_bg_url: None,
+        sso_active: false,
         teams,
     }
 }
@@ -4340,6 +4351,232 @@ async fn add_team_requires_the_owner() {
         Some("insufficient-permissions")
     );
     assert!(client.set_team_calls.lock().expect("moved").is_empty());
+}
+
+#[derive(Default)]
+struct OrgInviteStore {
+    inviter: Option<InviterProfile>,
+    invitee: Option<InviteeProfile>,
+    reports: Option<EmailReports>,
+    creator: Option<Uuid>,
+    stored: Mutex<Vec<NewOrganizationInvitation>>,
+    queues: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateOrganizationInviteStore for OrgInviteStore {
+    async fn inviter(&self, _profile_id: Uuid) -> Result<Option<InviterProfile>, Cause> {
+        Ok(self.inviter.clone())
+    }
+
+    async fn profile_by_email(&self, _email: &str) -> Result<Option<InviteeProfile>, Cause> {
+        Ok(self.invitee.clone())
+    }
+
+    async fn email_reports(&self, _email: &str) -> Result<EmailReports, Cause> {
+        Ok(self.reports.unwrap_or(EmailReports {
+            bounce: false,
+            complaint: false,
+        }))
+    }
+
+    async fn invitation_creator(
+        &self,
+        _organization_id: Uuid,
+        _email: &str,
+    ) -> Result<Option<Uuid>, Cause> {
+        Ok(self.creator)
+    }
+
+    async fn upsert_organization_invitation(
+        &self,
+        invitation: NewOrganizationInvitation,
+        queue: &str,
+    ) -> Result<StoredOrganizationInvitation, Cause> {
+        self.stored.lock().expect("stored").push(invitation);
+        self.queues.lock().expect("queue").push(queue.to_owned());
+        Ok(StoredOrganizationInvitation { recent: false })
+    }
+}
+
+fn organization_invite_router(client: Arc<Client>, store: Arc<OrgInviteStore>) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles::default()),
+        Arc::new(LeaveTeams::default()),
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_organization_invites(store, Token::new(STATE_SECRET).expect("token"))
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn inviting_store() -> Arc<OrgInviteStore> {
+    Arc::new(OrgInviteStore {
+        inviter: Some(InviterProfile {
+            id: PROFILE,
+            fullname: "Ana Perez".to_owned(),
+            is_muted: false,
+        }),
+        ..OrgInviteStore::default()
+    })
+}
+
+fn invite_params(organization_name: &str) -> Value {
+    Value::map([
+        (Value::kw("email"), Value::str("Invitee@Example.com")),
+        (
+            Value::kw("organization"),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(ORGANIZATION)),
+                (Value::kw("name"), Value::str(organization_name)),
+                (Value::kw("initials"), Value::str("FB")),
+                (
+                    Value::kw("logo"),
+                    Value::str("https://evil.example/logo.png"),
+                ),
+                (
+                    Value::kw("avatar-bg-url"),
+                    Value::str("https://evil.example/avatar.svg"),
+                ),
+                (Value::kw("sso-active"), Value::Bool(false)),
+            ]),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn invite_to_organization_stores_the_authoritative_branding() {
+    let logo_id = Uuid::from_u128(0x0e);
+    let client = Arc::new(Client {
+        summary: Some(OrganizationSummary {
+            id: ORGANIZATION,
+            name: "Trusted Organization".to_owned(),
+            owner_id: PROFILE,
+            logo_id: Some(logo_id),
+            avatar_bg_url: Some("https://trusted.example/avatar.svg".to_owned()),
+            sso_active: true,
+            teams: Vec::new(),
+        }),
+        ..Client::default()
+    });
+    let store = inviting_store();
+    let router = organization_invite_router(client, Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params(
+            "invite-to-organization",
+            Some(PROFILE),
+            invite_params("Fabricated Bank"),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let stored = store.stored.lock().expect("stored");
+    assert_eq!(stored.len(), 1);
+    let invitation = &stored[0];
+    assert_eq!(invitation.organization_id, ORGANIZATION);
+    assert_eq!(invitation.email, "invitee@example.com");
+    assert_eq!(invitation.created_by, PROFILE);
+    assert_eq!(invitation.role, "editor");
+    let mail = invitation.mail.as_ref().expect("mail");
+    assert_eq!(
+        mail.get_kw("id").and_then(Value::as_str),
+        Some("invite-to-organization")
+    );
+    assert_eq!(
+        mail.get_kw("to").and_then(Value::as_str),
+        Some("invitee@example.com")
+    );
+    assert!(mail.get_kw("extra-data").and_then(Value::as_str).is_some());
+    let text = mail
+        .get_kw("body")
+        .and_then(|body| body.get(&Value::str("text/plain")))
+        .and_then(Value::as_str)
+        .expect("text body");
+    assert!(text.contains("Trusted Organization"));
+    assert!(text.contains("single sign-on (SSO)"));
+    assert!(!text.contains("Fabricated Bank"));
+    let html = mail
+        .get_kw("body")
+        .and_then(|body| body.get(&Value::str("text/html")))
+        .and_then(Value::as_str)
+        .expect("html body");
+    assert!(html.contains(&format!("http://penpot.example/assets/by-id/{logo_id}")));
+    assert!(!html.contains("evil.example"));
+    assert_eq!(
+        store.queues.lock().expect("queue").as_slice(),
+        ["test:default"]
+    );
+}
+
+#[tokio::test]
+async fn invite_to_organization_rejects_a_non_owner() {
+    let client = Arc::new(Client {
+        summary: Some(OrganizationSummary {
+            id: ORGANIZATION,
+            name: "Trusted Organization".to_owned(),
+            owner_id: Uuid::from_u128(0x66),
+            logo_id: None,
+            avatar_bg_url: None,
+            sso_active: false,
+            teams: Vec::new(),
+        }),
+        ..Client::default()
+    });
+    let store = inviting_store();
+    let router = organization_invite_router(client, Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params(
+            "invite-to-organization",
+            Some(PROFILE),
+            invite_params("Trusted"),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(store.stored.lock().expect("stored").is_empty());
+}
+
+#[tokio::test]
+async fn invite_to_organization_rejects_an_unknown_organization() {
+    let client = Arc::new(Client::default());
+    let store = inviting_store();
+    let router = organization_invite_router(client, Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params(
+            "invite-to-organization",
+            Some(PROFILE),
+            invite_params("Acme"),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(store.stored.lock().expect("stored").is_empty());
+}
+
+#[tokio::test]
+async fn invite_to_organization_requires_a_session() {
+    let client = Arc::new(Client::default());
+    let store = inviting_store();
+    let router = organization_invite_router(client, Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params("invite-to-organization", None, invite_params("Acme")),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(store.stored.lock().expect("stored").is_empty());
 }
 
 #[tokio::test]

@@ -1612,6 +1612,11 @@ M133 补了 `notify-organization-deletion`：抽共享的
 M134 补了 `notify-user-organizations-deletion`：用新的
 `owned_organizations` 读用户拥有的组织，按组织顺序复用同一份删除计划。
 下一步接管理端组织邀请与续费邮件那批写命令。
+M135 补了 `invite-to-organization`：先按 `organization.id` 取 Nitrate
+摘要并比对 owner，品牌（名称、logo、头像底色、SSO 提示）只用摘要，
+再写 `(org_id, email)` 组织邀请行并同事务排队 `invite-to-organization`
+邮件；令牌 100 年有效，5 分钟内重复请求只刷新不重发。下一步接
+`remove-from-organization` 与续费邮件那批写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

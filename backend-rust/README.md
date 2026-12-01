@@ -431,6 +431,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `owned_organizations`（`api/users/<id>/owned-organizations`）取用户
   拥有的组织，逐个跑 M133 的删除计划；空列表直接 204。rpc nitrate
   99 条 + lib 1 条；workspace 1258 passed + 80 ignored。
+- M135 已有：`invite-to-organization`。需会话，`organization.id` 只用来
+  查 Nitrate 摘要，owner 不符或摘要缺失回 `object-not-found`；品牌
+  （名称、logo、头像底色、SSO 提示）只用摘要，请求里的组织字段不参与
+  渲染。按 `(org_id, email_to)` upsert 组织邀请行（角色 `editor`、
+  100 年），5 分钟内重复只刷新，邮件任务与行同事务排队 `sendmail`。
+  rpc nitrate 103 条 + mailer 5 条 + 单测 2 条 + pg live 1 条；
+  workspace 1268 passed + 81 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -18,6 +18,7 @@ use base64::Engine as _;
 use chrono::DateTime;
 use errors::Cause;
 use httpclient::{HttpRequest, HttpResponse, Transport, TransportError};
+use mailer::{render_invite_to_organization, InviteOrganizationEmail};
 use serde_json::Value as Json;
 use session::Token;
 use transit::Value;
@@ -29,8 +30,11 @@ use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
 use super::projects::RoleFlags;
-use super::{authentication_required, cause, params_validation};
+use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
+use crate::commands::invitations::{
+    identity_claims, mail_value, member_is_muted, EmailReports, InviteeProfile, InviterProfile,
+};
 
 /// `(with-retries 3)` counts three total attempts.
 const ATTEMPTS: usize = 3;
@@ -139,6 +143,12 @@ pub struct OrganizationSummary {
     pub id: Uuid,
     pub name: String,
     pub owner_id: Uuid,
+    /// `logo-id` of the branded organization, when it has one.
+    pub logo_id: Option<Uuid>,
+    /// `avatar-bg-url` of the branded organization, when it has one.
+    pub avatar_bg_url: Option<String>,
+    /// `sso-active`; any value but `true` reads as false.
+    pub sso_active: bool,
     pub teams: Vec<OrganizationTeam>,
 }
 
@@ -454,6 +464,57 @@ pub trait NitrateInvitationStore: Send + Sync {
     ) -> Result<(), Cause>;
 }
 
+/// One organization invitation ready to be stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewOrganizationInvitation {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub email: String,
+    pub created_by: Uuid,
+    /// `name role` of `types.team/permissions-for-role`.
+    pub role: String,
+    pub valid_until_ms: i64,
+    pub now_ms: i64,
+    /// The `sendmail` props, ready for `task.props`.
+    pub mail: Option<Value>,
+}
+
+/// What the organization invitation upsert did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredOrganizationInvitation {
+    /// The row was refreshed in the last five minutes, so no mail went out.
+    pub recent: bool,
+}
+
+/// Writes of `invite-to-organization` (`create-organization-invitation`).
+#[async_trait]
+pub trait NitrateOrganizationInviteStore: Send + Sync {
+    /// The inviting profile, read before the token is signed.
+    async fn inviter(&self, profile_id: Uuid) -> Result<Option<InviterProfile>, Cause>;
+
+    /// The invited profile, when the address already belongs to one.
+    async fn profile_by_email(&self, email: &str) -> Result<Option<InviteeProfile>, Cause>;
+
+    /// `global_complaint_report` counts for the address.
+    async fn email_reports(&self, email: &str) -> Result<EmailReports, Cause>;
+
+    /// `created-by` of the live organization invitation row, which keeps
+    /// signing the token when the row is refreshed.
+    async fn invitation_creator(
+        &self,
+        organization_id: Uuid,
+        email: &str,
+    ) -> Result<Option<Uuid>, Cause>;
+
+    /// `sql:upsert-organization-invitation`, with the mail task enqueued in
+    /// the same transaction unless the row was refreshed within five minutes.
+    async fn upsert_organization_invitation(
+        &self,
+        invitation: NewOrganizationInvitation,
+        queue: &str,
+    ) -> Result<StoredOrganizationInvitation, Cause>;
+}
+
 /// One `sql:get-teams-detail` row, with `photo-id` resolved by the command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamDetailRow {
@@ -508,6 +569,12 @@ pub struct NitrateCommands {
     /// Organization invitation reads and deletes; absent in the read-only
     /// test routers.
     invitations: Option<Arc<dyn NitrateInvitationStore>>,
+    /// Writes of `invite-to-organization`; absent in the read-only test
+    /// routers.
+    organization_invites: Option<Arc<dyn NitrateOrganizationInviteStore>>,
+    /// Token issuer of the organization invitation, without a header when
+    /// wired by the server.
+    invite_token: Option<Token>,
     /// `sql:get-teams-detail`; absent in the read-only test routers.
     team_details: Option<Arc<dyn NitrateTeamDetailStore>>,
     /// Realtime publisher of `notify-team-change`; absent in the read-only
@@ -541,6 +608,8 @@ impl NitrateCommands {
             organizations: None,
             default_team_features: Vec::new(),
             invitations: None,
+            organization_invites: None,
+            invite_token: None,
             team_details: None,
             notifier: None,
         }
@@ -583,6 +652,18 @@ impl NitrateCommands {
     #[must_use]
     pub fn with_invitations(mut self, invitations: Arc<dyn NitrateInvitationStore>) -> Self {
         self.invitations = Some(invitations);
+        self
+    }
+
+    /// Wire the writes of `invite-to-organization` and its token issuer.
+    #[must_use]
+    pub fn with_organization_invites(
+        mut self,
+        invites: Arc<dyn NitrateOrganizationInviteStore>,
+        token: Token,
+    ) -> Self {
+        self.organization_invites = Some(invites);
+        self.invite_token = Some(token.without_header());
         self
     }
 
@@ -788,6 +869,32 @@ impl NitrateCommands {
                         "organization-id",
                         ParamKind::Uuid,
                     )])),
+                );
+            }
+
+            if let (Some(invites), Some(token)) =
+                (self.organization_invites.clone(), self.invite_token.clone())
+            {
+                let client = self.client.clone();
+                let public_uri = self.public_uri.clone();
+                let queue = self.queue.clone();
+                let clock = Arc::clone(&self.clock);
+                registry.register(
+                    Command::new("invite-to-organization", move |ctx| {
+                        invite_to_organization(
+                            client.clone(),
+                            Arc::clone(&invites),
+                            token.clone(),
+                            public_uri.clone(),
+                            queue.clone(),
+                            Arc::clone(&clock),
+                            ctx,
+                        )
+                    })
+                    .params(ParamSchema::new([
+                        ParamSpec::required("email", ParamKind::Email),
+                        ParamSpec::required("organization", ParamKind::Any),
+                    ])),
                 );
             }
         }
@@ -1778,6 +1885,206 @@ fn delete_all_organization_invitations(
             .await?;
         Ok(CommandResult::empty())
     })
+}
+
+/// `ct/in-future "876000h"`: organization invitations do not expire.
+pub const ORGANIZATION_INVITATION_LIFETIME_MS: i64 = 100 * 365 * 24 * 60 * 60 * 1000;
+
+/// `invite-to-organization`: owner check against Nitrate, then the
+/// organization-scope invitation row and its email.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one command needs the client, store, token and config"
+)]
+fn invite_to_organization(
+    client: Option<Arc<dyn NitrateClient>>,
+    store: Arc<dyn NitrateOrganizationInviteStore>,
+    token: session::Token,
+    public_uri: String,
+    queue: String,
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let Some(email) = ctx.param("email").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        let email = crate::commands::auth::clean_email(email);
+        let Some(organization_id) = organization_param_id(ctx.param("organization")) else {
+            return Err(params_validation());
+        };
+        // Clojure calls `nitrate/call` and destructures the nil answer, so a
+        // missing client ends in the same not-found as a missing summary.
+        let Some(client) = client else {
+            return Err(not_found());
+        };
+        let Some(summary) = client.organization_summary(organization_id).await? else {
+            return Err(not_found());
+        };
+        if summary.owner_id != profile_id {
+            return Err(not_found());
+        }
+
+        let Some(sender) = store.inviter(profile_id).await? else {
+            return Err(authentication_required());
+        };
+        let invited = store.profile_by_email(&email).await?;
+        if invited.as_ref().is_some_and(|profile| profile.is_muted) {
+            return Err(member_is_muted());
+        }
+        let reports = store.email_reports(&email).await?;
+        if reports.bounce {
+            return Err(cause(
+                "restriction",
+                "email-has-permanent-bounces",
+                Some("this email has been repeatedly reported as bounce"),
+            ));
+        }
+        if reports.complaint {
+            return Err(cause(
+                "restriction",
+                "email-has-complaints",
+                Some("this email has been repeatedly reported as spam"),
+            ));
+        }
+
+        let created_by = store
+            .invitation_creator(organization_id, &email)
+            .await?
+            .unwrap_or(profile_id);
+        let now_ms = (clock)();
+        let valid_until_ms = now_ms.saturating_add(ORGANIZATION_INVITATION_LIFETIME_MS);
+        let claims = organization_invitation_claims(
+            created_by,
+            organization_id,
+            &summary.name,
+            &email,
+            invited.as_ref().map(|profile| profile.id),
+            valid_until_ms,
+            now_ms,
+        );
+        let invitation_token = token.encode_claims(&claims, now_ms).map_err(|error| {
+            Cause::other(format!("could not encode the invitation token: {error}"))
+        })?;
+        let identity = identity_claims(profile_id, now_ms);
+        let identity_token = token.encode_claims(&identity, now_ms).map_err(|error| {
+            Cause::other(format!("could not encode the identity token: {error}"))
+        })?;
+
+        let mail = if invited
+            .as_ref()
+            .is_none_or(|profile| profile.allow_email_invites)
+        {
+            let logo = summary
+                .logo_id
+                .map(|id| public_asset_uri(&public_uri, &id.to_string()));
+            let organization_initials = initials(&summary.name);
+            let rendered = render_invite_to_organization(&InviteOrganizationEmail {
+                public_uri: public_uri.trim_end_matches('/'),
+                invited_by: &sender.fullname,
+                user_name: None,
+                organization_name: &summary.name,
+                organization_initials: if logo.is_some() {
+                    ""
+                } else {
+                    &organization_initials
+                },
+                organization_logo: logo.as_deref(),
+                organization_avatar_bg_url: if logo.is_some() {
+                    None
+                } else {
+                    summary.avatar_bg_url.as_deref()
+                },
+                organization_sso_active: summary.sso_active,
+                token: &invitation_token,
+            });
+            Some(mail_value(
+                "invite-to-organization",
+                &email,
+                &rendered,
+                &identity_token,
+            ))
+        } else {
+            None
+        };
+
+        store
+            .upsert_organization_invitation(
+                NewOrganizationInvitation {
+                    id: Uuid::new_v4(),
+                    organization_id,
+                    email,
+                    created_by,
+                    role: "editor".to_owned(),
+                    valid_until_ms,
+                    now_ms,
+                    mail,
+                },
+                &queue,
+            )
+            .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// The `:organization` parameter's `:id`, which the command trusts only for
+/// the Nitrate lookup; branding always comes from the summary.
+fn organization_param_id(value: Option<&Value>) -> Option<Uuid> {
+    let Value::Map(map) = value? else {
+        return None;
+    };
+    map.get_kw("id")
+        .or_else(|| {
+            map.iter().find_map(|(key, value)| {
+                matches!(key, Value::Str(field) if field == "id").then_some(value)
+            })
+        })
+        .and_then(|value| {
+            value
+                .as_uuid()
+                .or_else(|| value.as_str().and_then(|text| Uuid::parse_str(text).ok()))
+        })
+}
+
+fn organization_invitation_claims(
+    created_by: Uuid,
+    organization_id: Uuid,
+    organization_name: &str,
+    email: &str,
+    member_id: Option<Uuid>,
+    valid_until_ms: i64,
+    now_ms: i64,
+) -> Value {
+    let mut entries = vec![
+        (Value::kw("iss"), Value::kw("team-invitation")),
+        (Value::kw("exp"), Value::Instant(valid_until_ms)),
+        (Value::kw("profile-id"), Value::Uuid(created_by)),
+        (Value::kw("role"), Value::kw("editor")),
+        (Value::kw("team-id"), Value::Nil),
+        (Value::kw("organization-id"), Value::Uuid(organization_id)),
+        (
+            Value::kw("organization-name"),
+            Value::str(organization_name),
+        ),
+        (Value::kw("member-email"), Value::str(email)),
+        (Value::kw("iat"), Value::Instant(now_ms)),
+    ];
+    if let Some(member_id) = member_id {
+        entries.push((Value::kw("member-id"), Value::Uuid(member_id)));
+    }
+    Value::map(entries)
+}
+
+/// `d/get-initials`: up to two uppercase letters, the first of each
+/// whitespace-separated token that starts with a letter.
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|token| token.chars().find(char::is_ascii_alphabetic))
+        .take(2)
+        .map(|character| character.to_ascii_uppercase())
+        .collect()
 }
 
 /// `notify-organization-deletion`: take the organization summary and hand
@@ -3660,6 +3967,25 @@ fn parse_organization_summary_value(value: &Json) -> Option<OrganizationSummary>
     let id = uuid_field(map, &["id"])?;
     let name = string_field(map, "name")?;
     let owner_id = uuid_field(map, &["owner-id", "ownerId"])?;
+    let optional_uuid = |keys: &[&str]| match keys.iter().find_map(|key| map.get(*key)) {
+        None | Some(Json::Null) => Some(None),
+        Some(Json::String(text)) => match Uuid::parse_str(text) {
+            Ok(id) => Some(Some(id)),
+            Err(_) => None,
+        },
+        Some(_) => None,
+    };
+    let logo_id = optional_uuid(&["logo-id", "logoId"])?;
+    let avatar_bg_url = match map.get("avatar-bg-url").or_else(|| map.get("avatarBgUrl")) {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => Some(text.clone()),
+        Some(_) => return None,
+    };
+    let sso_active = match map.get("sso-active").or_else(|| map.get("ssoActive")) {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(flag)) => *flag,
+        Some(_) => return None,
+    };
     let Json::Array(raw_teams) = map.get("teams")? else {
         return None;
     };
@@ -3682,6 +4008,9 @@ fn parse_organization_summary_value(value: &Json) -> Option<OrganizationSummary>
         id,
         name,
         owner_id,
+        logo_id,
+        avatar_bg_url,
+        sso_active,
         teams,
     })
 }
@@ -4320,6 +4649,71 @@ mod tests {
         ] {
             assert_eq!(parse_organization_summary(body), None, "{body}");
         }
+    }
+
+    #[test]
+    fn parses_the_organization_branding() {
+        let summary = parse_organization_summary(
+            r#"{"id":"00000000-0000-0000-0000-00000000000a",
+                "name":"Acme",
+                "owner-id":"00000000-0000-0000-0000-00000000000b",
+                "logo-id":"00000000-0000-0000-0000-00000000000e",
+                "avatar-bg-url":"https://acme.example/avatar.svg",
+                "sso-active":true,
+                "teams":[]}"#,
+        )
+        .expect("summary");
+        assert_eq!(summary.logo_id, Some(Uuid::from_u128(0x0e)));
+        assert_eq!(
+            summary.avatar_bg_url.as_deref(),
+            Some("https://acme.example/avatar.svg")
+        );
+        assert!(summary.sso_active);
+
+        let plain = parse_organization_summary(
+            r#"{"id":"00000000-0000-0000-0000-00000000000a",
+                "name":"Acme",
+                "owner-id":"00000000-0000-0000-0000-00000000000b",
+                "logo-id":null,
+                "avatar-bg-url":null,
+                "sso-active":null,
+                "teams":[]}"#,
+        )
+        .expect("summary");
+        assert_eq!(plain.logo_id, None);
+        assert_eq!(plain.avatar_bg_url, None);
+        assert!(!plain.sso_active);
+
+        assert_eq!(
+            parse_organization_summary(
+                r#"{"id":"00000000-0000-0000-0000-00000000000a",
+                    "name":"Acme",
+                    "owner-id":"00000000-0000-0000-0000-00000000000b",
+                    "logo-id":"nope",
+                    "teams":[]}"#,
+            ),
+            None
+        );
+        assert_eq!(
+            parse_organization_summary(
+                r#"{"id":"00000000-0000-0000-0000-00000000000a",
+                    "name":"Acme",
+                    "owner-id":"00000000-0000-0000-0000-00000000000b",
+                    "sso-active":"yes",
+                    "teams":[]}"#,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn initials_take_the_first_letter_of_each_word() {
+        assert_eq!(initials("John Doe"), "JD");
+        assert_eq!(initials("acme"), "A");
+        assert_eq!(initials("123 Alpha ## beta"), "AB");
+        assert_eq!(initials("  penpot   design  tool "), "PD");
+        assert_eq!(initials(""), "");
+        assert_eq!(initials("!!! ???"), "");
     }
 
     #[tokio::test]

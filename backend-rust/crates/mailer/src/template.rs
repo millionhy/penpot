@@ -5,7 +5,7 @@
 //! invitation mail uses and nothing more:
 //!
 //! * `{{ path }}` and `{{ path|abbreviate:N }}`;
-//! * `{% if path %} ... {% endif %}`, without `else` or nesting limits;
+//! * `{% if path %} ... {% else %} ... {% endif %}`, without nesting limits;
 //! * `{% include "path" %}`, resolved against the files embedded below.
 //!
 //! The templates are embedded at compile time, so a template edit without a
@@ -23,6 +23,12 @@ const INVITE_TEXT: &str =
     include_str!("../../../../backend/resources/app/email/invite-to-team/en.txt");
 const INVITE_HTML: &str =
     include_str!("../../../../backend/resources/app/email/invite-to-team/en.html");
+const INVITE_ORGANIZATION_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/invite-to-organization/en.subj");
+const INVITE_ORGANIZATION_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/invite-to-organization/en.txt");
+const INVITE_ORGANIZATION_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/invite-to-organization/en.html");
 const REGISTER_SUBJECT: &str =
     include_str!("../../../../backend/resources/app/email/register/en.subj");
 const REGISTER_TEXT: &str = include_str!("../../../../backend/resources/app/email/register/en.txt");
@@ -68,6 +74,21 @@ pub struct InviteTeamEmail<'a> {
     pub public_uri: &'a str,
     pub invited_by: &'a str,
     pub team: &'a str,
+    pub token: &'a str,
+}
+
+/// Values of the `invite-to-organization` factory. The template reads the
+/// organization through `organization.*`, so the fields arrive flattened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InviteOrganizationEmail<'a> {
+    pub public_uri: &'a str,
+    pub invited_by: &'a str,
+    pub user_name: Option<&'a str>,
+    pub organization_name: &'a str,
+    pub organization_initials: &'a str,
+    pub organization_logo: Option<&'a str>,
+    pub organization_avatar_bg_url: Option<&'a str>,
+    pub organization_sso_active: bool,
     pub token: &'a str,
 }
 
@@ -129,6 +150,38 @@ pub fn render_invite_to_team(email: &InviteTeamEmail<'_>) -> RenderedEmail {
         subject: render_template(INVITE_SUBJECT, &values, false),
         text: render_template(INVITE_TEXT, &values, false),
         html: render_template(&expand_includes(INVITE_HTML), &values, true),
+    }
+}
+
+/// Render `app/email/invite-to-organization` for an organization invitation.
+#[must_use]
+pub fn render_invite_to_organization(email: &InviteOrganizationEmail<'_>) -> RenderedEmail {
+    let sso = if email.organization_sso_active {
+        "true"
+    } else {
+        ""
+    };
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("invited-by", email.invited_by),
+        ("user-name", email.user_name.unwrap_or_default()),
+        ("organization.name", email.organization_name),
+        ("organization.initials", email.organization_initials),
+        (
+            "organization.logo",
+            email.organization_logo.unwrap_or_default(),
+        ),
+        (
+            "organization.avatar-bg-url",
+            email.organization_avatar_bg_url.unwrap_or_default(),
+        ),
+        ("organization.sso-active", sso),
+        ("token", email.token),
+    ]);
+    RenderedEmail {
+        subject: render_template(INVITE_ORGANIZATION_SUBJECT, &values, false),
+        text: render_template(INVITE_ORGANIZATION_TEXT, &values, false),
+        html: render_template(&expand_includes(INVITE_ORGANIZATION_HTML), &values, true),
     }
 }
 
@@ -255,6 +308,10 @@ fn render_template(template: &str, values: &BTreeMap<&str, &str>, escape: bool) 
                 let path = path.trim_start();
                 let condition = values.get(path).is_some_and(|value| !value.is_empty());
                 emitting.push(condition);
+            } else if tag == "else" {
+                if let Some(last) = emitting.last_mut() {
+                    *last = !*last;
+                }
             } else if tag.starts_with("endif") {
                 emitting.pop();
             } else if tag.starts_with("include") {
@@ -385,6 +442,70 @@ mod tests {
         assert_eq!(abbreviate("Design", 25), "Design");
         assert_eq!(abbreviate("abcdefgh", 5), "ab...");
         assert_eq!(abbreviate("abcdefgh", 3), "abc");
+    }
+
+    fn organization_invite() -> InviteOrganizationEmail<'static> {
+        InviteOrganizationEmail {
+            public_uri: "https://penpot.example",
+            invited_by: "Ana Perez",
+            user_name: Some("Bea"),
+            organization_name: "Acme",
+            organization_initials: "A",
+            organization_logo: None,
+            organization_avatar_bg_url: Some("https://acme.example/avatar.svg"),
+            organization_sso_active: false,
+            token: "jwe-token",
+        }
+    }
+
+    #[test]
+    fn organization_subject_names_the_inviter_and_the_organization() {
+        let email = render_invite_to_organization(&organization_invite());
+        assert_eq!(
+            email.subject.trim(),
+            "Ana Perez has invited you to join the organization \u{201c}Acme\u{201d}"
+        );
+    }
+
+    #[test]
+    fn organization_text_carries_the_accept_link_and_greeting() {
+        let email = render_invite_to_organization(&organization_invite());
+        assert!(email
+            .text
+            .contains("https://penpot.example/?screen=auth-verify-token&token=jwe-token"));
+        assert!(email
+            .text
+            .contains("Ana Perez has invited you to join the organization"));
+        assert!(!email.text.contains("single sign-on"));
+        assert!(!email.text.contains("{{"));
+        assert!(!email.text.contains("{%"));
+    }
+
+    #[test]
+    fn organization_html_uses_the_avatar_and_keeps_the_footer() {
+        let email = render_invite_to_organization(&organization_invite());
+        assert!(email.html.contains("Hi Bea,"));
+        assert!(email.html.contains("https://acme.example/avatar.svg"));
+        assert!(email.html.lines().any(|line| line.trim() == "A"));
+        assert!(email.html.contains("Penpot | Made with"));
+        assert!(!email.html.contains("single sign-on"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn organization_sso_adds_the_notice() {
+        let email = render_invite_to_organization(&InviteOrganizationEmail {
+            organization_logo: Some("https://acme.example/logo.png"),
+            organization_sso_active: true,
+            user_name: None,
+            ..organization_invite()
+        });
+        assert!(email.text.contains("single sign-on (SSO)"));
+        assert!(email.html.contains("single sign-on (SSO)"));
+        assert!(email.html.contains("https://acme.example/logo.png"));
+        assert!(email.html.contains("Hi,"));
+        assert!(!email.html.contains("Hi ,"));
     }
 
     #[test]

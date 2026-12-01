@@ -6031,6 +6031,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.233 本轮（2026-12-01，第二百三十二批：backend-rust M135 组织邀请）
+
+- 目标：补 `invite-to-organization`（`create-organization-invitation`）。
+- 行为：需会话；`email` 先清洗，`organization.id` 只用于查 Nitrate
+  摘要。摘要 owner 不是调用者、Nitrate 未配置或摘要缺失都回
+  `not-found/object-not-found`。品牌全部取摘要：`logo-id` 拼
+  `assets/by-id` 并清空首字母，无 logo 才用 `avatar-bg-url`，
+  `sso-active` 为 true 时邮件带 SSO 说明；请求里的
+  `organization` 名称与链接不参与渲染。
+- 写入：新增 `NitrateOrganizationInviteStore` 与 PG 实现，按
+  `(org_id, email_to, team_id IS NULL)` upsert 邀请行，角色
+  `editor`、有效期 100 年；`updated_at` 在 5 分钟内时不重复排队。
+  邀请令牌 `iss=team-invitation`，带 `organization-id` /
+  `organization-name`，`profile-id` 沿用行内原创建者；邮件任务与
+  行同事务写入 `sendmail`，附 30 天 `profile-identity` 令牌。
+- 邮件：`mailer` 新增 `invite-to-organization` 模板渲染，补
+  `{% else %}` 支持，`organization.*` 字段按扁平键查值。
+- 测试：rpc nitrate 103 条（权威品牌与写入、非 owner、未知组织、
+  未登录四条）；mailer 新增 5 条；rpc 单测新增摘要品牌解析与
+  `initials` 两条；pg `nitrate_live` 新增组织邀请 upsert 一条
+  （`#[ignore]`）。workspace 1268 passed + 81 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。RPC 清单 176/189。
+- 已知偏差：`email-verification` 关闭时“已有 profile 直接入组织”
+  的捷径未接（与 M29 一致）；审计事件未接；邀请者静音未额外校验
+  （Clojure 该命令也不校验）；未跑真实 Nitrate/PG/Redis。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.232 本轮（2026-12-01，第二百三十一批：backend-rust M134 用户组织删除通知）
 
 - 目标：补 `notify-user-organizations-deletion`，复用 M133 的删除计划。

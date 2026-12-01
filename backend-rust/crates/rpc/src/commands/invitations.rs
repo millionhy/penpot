@@ -558,7 +558,12 @@ async fn store_batch(
                 team: &batch.team.name,
                 token: &invitation_token,
             });
-            Some(mail_value(&pair.email, &rendered, &batch.identity_token))
+            Some(mail_value(
+                "invite-to-team",
+                &pair.email,
+                &rendered,
+                &batch.identity_token,
+            ))
         } else {
             None
         };
@@ -672,7 +677,7 @@ fn invitation_claims(
     Value::map(entries)
 }
 
-fn identity_claims(profile_id: Uuid, now_ms: i64) -> Value {
+pub(crate) fn identity_claims(profile_id: Uuid, now_ms: i64) -> Value {
     Value::map([
         (Value::kw("iss"), Value::kw("profile-identity")),
         (Value::kw("profile-id"), Value::Uuid(profile_id)),
@@ -684,9 +689,14 @@ fn identity_claims(profile_id: Uuid, now_ms: i64) -> Value {
     ])
 }
 
-fn mail_value(email: &str, rendered: &mailer::RenderedEmail, identity: &str) -> Value {
+pub(crate) fn mail_value(
+    id: &str,
+    email: &str,
+    rendered: &mailer::RenderedEmail,
+    identity: &str,
+) -> Value {
     Value::map([
-        (Value::kw("id"), Value::str("invite-to-team")),
+        (Value::kw("id"), Value::str(id)),
         (Value::kw("to"), Value::str(email)),
         (Value::kw("subject"), Value::str(rendered.subject.trim())),
         (
@@ -789,7 +799,7 @@ fn insufficient_permissions() -> Cause {
     validation("insufficient-permissions")
 }
 
-fn member_is_muted() -> Cause {
+pub(crate) fn member_is_muted() -> Cause {
     cause(
         "validation",
         "member-is-muted",

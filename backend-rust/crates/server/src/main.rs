@@ -680,13 +680,14 @@ fn register_nitrate_commands(
         Arc::new(HttpOidcDiscovery::new(Arc::new(ReqwestTransport::new(
             SsrfPolicy::from_config(config),
         )))),
-        token,
+        token.clone(),
     )
     .with_organizations(
         Arc::new(PgTeamStore::new(database.clone())),
         default_organization_team_features(config),
     )
     .with_invitations(Arc::new(PgTeamStore::new(database.clone())))
+    .with_organization_invites(Arc::new(PgTeamStore::new(database.clone())), token)
     .with_team_details(Arc::new(PgTeamStore::new(database.clone())))
     .with_notifier(notifier)
     .register(registry);

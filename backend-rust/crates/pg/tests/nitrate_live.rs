@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use pg::{PgNitrateProfiles, PgSessionStore, PgTeamStore};
 use rpc::commands::nitrate::{
-    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamStore, SsoSessionStore,
+    NewOrganizationInvitation, NitrateOrganizationInviteStore, NitrateOrganizationStore,
+    NitrateProfileStore, NitrateTeamStore, SsoSessionStore,
 };
 use rpc::commands::teams::TeamStore;
 use transit::Value;
@@ -119,6 +120,80 @@ async fn team_member_ids_lists_every_relation() {
         .execute(database.pool())
         .await
         .expect("cleanup profiles");
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn organization_invitation_upsert_refreshes_the_organization_row() {
+    use sqlx::Row as _;
+
+    let database = database();
+    let owner = Uuid::new_v4();
+    let organization = Uuid::new_v4();
+    let email = format!("rust-org-invite-{owner}@example.com");
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Owner', '!', true)",
+    )
+    .bind(owner)
+    .bind(&email)
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+
+    let teams = PgTeamStore::new(database.clone());
+    let invitation = |id: Uuid| NewOrganizationInvitation {
+        id,
+        organization_id: organization,
+        email: email.clone(),
+        created_by: owner,
+        role: "editor".to_owned(),
+        valid_until_ms: 4_000_000_000_000,
+        now_ms: 1_796_083_200_000,
+        mail: Some(Value::map([(
+            Value::kw("id"),
+            Value::str("invite-to-organization"),
+        )])),
+    };
+    let stored = teams
+        .upsert_organization_invitation(invitation(Uuid::new_v4()), "test:default")
+        .await
+        .expect("first upsert");
+    assert!(!stored.recent);
+    let refreshed = teams
+        .upsert_organization_invitation(invitation(Uuid::new_v4()), "test:default")
+        .await
+        .expect("second upsert");
+    assert!(refreshed.recent, "the row was just written");
+
+    let creator = teams
+        .invitation_creator(organization, &email)
+        .await
+        .expect("creator");
+    assert_eq!(creator, Some(owner));
+    let row = sqlx::query(
+        "SELECT team_id, role FROM team_invitation \
+          WHERE org_id = $1 AND email_to = $2",
+    )
+    .bind(organization)
+    .bind(&email)
+    .fetch_one(database.pool())
+    .await
+    .expect("invitation row");
+    assert_eq!(row.get::<Option<Uuid>, _>("team_id"), None);
+    assert_eq!(row.get::<String, _>("role"), "editor");
+
+    sqlx::query("DELETE FROM team_invitation WHERE org_id = $1")
+        .bind(organization)
+        .execute(database.pool())
+        .await
+        .expect("cleanup invitation");
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(owner)
+        .execute(database.pool())
+        .await
+        .expect("cleanup profile");
 }
 
 #[tokio::test]
