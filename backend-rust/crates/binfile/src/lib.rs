@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod media;
 pub mod rows;
 pub mod shape;
+pub mod stored;
 pub mod typed;
 
 pub use archive::{
@@ -45,4 +46,5 @@ pub use manifest::{
 pub use media::{mtype_extension, storage_object_json, thumbnail_json, MediaEntry};
 pub use rows::{media_rows, thumbnail_rows, MediaRowPlan, ThumbnailRowPlan};
 pub use shape::{ShapeDoc, ROOT_SHAPE_ID};
+pub use stored::{stored_file, StoredFile, IGNORE_SYNC_WINDOW_MS};
 pub use typed::{svg_attrs_from_json, value_from_json, KEYWORD_VALUE_KEYS};

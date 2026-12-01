@@ -24,6 +24,9 @@ pub struct FileDoc {
     pub vern: Option<i32>,
     pub version: Option<i64>,
     pub features: Vec<String>,
+    pub is_shared: Option<bool>,
+    pub has_media_trimmed: Option<bool>,
+    pub migrations: Vec<String>,
     pub options: Option<Json>,
     pub tokens_source: Option<Uuid>,
 }
@@ -101,6 +104,9 @@ impl FileDoc {
             optional_i64(object, &["vern"])?.map(|value| i32::try_from(value).unwrap_or(i32::MAX));
         let version = optional_i64(object, &["version"])?;
         let features = string_array(object, &["features"])?;
+        let is_shared = optional_bool(object, &["isShared", "is-shared"])?;
+        let has_media_trimmed = optional_bool(object, &["hasMediaTrimmed", "has-media-trimmed"])?;
+        let migrations = optional_string_array(object, &["migrations"])?;
         let options = object
             .get("options")
             .cloned()
@@ -116,6 +122,9 @@ impl FileDoc {
             vern,
             version,
             features,
+            is_shared,
+            has_media_trimmed,
+            migrations,
             options,
             tokens_source,
         })
@@ -192,6 +201,20 @@ pub(crate) fn optional_i64(
     Ok(None)
 }
 
+pub(crate) fn optional_bool(
+    object: &serde_json::Map<String, Json>,
+    keys: &[&'static str],
+) -> Result<Option<bool>, DocumentError> {
+    for key in keys {
+        match object.get(*key) {
+            None | Some(Json::Null) => {}
+            Some(Json::Bool(value)) => return Ok(Some(*value)),
+            Some(_) => return Err(DocumentError::InvalidType(keys[0])),
+        }
+    }
+    Ok(None)
+}
+
 /// Instants arrive as RFC 3339 strings; whole millisecond numbers are also
 /// accepted for documents written by older tools.
 pub(crate) fn optional_timestamp(
@@ -237,6 +260,25 @@ pub(crate) fn string_array(
         .collect()
 }
 
+pub(crate) fn optional_string_array(
+    object: &serde_json::Map<String, Json>,
+    keys: &[&'static str],
+) -> Result<Vec<String>, DocumentError> {
+    match object.get(keys[0]) {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(value) => value
+            .as_array()
+            .ok_or(DocumentError::InvalidType(keys[0]))?
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or(DocumentError::InvalidType(keys[0]))
+            })
+            .collect(),
+    }
+}
+
 pub(crate) fn uuid_field(
     object: &serde_json::Map<String, Json>,
     keys: &[&'static str],
@@ -279,6 +321,9 @@ mod tests {
             "vern": 3,
             "version": 62,
             "features": ["fdata/objects-map"],
+            "isShared": false,
+            "hasMediaTrimmed": true,
+            "migrations": ["0001", "0002"],
             "options": {"components-v2": true},
             "tokens-source": TOKENS
         })
@@ -300,6 +345,9 @@ mod tests {
         assert_eq!(document.vern, Some(3));
         assert_eq!(document.version, Some(62));
         assert_eq!(document.features, ["fdata/objects-map"]);
+        assert_eq!(document.is_shared, Some(false));
+        assert_eq!(document.has_media_trimmed, Some(true));
+        assert_eq!(document.migrations, ["0001", "0002"]);
         assert!(document.options.is_some());
         assert_eq!(
             document.tokens_source,
@@ -321,6 +369,9 @@ mod tests {
         assert_eq!(document.modified_at_ms, 1234);
         assert_eq!(document.vern, None);
         assert_eq!(document.version, None);
+        assert_eq!(document.is_shared, None);
+        assert_eq!(document.has_media_trimmed, None);
+        assert!(document.migrations.is_empty());
     }
 
     #[test]

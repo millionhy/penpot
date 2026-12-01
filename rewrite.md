@@ -6031,6 +6031,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.261 本轮（2026-12-01，第二百六十批：backend-rust M163 导入文件落库计划）
+
+- 目标：把组装好的导入文件定稿成 `file` 行与 `file_data` 负载，
+  交给导入事务。
+- 实现：`crates/binfile::stored` 提供 `StoredFile` 与 `stored_file`。
+  文件名取 manifest 条目；revn/vern/version/features/is-shared/
+  has-media-trimmed 取文件文档；created-at/modified-at 一律用导入
+  时间戳，非 overwrite 时 `ignore-sync-until` 为时间戳加 5 秒；
+  metadata 取 manifest 的 generated-by/referer。`file.data` 去掉
+  顶层 nil，注入新文件 id、解码后的 options 与重映射的
+  tokens-source。`FileDoc` 增 is-shared/has-media-trimmed/migrations
+  解析。
+- 测试：3 条（行字段与时间戳、overwrite 跳过同步窗、data 去 nil
+  与 id/options/tokens-source），document 2 条补断言；binfile 91
+  passed；workspace 1414 passed + 81 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：migrations 未入计划；features 与运行时的并集留给命令
+  层；objects-map/pointer-map 变换与 fdata 编码未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.260 本轮（2026-12-01，第二百五十九批：backend-rust M162 文件数据值组装）
 
 - 目标：把 `ImportedFile` 组装成 `v3.clj/read-file-data` 的
