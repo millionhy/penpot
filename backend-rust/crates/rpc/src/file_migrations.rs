@@ -54,6 +54,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-67",
     "0001-remove-tokens-from-groups",
     "0002-normalize-bool-content-v2",
+    "0002-clean-shape-interactions",
+    "0003-fix-root-shape",
     "0003-convert-path-content-v2",
     "0005-deprecate-image-type",
     "0006-fix-old-texts-fills",
@@ -253,6 +255,14 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }
         "0002-normalize-bool-content-v2" => {
             update_containers(data, |shape| Ok(normalize_bool_content(shape)))
+        }
+        "0002-clean-shape-interactions" => {
+            update_containers(data, |shape| Ok(clean_shape_interactions(shape)))
+        }
+        "0003-fix-root-shape" => {
+            update_containers(data, |shape| Ok(fix_root_shape(shape)))?;
+            *data = drop_nil_entries(data);
+            Ok(())
         }
         "0003-convert-path-content-v2" => update_containers(data, convert_path_content),
         "0005-deprecate-image-type" => {
@@ -2431,6 +2441,283 @@ fn drop_dangling_interactions(shape: &Value, objects: &Value) -> Value {
     out
 }
 
+const INTERACTION_ACTION_TYPES: &[&str] = &[
+    "navigate",
+    "open-overlay",
+    "toggle-overlay",
+    "close-overlay",
+    "prev-screen",
+    "open-url",
+];
+const INTERACTION_EVENT_TYPES: &[&str] = &[
+    "click",
+    "mouse-press",
+    "mouse-over",
+    "mouse-enter",
+    "mouse-leave",
+    "after-delay",
+];
+const OVERLAY_POSITION_TYPES: &[&str] = &[
+    "manual",
+    "center",
+    "top-left",
+    "top-right",
+    "top-center",
+    "bottom-left",
+    "bottom-right",
+    "bottom-center",
+];
+const EASING_TYPES: &[&str] = &["linear", "ease", "ease-in", "ease-out", "ease-in-out"];
+const DIRECTION_TYPES: &[&str] = &["right", "left", "up", "down"];
+const WAY_TYPES: &[&str] = &["in", "out"];
+const ANIMATION_TYPES: &[&str] = &["dissolve", "slide", "push"];
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// `0002-clean-shape-interactions`: decode every interaction and keep the
+/// entries that pass the current schema.
+fn clean_shape_interactions(shape: &Value) -> Value {
+    let Some(interactions) = shape.get_kw("interactions") else {
+        return shape.clone();
+    };
+    let kept = interactions
+        .items()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(decode_interaction)
+        .collect();
+    let mut out = shape.clone();
+    set_key(&mut out, "interactions", Value::Array(kept));
+    out
+}
+
+fn decode_interaction(value: &Value) -> Option<Value> {
+    let map = value.as_map()?;
+    let mut decoded = Map::new();
+    for (key, item) in map.iter() {
+        let key = match key {
+            Value::Str(text) => Value::kw(camel_to_kebab(text)),
+            _ => key.clone(),
+        };
+        decoded.insert(key, item.clone());
+    }
+    let mut decoded = rebuild_like(value, decoded);
+
+    for key in ["action-type", "event-type", "overlay-pos-type"] {
+        update_key(&mut decoded, key, decode_json_keyword);
+    }
+    for key in ["destination", "position-relative-to"] {
+        update_key(&mut decoded, key, decode_json_uuid);
+    }
+    for key in [
+        "preserve-scroll",
+        "close-click-outside",
+        "background-overlay",
+    ] {
+        update_key(&mut decoded, key, decode_json_boolean);
+    }
+
+    if let Some(point) = decoded.get_kw("overlay-position").cloned() {
+        let point = decode_interaction_point(&point)?;
+        set_key(&mut decoded, "overlay-position", point);
+    }
+    if let Some(animation) = decoded.get_kw("animation").cloned() {
+        let animation = decode_interaction_animation(&animation)?;
+        set_key(&mut decoded, "animation", animation);
+    }
+
+    valid_interaction(&decoded).then_some(decoded)
+}
+
+fn decode_interaction_animation(value: &Value) -> Option<Value> {
+    let map = value.as_map()?;
+    let mut decoded = Map::new();
+    for (key, item) in map.iter() {
+        let key = match key {
+            Value::Str(text) => Value::kw(camel_to_kebab(text)),
+            _ => key.clone(),
+        };
+        decoded.insert(key, item.clone());
+    }
+    let mut decoded = rebuild_like(value, decoded);
+
+    for key in ["animation-type", "easing", "way", "direction"] {
+        update_key(&mut decoded, key, decode_json_keyword);
+    }
+    update_key(&mut decoded, "duration", decode_json_integer);
+    update_key(&mut decoded, "offset-effect", decode_json_boolean);
+
+    valid_animation(&decoded).then_some(decoded)
+}
+
+fn decode_interaction_point(value: &Value) -> Option<Value> {
+    if let Value::Str(text) = value {
+        let (x, y) = text.split_once(',')?;
+        let x = x.trim().parse::<f64>().ok()?;
+        let y = y.trim().parse::<f64>().ok()?;
+        return point_value(x, y);
+    }
+
+    let map = value.as_map()?;
+    let mut decoded = Map::new();
+    for (key, item) in map.iter() {
+        let key = match key {
+            Value::Str(text) => Value::kw(camel_to_kebab(text)),
+            _ => key.clone(),
+        };
+        decoded.insert(key, item.clone());
+    }
+    let mut decoded = rebuild_like(value, decoded);
+    update_key(&mut decoded, "x", decode_json_number);
+    update_key(&mut decoded, "y", decode_json_number);
+    let x = decoded.get_kw("x").and_then(number_as_f64)?;
+    let y = decoded.get_kw("y").and_then(number_as_f64)?;
+    if !is_safe_number(decoded.get_kw("x")?) || !is_safe_number(decoded.get_kw("y")?) {
+        return None;
+    }
+    point_value(x, y)
+}
+
+fn point_value(x: f64, y: f64) -> Option<Value> {
+    if x.is_finite() && y.is_finite() {
+        Some(Value::map([
+            (Value::kw("x"), Value::Double(x)),
+            (Value::kw("y"), Value::Double(y)),
+        ]))
+    } else {
+        None
+    }
+}
+
+fn valid_interaction(value: &Value) -> bool {
+    let Some(action) = value.get_kw("action-type").and_then(Value::as_keyword) else {
+        return false;
+    };
+    if !INTERACTION_ACTION_TYPES.contains(&action) {
+        return false;
+    }
+    let Some(event) = value.get_kw("event-type").and_then(Value::as_keyword) else {
+        return false;
+    };
+    if !INTERACTION_EVENT_TYPES.contains(&event) {
+        return false;
+    }
+
+    for key in ["destination", "position-relative-to"] {
+        if value
+            .get_kw(key)
+            .is_some_and(|item| !item.is_nil() && item.as_uuid().is_none())
+        {
+            return false;
+        }
+    }
+    for key in [
+        "preserve-scroll",
+        "close-click-outside",
+        "background-overlay",
+    ] {
+        if value
+            .get_kw(key)
+            .is_some_and(|item| !matches!(item, Value::Bool(_)))
+        {
+            return false;
+        }
+    }
+    if value.get_kw("overlay-pos-type").is_some_and(|item| {
+        !item
+            .as_keyword()
+            .is_some_and(|name| OVERLAY_POSITION_TYPES.contains(&name))
+    }) {
+        return false;
+    }
+    if value.get_kw("overlay-position").is_some_and(|point| {
+        !point.get_kw("x").is_some_and(is_safe_number)
+            || !point.get_kw("y").is_some_and(is_safe_number)
+    }) {
+        return false;
+    }
+    if value
+        .get_kw("url")
+        .is_some_and(|url| url.as_str().is_none())
+    {
+        return false;
+    }
+    if value
+        .get_kw("animation")
+        .is_some_and(|animation| !valid_animation(animation))
+    {
+        return false;
+    }
+    if action == "open-url" && value.get_kw("url").and_then(Value::as_str).is_none() {
+        return false;
+    }
+    true
+}
+
+fn valid_animation(value: &Value) -> bool {
+    let Some(kind) = value.get_kw("animation-type").and_then(Value::as_keyword) else {
+        return false;
+    };
+    if !ANIMATION_TYPES.contains(&kind) {
+        return false;
+    }
+    if !value.get_kw("duration").is_some_and(is_safe_integer) {
+        return false;
+    }
+    if value.get_kw("easing").is_none_or(|item| {
+        !item
+            .as_keyword()
+            .is_some_and(|name| EASING_TYPES.contains(&name))
+    }) {
+        return false;
+    }
+    if kind != "dissolve"
+        && !value.get_kw("direction").is_some_and(|item| {
+            item.as_keyword()
+                .is_some_and(|name| DIRECTION_TYPES.contains(&name))
+        })
+    {
+        return false;
+    }
+    if kind == "slide"
+        && !value.get_kw("way").is_some_and(|item| {
+            item.as_keyword()
+                .is_some_and(|name| WAY_TYPES.contains(&name))
+        })
+    {
+        return false;
+    }
+    if kind == "slide" && value.get_kw("offset-effect").is_none() {
+        return false;
+    }
+    if value
+        .get_kw("offset-effect")
+        .is_some_and(|item| !matches!(item, Value::Bool(_)))
+    {
+        return false;
+    }
+    if value.get_kw("way").is_some_and(|item| {
+        !item
+            .as_keyword()
+            .is_some_and(|name| WAY_TYPES.contains(&name))
+    }) {
+        return false;
+    }
+    if value.get_kw("direction").is_some_and(|item| {
+        !item
+            .as_keyword()
+            .is_some_and(|name| DIRECTION_TYPES.contains(&name))
+    }) {
+        return false;
+    }
+    true
+}
+
+fn is_safe_integer(value: &Value) -> bool {
+    value
+        .as_i64()
+        .is_some_and(|number| (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&number))
+}
+
 /// legacy-27: the `?` suffix left five shape flags.
 fn rename_component_flags(shape: &Value) -> Value {
     const RENAMES: [(&str, &str); 5] = [
@@ -2617,6 +2904,265 @@ fn drop_page_root_rect(page: &Value) -> Value {
     let mut out = page.clone();
     set_key(&mut out, "objects", rebuild_like(objects, updated));
     out
+}
+
+/// `0003-fix-root-shape`: rebuild the root shape with `setup-shape` defaults.
+fn fix_root_shape(shape: &Value) -> Value {
+    if shape.get_kw("id").and_then(Value::as_uuid) != Some(Uuid::nil()) {
+        return shape.clone();
+    }
+    let kind = shape
+        .get_kw("type")
+        .and_then(Value::as_keyword)
+        .unwrap_or("frame")
+        .to_owned();
+
+    let mut out = drop_nil_entries(shape);
+    apply_root_defaults(&mut out, &kind);
+    set_key(&mut out, "parent-id", Value::Uuid(Uuid::nil()));
+    set_key(&mut out, "frame-id", Value::Uuid(Uuid::nil()));
+    remove_key(&mut out, "selrect");
+    remove_key(&mut out, "points");
+
+    if out.get_kw("transform").is_none_or(Value::is_nil) {
+        set_key(&mut out, "transform", identity_matrix());
+    }
+    if out.get_kw("transform-inverse").is_none_or(Value::is_nil) {
+        set_key(&mut out, "transform-inverse", identity_matrix());
+    }
+
+    let selrect = root_selrect(&out);
+    let points = root_points(&selrect, out.get_kw("transform"), &kind);
+    set_key(&mut out, "selrect", selrect.clone());
+    set_key(&mut out, "points", Value::Array(points));
+    apply_root_proportions(&mut out, &kind, &selrect);
+    out
+}
+
+fn apply_root_defaults(shape: &mut Value, kind: &str) {
+    match kind {
+        "frame" => {
+            set_default(
+                shape,
+                "fills",
+                Value::Array(vec![Value::map([
+                    (Value::kw("fill-color"), Value::str("#FFFFFF")),
+                    (Value::kw("fill-opacity"), Value::Integer(1)),
+                ])]),
+            );
+            set_default(shape, "strokes", Value::Array(Vec::new()));
+            set_default(shape, "name", Value::str("Board"));
+            set_default(shape, "shapes", Value::Array(Vec::new()));
+            set_default(shape, "hide-fill-on-export", Value::Bool(false));
+            for key in ["r1", "r2", "r3", "r4"] {
+                set_default(shape, key, Value::Integer(0));
+            }
+        }
+        "rect" => {
+            set_default(
+                shape,
+                "fills",
+                Value::Array(vec![Value::map([
+                    (Value::kw("fill-color"), Value::str("#B1B2B5")),
+                    (Value::kw("fill-opacity"), Value::Integer(1)),
+                ])]),
+            );
+            set_default(shape, "strokes", Value::Array(Vec::new()));
+            set_default(shape, "name", Value::str("Rectangle"));
+            for key in ["r1", "r2", "r3", "r4"] {
+                set_default(shape, key, Value::Integer(0));
+            }
+        }
+        "circle" => {
+            set_default(
+                shape,
+                "fills",
+                Value::Array(vec![Value::map([
+                    (Value::kw("fill-color"), Value::str("#B1B2B5")),
+                    (Value::kw("fill-opacity"), Value::Integer(1)),
+                ])]),
+            );
+            set_default(shape, "strokes", Value::Array(Vec::new()));
+            set_default(shape, "name", Value::str("Ellipse"));
+        }
+        "group" => {
+            set_default(shape, "fills", Value::Array(Vec::new()));
+            set_default(shape, "strokes", Value::Array(Vec::new()));
+            set_default(shape, "shapes", Value::Array(Vec::new()));
+            set_default(shape, "name", Value::str("Group"));
+        }
+        "bool" => {
+            set_default(shape, "fills", Value::Array(Vec::new()));
+            set_default(shape, "strokes", Value::Array(Vec::new()));
+            set_default(shape, "shapes", Value::Array(Vec::new()));
+            set_default(shape, "name", Value::str("Bool"));
+        }
+        "text" => set_default(shape, "name", Value::str("Text")),
+        "path" => {
+            set_default(shape, "fills", Value::Array(Vec::new()));
+            set_default(
+                shape,
+                "strokes",
+                Value::Array(vec![Value::map([
+                    (Value::kw("stroke-style"), Value::kw("solid")),
+                    (Value::kw("stroke-alignment"), Value::kw("center")),
+                    (Value::kw("stroke-width"), Value::Integer(1)),
+                    (Value::kw("stroke-color"), Value::str("#000000")),
+                    (Value::kw("stroke-opacity"), Value::Integer(1)),
+                ])]),
+            );
+            set_default(shape, "name", Value::str("Path"));
+        }
+        "svg-raw" => {
+            set_default(shape, "fills", Value::Array(Vec::new()));
+            set_default(shape, "strokes", Value::Array(Vec::new()));
+        }
+        "image" => {
+            set_default(shape, "fills", Value::Array(Vec::new()));
+            set_default(shape, "strokes", Value::Array(Vec::new()));
+            for key in ["r1", "r2", "r3", "r4"] {
+                set_default(shape, key, Value::Integer(0));
+            }
+        }
+        _ => set_default(shape, "name", Value::str(kind)),
+    }
+
+    if shape.get_kw("rotation").is_none_or(Value::is_nil) {
+        set_key(shape, "rotation", Value::Integer(0));
+    }
+    if matches!(kind, "path" | "bool") {
+        return;
+    }
+    for (key, value) in [
+        ("x", Value::Integer(0)),
+        ("y", Value::Integer(0)),
+        ("width", Value::Double(0.01)),
+        ("height", Value::Double(0.01)),
+    ] {
+        set_default(shape, key, value);
+    }
+}
+
+fn set_default(shape: &mut Value, key: &str, value: Value) {
+    if shape.get_kw(key).is_none_or(Value::is_nil) {
+        set_key(shape, key, value);
+    }
+}
+
+fn root_selrect(shape: &Value) -> Value {
+    let geometry = ["x", "y", "width", "height"].map(|key| {
+        shape
+            .get_kw(key)
+            .and_then(number_as_f64)
+            .filter(|value| value.is_finite())
+    });
+    let [Some(x), Some(y), Some(width), Some(height)] = geometry else {
+        return make_shape_rect(0.0, 0.0, 0.01, 0.01);
+    };
+    make_shape_rect(x, y, width, height)
+}
+
+fn make_shape_rect(x: f64, y: f64, width: f64, height: f64) -> Value {
+    make_rect(x, y, width.max(0.01), height.max(0.01))
+}
+
+fn root_points(selrect: &Value, transform: Option<&Value>, kind: &str) -> Vec<Value> {
+    let x = selrect.get_kw("x").and_then(number_as_f64).unwrap_or(0.0);
+    let y = selrect.get_kw("y").and_then(number_as_f64).unwrap_or(0.0);
+    let width = selrect
+        .get_kw("width")
+        .and_then(number_as_f64)
+        .unwrap_or(0.01)
+        .max(0.01);
+    let height = selrect
+        .get_kw("height")
+        .and_then(number_as_f64)
+        .unwrap_or(0.01)
+        .max(0.01);
+    let corners = vec![
+        (x, y),
+        (x + width, y),
+        (x + width, y + height),
+        (x, y + height),
+    ];
+    let matrix = if matches!(kind, "path" | "bool") {
+        None
+    } else {
+        transform.and_then(matrix_components)
+    };
+    let center = (x + width / 2.0, y + height / 2.0);
+    corners
+        .into_iter()
+        .map(|(point_x, point_y)| {
+            let (point_x, point_y) = matrix.map_or((point_x, point_y), |[a, b, c, d, e, f]| {
+                let dx = point_x - center.0;
+                let dy = point_y - center.1;
+                (
+                    a * dx + c * dy + e + center.0,
+                    b * dx + d * dy + f + center.1,
+                )
+            });
+            Value::map([
+                (Value::kw("x"), Value::Double(point_x)),
+                (Value::kw("y"), Value::Double(point_y)),
+            ])
+        })
+        .collect()
+}
+
+fn matrix_components(value: &Value) -> Option<[f64; 6]> {
+    let map = value.as_map()?;
+    Some([
+        map.get_kw("a")?.as_f64()?,
+        map.get_kw("b")?.as_f64()?,
+        map.get_kw("c")?.as_f64()?,
+        map.get_kw("d")?.as_f64()?,
+        map.get_kw("e")?.as_f64()?,
+        map.get_kw("f")?.as_f64()?,
+    ])
+}
+
+fn apply_root_proportions(shape: &mut Value, kind: &str, selrect: &Value) {
+    if kind == "text" {
+        return;
+    }
+    let size = selrect.get_kw("width").and_then(number_as_f64).zip(
+        selrect
+            .get_kw("height")
+            .and_then(number_as_f64)
+            .filter(|height| *height != 0.0),
+    );
+    let image_size = shape
+        .get_kw("metadata")
+        .and_then(Value::as_map)
+        .and_then(|metadata| {
+            metadata
+                .get_kw("width")
+                .and_then(number_as_f64)
+                .zip(metadata.get_kw("height").and_then(number_as_f64))
+        });
+    let all_image_fills = shape
+        .get_kw("fills")
+        .and_then(Value::items)
+        .is_some_and(|fills| {
+            !fills.is_empty()
+                && fills
+                    .iter()
+                    .all(|fill| fill.get_kw("fill-image").is_some_and(|item| !item.is_nil()))
+        });
+    let proportional = match kind {
+        "image" => image_size,
+        "svg-raw" => size,
+        _ if all_image_fills => size,
+        _ => None,
+    };
+    if let Some((width, height)) = proportional.filter(|(_, height)| *height != 0.0) {
+        set_key(shape, "proportion", Value::Double(width / height));
+        set_key(shape, "proportion-lock", Value::Bool(true));
+    } else {
+        set_key(shape, "proportion", Value::Double(1.0));
+        set_key(shape, "proportion-lock", Value::Bool(false));
+    }
 }
 
 /// legacy-12: `:auto` grid size became the absence of a size.
@@ -5197,5 +5743,170 @@ mod tests {
             .get(&Value::Uuid(Uuid::from_u128(2)))
             .expect("live");
         assert!(live.get_kw("objects").is_none());
+    }
+
+    #[test]
+    fn interactions_are_decoded_and_invalid_entries_are_dropped() {
+        let destination = Uuid::from_u128(44);
+        let shape = Value::map([(
+            Value::kw("interactions"),
+            Value::List(vec![
+                Value::map([
+                    (Value::str("actionType"), Value::str("navigate")),
+                    (Value::str("eventType"), Value::str("mouseOver")),
+                    (
+                        Value::str("destination"),
+                        Value::str(destination.to_string()),
+                    ),
+                    (Value::str("preserveScroll"), Value::str("false")),
+                ]),
+                Value::map([
+                    (Value::kw("action-type"), Value::str("explode")),
+                    (Value::kw("event-type"), Value::kw("click")),
+                ]),
+                Value::map([
+                    (Value::kw("action-type"), Value::kw("open-url")),
+                    (Value::kw("event-type"), Value::kw("click")),
+                ]),
+                Value::map([
+                    (Value::kw("action-type"), Value::kw("open-url")),
+                    (Value::kw("event-type"), Value::str("click")),
+                    (Value::kw("url"), Value::str("https://example.com")),
+                    (
+                        Value::kw("animation"),
+                        Value::map([
+                            (Value::str("animationType"), Value::str("slide")),
+                            (Value::str("duration"), Value::str("300")),
+                            (Value::str("easing"), Value::str("easeInOut")),
+                            (Value::str("way"), Value::str("in")),
+                            (Value::str("direction"), Value::str("left")),
+                            (Value::str("offsetEffect"), Value::str("true")),
+                        ]),
+                    ),
+                ]),
+                Value::map([
+                    (Value::kw("action-type"), Value::str("open-overlay")),
+                    (Value::kw("event-type"), Value::str("mousePress")),
+                    (Value::kw("overlay-position"), Value::str("10,20")),
+                    (Value::kw("overlay-pos-type"), Value::str("topLeft")),
+                ]),
+            ]),
+        )]);
+
+        let shape = clean_shape_interactions(&shape);
+        let Some(Value::Array(interactions)) = shape.get_kw("interactions") else {
+            panic!("interactions")
+        };
+        assert_eq!(interactions.len(), 3);
+        assert_eq!(
+            interactions[0]
+                .get_kw("action-type")
+                .and_then(Value::as_keyword),
+            Some("navigate")
+        );
+        assert_eq!(
+            interactions[0]
+                .get_kw("event-type")
+                .and_then(Value::as_keyword),
+            Some("mouse-over")
+        );
+        assert_eq!(
+            interactions[0]
+                .get_kw("destination")
+                .and_then(Value::as_uuid),
+            Some(destination)
+        );
+        assert_eq!(
+            interactions[0].get_kw("preserve-scroll"),
+            Some(&Value::Bool(false))
+        );
+
+        let animation = interactions[1].get_kw("animation").expect("animation");
+        assert_eq!(
+            animation.get_kw("duration").and_then(Value::as_i64),
+            Some(300)
+        );
+        assert_eq!(
+            animation.get_kw("direction").and_then(Value::as_keyword),
+            Some("left")
+        );
+        assert_eq!(
+            interactions[2]
+                .get_kw("overlay-position")
+                .and_then(|point| point.get_kw("y"))
+                .and_then(Value::as_f64),
+            Some(20.0)
+        );
+    }
+
+    #[test]
+    fn root_shape_gets_geometry_defaults_and_transformed_points() {
+        let root_id = Uuid::nil();
+        let mut objects = Map::new();
+        objects.insert(
+            Value::Uuid(root_id),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(root_id)),
+                (Value::kw("type"), Value::kw("frame")),
+                (Value::kw("x"), Value::Integer(10)),
+                (Value::kw("y"), Value::Integer(20)),
+                (Value::kw("width"), Value::Integer(100)),
+                (Value::kw("height"), Value::Integer(50)),
+                (
+                    Value::kw("transform"),
+                    Value::map([
+                        (Value::kw("a"), Value::Double(0.0)),
+                        (Value::kw("b"), Value::Double(1.0)),
+                        (Value::kw("c"), Value::Double(-1.0)),
+                        (Value::kw("d"), Value::Double(0.0)),
+                        (Value::kw("e"), Value::Double(0.0)),
+                        (Value::kw("f"), Value::Double(0.0)),
+                    ]),
+                ),
+            ]),
+        );
+        let mut data = page_with(objects);
+        set_key(&mut data, "nil-key", Value::Nil);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0003-fix-root-shape"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        assert!(data.get_kw("nil-key").is_none());
+        let root = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(root_id)))
+            .expect("root");
+        assert_eq!(
+            root.get_kw("parent-id").and_then(Value::as_uuid),
+            Some(Uuid::nil())
+        );
+        assert_eq!(
+            root.get_kw("frame-id").and_then(Value::as_uuid),
+            Some(Uuid::nil())
+        );
+        assert_eq!(root.get_kw("name").and_then(Value::as_str), Some("Board"));
+        assert_eq!(
+            root.get_kw("transform-inverse")
+                .and_then(|value| { value.get_kw("a").and_then(Value::as_f64) }),
+            Some(1.0)
+        );
+        assert_eq!(root.get_kw("proportion").and_then(Value::as_f64), Some(1.0));
+        assert_eq!(root.get_kw("proportion-lock"), Some(&Value::Bool(false)));
+
+        let selrect = root.get_kw("selrect").expect("selrect");
+        assert_eq!(selrect.get_kw("width").and_then(Value::as_f64), Some(100.0));
+        let Some(Value::Array(points)) = root.get_kw("points") else {
+            panic!("points")
+        };
+        assert_eq!(points.len(), 4);
+        assert_eq!(points[0].get_kw("x").and_then(Value::as_f64), Some(85.0));
+        assert_eq!(points[0].get_kw("y").and_then(Value::as_f64), Some(-5.0));
     }
 }

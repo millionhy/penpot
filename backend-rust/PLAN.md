@@ -1910,8 +1910,15 @@ feature；`0012-fix-position-data` 对文本 `position-data` 按 schema
 JSON transformer 解码数字、UUID、布尔值和渐变类型。`file_migrations`
 61 条测试通过；fmt 与 clippy（`-p rpc -p pg --all-targets`）通过。
 已实现 49/86 条迁移。已知偏差：非法路径 segment 会失败，位置数据
-仍按当前字段手写转换；其余 37 条变换未移植。下一步 M200：交互
-清理与根图形修复。
+仍按当前字段手写转换；其余 37 条变换未移植。M200 补交互与根图形：
+`0002-clean-shape-interactions` 逐项解码并校验交互，删除无效项；
+`0003-fix-root-shape` 重建零 id 根图形的 parent/frame、selrect、
+points、矩阵、最小属性与 proportions，并对顶层 data 去 nil。
+`file_migrations` 63 条测试通过；fmt 与 clippy
+（`-p rpc -p pg --all-targets`）通过。已实现 51/86 条迁移。
+已知偏差：交互字段按当前 schema 手写解码，path/bool 根图形的
+selrect 仍用几何回退；其余 35 条变换未移植。下一步 M201：旧曲线、
+路径与空图形清洗（legacy-3/6/8/9）。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
