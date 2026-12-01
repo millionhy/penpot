@@ -29,7 +29,14 @@ use crate::commands::file_create::{AVAILABLE_MIGRATIONS, FILE_VERSION};
 pub const IMPLEMENTED: &[&str] = &[
     "legacy-2",
     "legacy-5",
+    "legacy-10",
+    "legacy-12",
+    "legacy-13",
+    "legacy-37",
+    "legacy-52",
+    "0014-clear-components-nil-objects",
     "0017-fix-layout-flex-dir",
+    "0024b-fix-stroke-cap-placement",
     "0029-move-background-blur-out-of-blur",
     "0030-remove-stroke-per-side-attr",
 ];
@@ -142,7 +149,31 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             };
             update_containers(data, move |shape| Ok(link_local_component(shape, file_id)))
         }
+        "legacy-10" => update_pages(data, |page| Ok(drop_page_root_rect(page))),
+        "legacy-12" => update_pages(data, |page| Ok(fix_saved_grids(page))),
+        "legacy-13" => update_containers(data, |shape| Ok(add_image_radius(shape))),
+        "legacy-37" => {
+            *data = drop_nil_entries(data);
+            Ok(())
+        }
+        "legacy-52" => update_pages(data, |page| {
+            update_objects(page, |shape| Ok(rename_wrap_type(shape)))
+        }),
+        "0014-clear-components-nil-objects" => {
+            let Some(components) = data.get_kw("components").cloned() else {
+                return Ok(());
+            };
+            if !components.is_map() {
+                return Ok(());
+            }
+            let updated = map_values(&components, |component| Ok(drop_nil_entries(component)))?;
+            set_key(data, "components", updated);
+            Ok(())
+        }
         "0017-fix-layout-flex-dir" => update_containers(data, |shape| Ok(fix_flex_dir(shape))),
+        "0024b-fix-stroke-cap-placement" => {
+            update_containers(data, |shape| Ok(fix_stroke_caps(shape)))
+        }
         "0029-move-background-blur-out-of-blur" => {
             update_containers(data, |shape| Ok(move_background_blur(shape)))
         }
@@ -153,6 +184,138 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             let hint = format!("migration {other} is not implemented");
             Err(cause("internal", "migration-not-implemented", Some(&hint)))
         }
+    }
+}
+
+/// legacy-10: the page root does not keep a geometric rect.
+fn drop_page_root_rect(page: &Value) -> Value {
+    let Some(objects) = page.get_kw("objects") else {
+        return page.clone();
+    };
+    let Some(root) = objects.get(&Value::Uuid(Uuid::nil())) else {
+        return page.clone();
+    };
+    let mut root = root.clone();
+    remove_key(&mut root, "points");
+    remove_key(&mut root, "selrect");
+    let Some(map) = objects.as_map() else {
+        return page.clone();
+    };
+    let mut updated = map.clone();
+    updated.insert(Value::Uuid(Uuid::nil()), root);
+    let mut out = page.clone();
+    set_key(&mut out, "objects", rebuild_like(objects, updated));
+    out
+}
+
+/// legacy-12: `:auto` grid size became the absence of a size.
+fn fix_saved_grids(page: &Value) -> Value {
+    let Some(options) = page.get_kw("options") else {
+        return page.clone();
+    };
+    let Some(grids) = options.get_kw("saved-grids") else {
+        return page.clone();
+    };
+    let Ok(updated) = map_values(grids, |grid| {
+        let is_auto = grid.get_kw("size").and_then(Value::as_keyword) == Some("auto");
+        if !is_auto {
+            return Ok(grid.clone());
+        }
+        let mut out = grid.clone();
+        set_key(&mut out, "size", Value::Nil);
+        Ok(out)
+    }) else {
+        return page.clone();
+    };
+    let mut out_options = options.clone();
+    set_key(&mut out_options, "saved-grids", updated);
+    let mut out = page.clone();
+    set_key(&mut out, "options", out_options);
+    out
+}
+
+/// legacy-13: images gained explicit corner radii.
+fn add_image_radius(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("image") {
+        return shape.clone();
+    }
+    if shape.get_kw("rx").is_some() || shape.get_kw("r1").is_some() {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    set_key(&mut out, "rx", Value::Integer(0));
+    set_key(&mut out, "ry", Value::Integer(0));
+    out
+}
+
+/// legacy-52: the `:no-wrap` keyword was renamed.
+fn rename_wrap_type(shape: &Value) -> Value {
+    let is_no_wrap =
+        shape.get_kw("layout-wrap-type").and_then(Value::as_keyword) == Some("no-wrap");
+    if !is_no_wrap {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    set_key(&mut out, "layout-wrap-type", Value::kw("nowrap"));
+    out
+}
+
+/// 0024b: the cap style moved from the shape into its first stroke.
+fn fix_stroke_caps(shape: &Value) -> Value {
+    let cap_start = cap_keyword(shape.get_kw("stroke-cap-start"));
+    let cap_end = cap_keyword(shape.get_kw("stroke-cap-end"));
+    if cap_start.is_none() && cap_end.is_none() {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    remove_key(&mut out, "stroke-cap-start");
+    remove_key(&mut out, "stroke-cap-end");
+    let Some(strokes) = out.get_kw("strokes").cloned() else {
+        return out;
+    };
+    let Some(updated) = map_sequence(&strokes, |stroke| {
+        let mut stroke = stroke.clone();
+        for attr in ["stroke-cap-start", "stroke-cap-end"] {
+            if let Some(Value::Str(text)) = stroke.get_kw(attr).cloned() {
+                set_key(&mut stroke, attr, Value::kw(text));
+            }
+        }
+        stroke
+    }) else {
+        return out;
+    };
+    let updated = match updated {
+        Value::List(items) if !items.is_empty() => Value::List(first_stroke_caps(
+            &items,
+            cap_start.as_deref(),
+            cap_end.as_deref(),
+        )),
+        Value::Array(items) if !items.is_empty() => Value::Array(first_stroke_caps(
+            &items,
+            cap_start.as_deref(),
+            cap_end.as_deref(),
+        )),
+        other => other,
+    };
+    set_key(&mut out, "strokes", updated);
+    out
+}
+
+fn first_stroke_caps(items: &[Value], start: Option<&str>, end: Option<&str>) -> Vec<Value> {
+    let mut items = items.to_vec();
+    if let Some(start) = start {
+        set_key(&mut items[0], "stroke-cap-start", Value::kw(start));
+    }
+    if let Some(end) = end {
+        set_key(&mut items[0], "stroke-cap-end", Value::kw(end));
+    }
+    items
+}
+
+fn cap_keyword(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::Str(text) | Value::Keyword(text)) => Some(text.clone()),
+        _ => None,
     }
 }
 
@@ -241,18 +404,54 @@ fn update_containers(
         if !containers.is_map() {
             continue;
         }
-        let updated = map_values(&containers, |container| {
-            let Some(objects) = container.get_kw("objects") else {
-                return Ok(container.clone());
-            };
-            let updated_objects = map_values(objects, f)?;
-            let mut out = container.clone();
-            set_key(&mut out, "objects", updated_objects);
-            Ok(out)
-        })?;
+        let updated = map_values(&containers, |container| update_objects(container, f))?;
         set_key(data, key, updated);
     }
     Ok(())
+}
+
+/// Apply `f` to every page.
+fn update_pages(
+    data: &mut Value,
+    f: impl Fn(&Value) -> Result<Value, Cause> + Copy,
+) -> Result<(), Cause> {
+    let Some(pages) = data.get_kw("pages-index").cloned() else {
+        return Ok(());
+    };
+    if !pages.is_map() {
+        return Ok(());
+    }
+    let updated = map_values(&pages, f)?;
+    set_key(data, "pages-index", updated);
+    Ok(())
+}
+
+/// Apply `f` to every object of one container.
+fn update_objects(
+    container: &Value,
+    f: impl Fn(&Value) -> Result<Value, Cause> + Copy,
+) -> Result<Value, Cause> {
+    let Some(objects) = container.get_kw("objects") else {
+        return Ok(container.clone());
+    };
+    let updated = map_values(objects, f)?;
+    let mut out = container.clone();
+    set_key(&mut out, "objects", updated);
+    Ok(out)
+}
+
+/// `d/without-nils` on one map level.
+fn drop_nil_entries(value: &Value) -> Value {
+    let Some(map) = value.as_map() else {
+        return value.clone();
+    };
+    let mut out = Map::new();
+    for (key, item) in map.iter() {
+        if !item.is_nil() {
+            out.insert(key.clone(), item.clone());
+        }
+    }
+    rebuild_like(value, out)
 }
 
 /// Rebuild a map-shaped value, keeping its variant.
@@ -551,6 +750,267 @@ mod tests {
                 .and_then(Value::as_i64),
             Some(2)
         );
+    }
+
+    #[test]
+    fn legacy_10_drops_the_page_root_rect() {
+        let mut objects = Map::new();
+        objects.insert(
+            Value::Uuid(Uuid::nil()),
+            Value::map([
+                (Value::kw("points"), Value::Array(vec![Value::Integer(0)])),
+                (Value::kw("selrect"), Value::map([])),
+                (Value::kw("name"), Value::str("root")),
+            ]),
+        );
+        objects.insert(
+            Value::Uuid(Uuid::from_u128(8)),
+            Value::map([(Value::kw("selrect"), Value::map([]))]),
+        );
+        let mut data = page_with(objects);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-10"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        let pages = data.get_kw("pages-index").expect("pages");
+        let page = pages.get(&Value::Uuid(Uuid::nil())).expect("page");
+        let root = page
+            .get_kw("objects")
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::nil())))
+            .expect("root");
+        assert!(root.get_kw("points").is_none());
+        assert!(root.get_kw("selrect").is_none());
+        assert_eq!(root.get_kw("name").and_then(Value::as_str), Some("root"));
+        // Other shapes keep their rect.
+        let other = page
+            .get_kw("objects")
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::from_u128(8))))
+            .expect("other");
+        assert!(other.get_kw("selrect").is_some());
+    }
+
+    #[test]
+    fn legacy_12_clears_the_auto_grid_size() {
+        let page = Value::map([(
+            Value::kw("options"),
+            Value::map([(
+                Value::kw("saved-grids"),
+                Value::map([
+                    (
+                        Value::Uuid(Uuid::from_u128(1)),
+                        Value::map([
+                            (Value::kw("type"), Value::kw("square")),
+                            (Value::kw("size"), Value::kw("auto")),
+                        ]),
+                    ),
+                    (
+                        Value::Uuid(Uuid::from_u128(2)),
+                        Value::map([(Value::kw("size"), Value::Integer(16))]),
+                    ),
+                ]),
+            )]),
+        )]);
+        let page = fix_saved_grids(&page);
+        let grids = page
+            .get_kw("options")
+            .and_then(|options| options.get_kw("saved-grids"))
+            .expect("grids");
+        let auto = grids
+            .get(&Value::Uuid(Uuid::from_u128(1)))
+            .expect("auto grid");
+        assert_eq!(auto.get_kw("size"), Some(&Value::Nil));
+        let fixed = grids
+            .get(&Value::Uuid(Uuid::from_u128(2)))
+            .expect("fixed grid");
+        assert_eq!(fixed.get_kw("size").and_then(Value::as_i64), Some(16));
+    }
+
+    #[test]
+    fn legacy_13_gives_images_a_zero_radius() {
+        let image = Value::map([(Value::kw("type"), Value::kw("image"))]);
+        let image = add_image_radius(&image);
+        assert_eq!(image.get_kw("rx").and_then(Value::as_i64), Some(0));
+        assert_eq!(image.get_kw("ry").and_then(Value::as_i64), Some(0));
+
+        let with_rx = Value::map([
+            (Value::kw("type"), Value::kw("image")),
+            (Value::kw("rx"), Value::Integer(4)),
+        ]);
+        assert_eq!(add_image_radius(&with_rx), with_rx);
+
+        let rect = Value::map([(Value::kw("type"), Value::kw("rect"))]);
+        assert_eq!(add_image_radius(&rect), rect);
+    }
+
+    #[test]
+    fn legacy_37_drops_only_top_level_nils() {
+        let mut data = Value::map([
+            (Value::kw("keep"), Value::Integer(1)),
+            (Value::kw("drop"), Value::Nil),
+            (
+                Value::kw("nested"),
+                Value::map([(Value::kw("drop"), Value::Nil)]),
+            ),
+        ]);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-37"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        assert!(data.get_kw("drop").is_none());
+        assert_eq!(data.get_kw("keep").and_then(Value::as_i64), Some(1));
+        // `d/without-nils` is shallow.
+        assert!(data
+            .get_kw("nested")
+            .and_then(|nested| nested.get_kw("drop"))
+            .is_some());
+    }
+
+    #[test]
+    fn legacy_52_renames_the_wrap_type_on_pages_only() {
+        let mut data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(Uuid::nil()),
+                    Value::map([(
+                        Value::kw("objects"),
+                        Value::Map(Map::from_iter([(
+                            Value::Uuid(Uuid::from_u128(3)),
+                            Value::map([(Value::kw("layout-wrap-type"), Value::kw("no-wrap"))]),
+                        )])),
+                    )]),
+                )]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(
+                    Value::Uuid(Uuid::from_u128(4)),
+                    Value::map([(
+                        Value::kw("objects"),
+                        Value::Map(Map::from_iter([(
+                            Value::Uuid(Uuid::from_u128(5)),
+                            Value::map([(Value::kw("layout-wrap-type"), Value::kw("no-wrap"))]),
+                        )])),
+                    )]),
+                )]),
+            ),
+        ]);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-52"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        let page_shape = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::from_u128(3))))
+            .expect("page shape");
+        assert_eq!(
+            page_shape
+                .get_kw("layout-wrap-type")
+                .and_then(Value::as_keyword),
+            Some("nowrap")
+        );
+        let component_shape = data
+            .get_kw("components")
+            .and_then(|components| components.get(&Value::Uuid(Uuid::from_u128(4))))
+            .and_then(|component| component.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::from_u128(5))))
+            .expect("component shape");
+        assert_eq!(
+            component_shape
+                .get_kw("layout-wrap-type")
+                .and_then(Value::as_keyword),
+            Some("no-wrap")
+        );
+    }
+
+    #[test]
+    fn component_nil_values_are_dropped() {
+        let mut data = Value::map([(
+            Value::kw("components"),
+            Value::map([(
+                Value::Uuid(Uuid::from_u128(6)),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::from_u128(6))),
+                    (Value::kw("objects"), Value::Nil),
+                ]),
+            )]),
+        )]);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0014-clear-components-nil-objects"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        let component = data
+            .get_kw("components")
+            .and_then(|components| components.get(&Value::Uuid(Uuid::from_u128(6))))
+            .expect("component");
+        assert!(component.get_kw("objects").is_none());
+        assert!(component.get_kw("id").is_some());
+    }
+
+    #[test]
+    fn stroke_caps_move_to_the_first_stroke() {
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("path")),
+            (Value::kw("stroke-cap-start"), Value::str("round")),
+            (Value::kw("stroke-cap-end"), Value::kw("square")),
+            (
+                Value::kw("strokes"),
+                Value::List(vec![
+                    Value::map([(Value::kw("stroke-width"), Value::Integer(2))]),
+                    Value::map([(Value::kw("stroke-cap-start"), Value::str("butt"))]),
+                ]),
+            ),
+        ]);
+        let shape = fix_stroke_caps(&shape);
+        assert!(shape.get_kw("stroke-cap-start").is_none());
+        assert!(shape.get_kw("stroke-cap-end").is_none());
+        let Some(Value::List(strokes)) = shape.get_kw("strokes") else {
+            panic!("strokes")
+        };
+        assert_eq!(
+            strokes[0]
+                .get_kw("stroke-cap-start")
+                .and_then(Value::as_keyword),
+            Some("round")
+        );
+        assert_eq!(
+            strokes[0]
+                .get_kw("stroke-cap-end")
+                .and_then(Value::as_keyword),
+            Some("square")
+        );
+        // String caps inside other strokes become keywords, without being
+        // copied over by the shape-level value.
+        assert_eq!(
+            strokes[1]
+                .get_kw("stroke-cap-start")
+                .and_then(Value::as_keyword),
+            Some("butt")
+        );
+
+        let empty = Value::map([
+            (Value::kw("stroke-cap-start"), Value::str("round")),
+            (Value::kw("stroke-cap-end"), Value::str("round")),
+            (Value::kw("strokes"), Value::List(Vec::new())),
+        ]);
+        let empty = fix_stroke_caps(&empty);
+        assert!(empty.get_kw("stroke-cap-start").is_none());
+        assert!(empty.get_kw("stroke-cap-end").is_none());
+        assert_eq!(empty.get_kw("strokes"), Some(&Value::List(Vec::new())));
     }
 
     #[test]

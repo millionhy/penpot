@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::files::{decode_file_blob, FileBlobStore, FileDataBackend};
+use rpc::file_migrations;
 use rpc::file_update::{
     auto_snapshot_label, AutoSnapshotPolicy, FileDataWriter, FileUpdateInput, FileUpdateResult,
     FileUpdateStore, LaggedChange,
@@ -84,6 +85,11 @@ const SQL_UPDATE_FILE: &str = "UPDATE file \
        modified_at = to_timestamp($5::bigint::double precision / 1000.0), \
        has_media_trimmed = false \
  WHERE id = $1";
+
+/// `fmigr/upsert-migrations!` inside the update transaction.
+const SQL_INSERT_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) \
+ SELECT $1, unnest($2::text[]) \
+ ON CONFLICT DO NOTHING";
 
 /// `fdata/upsert!` with `file-data-backend = "db"`.
 const SQL_UPSERT_FILE_DATA: &str = "INSERT INTO file_data \
@@ -284,7 +290,16 @@ impl FileUpdateStore for PgFileUpdateStore {
                 settings.deletion_delay_ms,
                 locked.subscription.as_ref(),
             );
-            insert_auto_snapshot(&mut tx, &locked, &input, snapshot, delay).await?;
+            insert_auto_snapshot(
+                &mut tx,
+                &locked,
+                &input,
+                snapshot,
+                delay,
+                built.version,
+                &built.migrations,
+            )
+            .await?;
         }
         let mut data = built.updated;
         repair_media_refs(&mut tx, &mut data, &input).await?;
@@ -308,7 +323,16 @@ impl FileUpdateStore for PgFileUpdateStore {
             FileDataBackend::LegacyDb | FileDataBackend::Db => FileDataWrite::Db(blob),
         };
         let revn = locked.revn.saturating_add(1);
-        persist(&mut tx, &locked, &input, revn, &write).await?;
+        persist(
+            &mut tx,
+            &locked,
+            &input,
+            revn,
+            &write,
+            built.version,
+            &built.migrations,
+        )
+        .await?;
 
         let lagged = read_lagged(&mut tx, input.file_id, input.incoming_revn).await?;
         tx.commit().await.map_err(db::map_sqlx)?;
@@ -386,9 +410,13 @@ fn check_versions(locked: &LockedFile, input: &FileUpdateInput) -> Result<(), Ca
 struct BuiltData {
     snapshot: Option<Vec<u8>>,
     updated: Value,
+    /// `file.version` after the migration pass.
+    version: Option<i32>,
+    /// `file_migration` rows after the migration pass.
+    migrations: Vec<String>,
 }
 
-/// Decode the main blob and apply the changes.
+/// Decode the main blob, migrate it, and apply the changes.
 async fn build_data(
     blob_store: Option<&dyn FileBlobStore>,
     locked: &LockedFile,
@@ -410,6 +438,24 @@ async fn build_data(
     };
     map.insert(Value::kw("id"), Value::Uuid(input.file_id));
     let mut data = Value::Map(map);
+
+    // `update-file-data!` migrates before it snapshots and before it applies
+    // the incoming changes, so a snapshot holds the migrated pre-change data.
+    let mut version = locked.version;
+    let mut migrations = locked.migrations.clone();
+    let declared = locked.version.map(i64::from);
+    if file_migrations::need_migration(declared, &locked.migrations) {
+        let outcome =
+            file_migrations::migrate_file(declared, &locked.migrations, input.file_id, &mut data)?;
+        version = Some(i32::try_from(outcome.version).map_err(|_| {
+            internal(
+                "file-migration-version-invalid",
+                Some("the migration version does not fit the file column"),
+            )
+        })?);
+        migrations = outcome.migrations;
+    }
+
     let snapshot = if take_snapshot {
         Some(encode_data(&data, "file-snapshot-encode-failed")?)
     } else {
@@ -419,6 +465,8 @@ async fn build_data(
     Ok(BuiltData {
         snapshot,
         updated: data,
+        version,
+        migrations,
     })
 }
 
@@ -439,6 +487,8 @@ async fn insert_auto_snapshot(
     input: &FileUpdateInput,
     data: &[u8],
     deletion_delay_ms: i64,
+    version: Option<i32>,
+    migrations: &[String],
 ) -> Result<(), Cause> {
     let id = Uuid::new_v4();
     let deleted_at_ms = input.timestamp_ms.saturating_add(deletion_delay_ms);
@@ -446,12 +496,12 @@ async fn insert_auto_snapshot(
         .bind(id)
         .bind(input.file_id)
         .bind(locked.revn)
-        .bind(locked.version)
+        .bind(version)
         .bind(auto_snapshot_label(locked.revn))
         .bind(input.profile_id)
         .bind(input.session_id)
         .bind(&input.features)
-        .bind(&locked.migrations)
+        .bind(migrations)
         .bind(input.timestamp_ms)
         .bind(deleted_at_ms)
         .execute(&mut **tx)
@@ -537,6 +587,8 @@ async fn persist(
     input: &FileUpdateInput,
     revn: i64,
     write: &FileDataWrite,
+    version: Option<i32>,
+    migrations: &[String],
 ) -> Result<(), Cause> {
     let changes_blob = fdata::encode(
         &Value::List(input.changes.clone()),
@@ -555,7 +607,7 @@ async fn persist(
         .bind(input.timestamp_ms)
         .bind(input.file_id)
         .bind(revn)
-        .bind(locked.version)
+        .bind(version)
         .bind(&locked.features)
         .bind(&changes_blob)
         .execute(&mut **tx)
@@ -571,11 +623,19 @@ async fn persist(
         .bind(input.file_id)
         .bind(revn)
         .bind(&input.features)
-        .bind(locked.version)
+        .bind(version)
         .bind(input.timestamp_ms)
         .execute(&mut **tx)
         .await
         .map_err(db::map_sqlx)?;
+    if !migrations.is_empty() {
+        sqlx::query(SQL_INSERT_MIGRATIONS)
+            .bind(input.file_id)
+            .bind(migrations)
+            .execute(&mut **tx)
+            .await
+            .map_err(db::map_sqlx)?;
+    }
     match write {
         FileDataWrite::Db(blob) => {
             sqlx::query(SQL_UPSERT_FILE_DATA)
@@ -723,6 +783,7 @@ fn internal(code: &str, hint: Option<&str>) -> Cause {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rpc::commands::file_create::{AVAILABLE_MIGRATIONS, FILE_VERSION};
 
     #[test]
     fn without_nils_drops_only_top_level_nil_keys() {
@@ -825,9 +886,12 @@ mod tests {
         LockedFile {
             revn: 10,
             vern: 0,
-            version: Some(1),
+            version: Some(i32::try_from(FILE_VERSION).expect("fits")),
             features: vec!["fdata/pointer-map".to_owned()],
-            migrations: vec!["0030-remove-stroke-per-side-attr".to_owned()],
+            migrations: AVAILABLE_MIGRATIONS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
             project_id: Uuid::nil(),
             team_id: Uuid::nil(),
             modified_at_ms: Some(1_000),
@@ -900,5 +964,97 @@ mod tests {
             .await
             .expect("build");
         assert!(built.snapshot.is_none());
+    }
+
+    #[tokio::test]
+    async fn migrations_land_before_the_snapshot_and_the_changes() {
+        let mut locked = locked_file(Value::map([
+            (
+                Value::kw("options"),
+                Value::map([(Value::kw("base-font-size"), Value::str("16px"))]),
+            ),
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(Uuid::nil()),
+                    Value::map([(
+                        Value::kw("objects"),
+                        Value::Map(Map::from_iter([(
+                            Value::Uuid(Uuid::from_u128(3)),
+                            Value::map([
+                                (Value::kw("type"), Value::kw("path")),
+                                (
+                                    Value::kw("strokes"),
+                                    Value::List(vec![Value::map([(
+                                        Value::kw("stroke-per-side"),
+                                        Value::Bool(true),
+                                    )])]),
+                                ),
+                            ]),
+                        )])),
+                    )]),
+                )]),
+            ),
+        ]));
+        locked.version = Some(66);
+        locked.migrations = AVAILABLE_MIGRATIONS
+            .iter()
+            .filter(|name| **name != "0030-remove-stroke-per-side-attr")
+            .map(|name| (*name).to_owned())
+            .collect();
+
+        let built = build_data(None, &locked, &update_input(), true)
+            .await
+            .expect("build");
+        assert_eq!(
+            built.version,
+            Some(i32::try_from(FILE_VERSION).expect("fits"))
+        );
+        assert_eq!(built.migrations.len(), AVAILABLE_MIGRATIONS.len());
+
+        let snapshot = fdata::decode(
+            built.snapshot.as_deref().expect("snapshot"),
+            &fdata::Limits::default(),
+        )
+        .expect("decode snapshot");
+        assert_eq!(
+            snapshot
+                .get_kw("options")
+                .and_then(|options| options.get_kw("base-font-size"))
+                .and_then(Value::as_str),
+            Some("16px")
+        );
+        let stroke = snapshot
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::from_u128(3))))
+            .and_then(|shape| shape.get_kw("strokes"))
+            .and_then(|strokes| match strokes {
+                Value::List(items) => items.first().cloned(),
+                _ => None,
+            })
+            .expect("stroke");
+        assert!(stroke.get_kw("stroke-per-side").is_none());
+
+        let encoded = encode_data(&without_nils(built.updated), "test").expect("encode");
+        let updated = fdata::decode(&encoded, &fdata::Limits::default()).expect("decode");
+        assert_eq!(
+            updated
+                .get_kw("options")
+                .and_then(|options| options.get_kw("base-font-size"))
+                .and_then(Value::as_str),
+            Some("18px")
+        );
+    }
+
+    #[tokio::test]
+    async fn current_files_skip_the_migration_pass() {
+        let locked = locked_file(Value::Map(transit::Map::new()));
+        let built = build_data(None, &locked, &update_input(), false)
+            .await
+            .expect("build");
+        assert_eq!(built.version, locked.version);
+        assert_eq!(built.migrations, locked.migrations);
     }
 }

@@ -738,6 +738,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `0030`；其余待办回 `internal/migration-not-implemented`。
   `cargo test -p rpc file_migrations` 15 passed。已知偏差：执行未接
   `update-file`，`check-file-data`、`libs` 与迁移新增 feature 未移植。
+- M192 已有：迁移执行接线。`build_data` 在快照与 changes 之前跑
+  迁移，`persist` 用迁移后的版本写 `file_change`/`file` 并同事务
+  写 `file_migration`，自动快照记录迁移后的集合。新增 7 条变换：
+  `legacy-10`/`12`/`13`/`37`/`52`、
+  `0014-clear-components-nil-objects`、`0024b`；workspace 1563
+  passed + 82 ignored。已知偏差：其余迁移未移植，新增 feature 与
+  `libs` 解析未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
