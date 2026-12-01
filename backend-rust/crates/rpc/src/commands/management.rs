@@ -1,4 +1,4 @@
-//! Management API reads (M122, M123).
+//! Management API commands (M122, M123, M124).
 //!
 //! Ports the first read commands of `app.rpc.management.nitrate`:
 //! `authenticate`, `get-profile-by-id`, `get-profile-by-email` and
@@ -20,7 +20,7 @@ use errors::Cause;
 use transit::{Map, Value};
 use uuid::Uuid;
 
-use super::authentication_required;
+use super::{authentication_required, not_found, params_validation};
 use crate::commands::auth::{AuthProfile, ProfileStore};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -70,6 +70,9 @@ pub trait ManagementStore: Send + Sync {
         &self,
         team_ids: &[Uuid],
     ) -> Result<Vec<MemberTeamCount>, Cause>;
+
+    /// `update-profile-theme`: lock and replace one profile's theme.
+    async fn update_theme(&self, profile_id: Uuid, theme: &str) -> Result<(), Cause>;
 }
 
 /// The management reads that do not touch Nitrate.
@@ -190,6 +193,17 @@ impl ManagementCommands {
                 ParamKind::Any,
             )])),
         );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("update-profile-theme", move |ctx| {
+                update_profile_theme(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "theme",
+                ParamKind::Str,
+            )])),
+        );
     }
 }
 
@@ -260,10 +274,22 @@ async fn read_profile(
     profiles: &Arc<dyn ProfileStore>,
     profile_id: uuid::Uuid,
 ) -> Result<AuthProfile, Cause> {
-    profiles
-        .read(profile_id)
-        .await?
-        .ok_or_else(|| profile_not_found("id", Value::Uuid(profile_id)))
+    profiles.read(profile_id).await?.ok_or_else(not_found)
+}
+
+fn update_profile_theme(store: Arc<dyn ManagementStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let theme = ctx
+            .param("theme")
+            .and_then(Value::as_str)
+            .ok_or_else(params_validation)?;
+        if !matches!(theme, "light" | "dark" | "system") {
+            return Err(params_validation());
+        }
+        store.update_theme(profile_id, theme).await?;
+        Ok(CommandResult::empty())
+    })
 }
 
 fn get_teams_summary(store: Arc<dyn ManagementStore>, ctx: CommandContext) -> HandlerFuture {

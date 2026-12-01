@@ -1576,6 +1576,10 @@ M123 补了 `get-penpot-version`、`get-teams-summary`、
 `develop`），团队摘要把文件的合计与团队行一起回，可管理资料和组织成员
 团队数走 `ManagementStore` 四条读（`PgProfileStore` 实现）。下一步继续
 邀请、通知与 SSO 校验那批管理端写命令。
+M124 补了管理端 `update-profile-theme`：只收 `light`/`dark`/`system`，
+成功回 204，行缺失回 `object-not-found`（与 `db/get-by-id` 一致），并
+把 M122 的 `authenticate` 缺行错误码一并改正。下一步接
+`update-profile-props`、邀请与通知。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

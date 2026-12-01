@@ -21,7 +21,8 @@ use rpc::commands::management::{
 };
 use rpc::errors::Cause;
 use rpc::{
-    build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
+    build_router, AppState, AuthOptions, AuthType, Identity, Registry, SessionRecord,
+    SessionResolver, SessionStore, TokenResolver,
 };
 use tower::ServiceExt;
 use transit::Value;
@@ -175,6 +176,14 @@ impl ManagementStore for Store {
             profile_id: OTHER_PROFILE,
             team_count: 2,
         }])
+    }
+
+    async fn update_theme(&self, profile_id: Uuid, theme: &str) -> Result<(), Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("theme:{profile_id}:{theme}"));
+        Ok(())
     }
 }
 
@@ -587,4 +596,101 @@ async fn get_organization_member_team_counts_is_public() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get_kw("team-count"), Some(&Value::Integer(2)));
     assert_eq!(store.calls(), vec!["counts:1".to_owned()]);
+}
+
+#[tokio::test]
+async fn update_profile_theme_returns_204_and_records_the_choice() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "update-profile-theme",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(Value::map([(Value::kw("theme"), Value::str("system"))])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(store.calls(), vec![format!("theme:{PROFILE}:system")]);
+}
+
+#[tokio::test]
+async fn update_profile_theme_rejects_an_unknown_value() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "update-profile-theme",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(Value::map([(Value::kw("theme"), Value::str("neon"))])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(store.calls().is_empty());
+}
+
+struct MissingProfiles;
+
+#[async_trait::async_trait]
+impl ProfileStore for MissingProfiles {
+    async fn find_by_email(&self, _email: &str) -> Result<Option<AuthProfile>, Cause> {
+        Ok(None)
+    }
+
+    async fn read(&self, _id: Uuid) -> Result<Option<AuthProfile>, Cause> {
+        Ok(None)
+    }
+}
+
+struct FixedIdentity;
+
+#[async_trait::async_trait]
+impl SessionResolver for FixedIdentity {
+    async fn resolve(
+        &self,
+        _headers: &axum::http::HeaderMap,
+        _session_id: Option<Uuid>,
+    ) -> Result<Identity, Cause> {
+        Ok(Identity::default().with_profile(PROFILE, AuthType::Session))
+    }
+}
+
+#[tokio::test]
+async fn authenticate_reports_object_not_found_for_a_missing_profile() {
+    let mut registry = Registry::new();
+    ManagementCommands::new(
+        Arc::new(MissingProfiles),
+        Arc::new(Store::new()),
+        "http://penpot.example",
+        flags(false),
+    )
+    .register(&mut registry);
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(FixedIdentity))
+        .with_shared_key("admin-console", SHARED_KEY);
+    let router = build_router(state);
+
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "authenticate",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&body(response).await), Some("object-not-found"));
 }

@@ -372,6 +372,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `ManagementStore` 四条读与 `PgProfileStore` 实现。rpc 12 条 + config
   5 条版本解析 + pg 1 条 `#[ignore]` live；workspace 1221 passed +
   79 ignored。
+- M124 已有：管理端 `update-profile-theme`。需会话，`theme` 只收
+  `light`/`dark`/`system`，非法值 400，成功 204；资料行缺失回
+  `not-found/object-not-found`。同时修正 `authenticate` 的缺行错误码为
+  `object-not-found`（与 `profile/get-profile` 一致）。rpc 15 条 + pg
+  2 条 `#[ignore]` live；workspace 1224 passed + 80 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

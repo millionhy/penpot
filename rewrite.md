@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.222 本轮（2026-12-01，第二百二十一批：backend-rust M124 管理端主题写入）
+
+- 目标：补管理端第一条写命令 `update-profile-theme`，并修正 M122 的
+  `authenticate` 缺行错误码。
+- 行为：`update-profile-theme` 需会话，`theme` 只接受 `light`/`dark`/
+  `system`，非法值回 `validation/params-validation`（400）；写入后回
+  204。资料行不存在时按 Clojure 的 `profile/get-profile` →
+  `db/get-by-id` 语义回 `not-found/object-not-found`。
+- 修正：`authenticate` 走的也是 `profile/get-profile`，缺行同样是
+  `object-not-found`；M122 当时用了 `profile-not-found`，本批改为
+  `object-not-found` 并补一条固定身份 + 空资料库的路由测试。
+  `get-profile-by-id`/`get-profile-by-email` 保持各自的
+  `profile-not-found`（它们的 SQL 与异常是命令里自己的）。
+- 公共件：`ManagementStore` 增 `update_theme`，由 `PgProfileStore` 用
+  单条 `UPDATE profile SET theme = $2 WHERE id = $1 AND deleted_at IS
+  NULL` 实现，0 行受影响即回 `object-not-found`。
+- 测试：rpc 15 条（新增主题 204、非法主题 400、缺行 404 三条）+ pg 2 条
+  `#[ignore]` live（团队/文件/成员读、主题写与缺行）；workspace 1224
+  passed + 80 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：`update-profile-props` 尚未接；`update_theme` 用单条 UPDATE
+  代替 Clojure 的 `FOR UPDATE` 读后写；未跑 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.221 本轮（2026-12-01，第二百二十批：backend-rust M123 管理端摘要读）
 
 - 目标：补管理端第二批只读命令：`get-penpot-version`、

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use pg::PgProfileStore;
 use rpc::commands::management::ManagementStore;
+use sqlx::Row;
 use uuid::Uuid;
 
 const LIVE_HASH: &str = "$argon2id$v=19$m=16,t=2,p=1$c29tZXNhbHQ$Z2VuZXJhdGVk";
@@ -146,4 +147,51 @@ async fn management_reads_see_live_teams_files_and_members() {
     ] {
         let _ = sqlx::query(sql).bind(id).execute(pool).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn update_theme_writes_the_column_and_reports_a_missing_row() {
+    let database = database();
+    let pool = database.pool();
+    let profile = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Rust Theme', $3, true)",
+    )
+    .bind(profile)
+    .bind(format!("theme-{profile}@example.com"))
+    .bind(LIVE_HASH)
+    .execute(pool)
+    .await
+    .expect("insert profile");
+
+    let store = PgProfileStore::new(database.clone());
+    store.update_theme(profile, "dark").await.expect("update");
+    let theme: Option<String> = sqlx::query("SELECT theme FROM profile WHERE id = $1")
+        .bind(profile)
+        .fetch_one(pool)
+        .await
+        .expect("read theme")
+        .try_get("theme")
+        .expect("theme column");
+    assert_eq!(theme.as_deref(), Some("dark"));
+
+    let error = store
+        .update_theme(Uuid::new_v4(), "dark")
+        .await
+        .expect_err("missing profile");
+    assert_eq!(
+        error
+            .data()
+            .and_then(|data| data.get_kw("code"))
+            .and_then(transit::Value::as_keyword),
+        Some("object-not-found")
+    );
+
+    let _ = sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(profile)
+        .execute(pool)
+        .await;
 }

@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.221 为 M123 管理端摘要读；§7.220 为 M122 管理端起步 |
+| 最新记录 | §7.222 为 M124 管理端主题写入；§7.221 为 M123 管理端摘要读 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -183,6 +183,7 @@
 | 阶段 B（M121） | **M121 ✅（2026-12-01）**：`add-team-to-organization`。参数 `team-id`/`organization-id`；要求团队 owner 且非默认团队、请求者是目标组织成员，flag 关闭回 `organization-does-not-exist`。打开时读团队当前组织与双方权限：目标 `create-teams` 与源 `move-teams`（`never`/`myOrganizations`/`always`）决定放行；随后为组织外的团队成员建 `Personal Projects` 默认团队并 `POST add-user`，再 `POST add-team`，最后按 `new-team-members` 删除不属于组织的待处理邀请，回 204。新增 `team_organization`/`set_team_organization`/`add_profile_to_organization`、`NitrateOrganizationStore` 与 `allows_create_team`/`allows_move_team_to`。rpc 路由 10 条 + 命令内 5 条单测 + pg 1 条 `#[ignore]` live；workspace 1203 passed + 78 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.219。已知偏差：未发团队变更 broadcast 与组织 SSO 通知邮件、成员初始化按人独立事务、未跑真实 Nitrate 与 live PG |
 | 阶段 B（M122） | **M122 ✅（2026-12-01）**：管理端入口 + 四条只读命令。`/api/management/methods` 的共享键门接上：显式 `admin-console-shared-key` 优先，否则由 `PENPOT_SECRET_KEY` 经 HKDF-BLAKE2b-512 派生并 base64；`admin-console` flag 关闭时不注册管理命令。命令为 `authenticate`（摘要 + theme/lang）、`get-profile-by-id`、`get-profile-by-email`（摘要，未命中 `not-found/profile-not-found`）、`get-air-gapped`（公开，`{air-gapped bool}`）。新增 `session::derive_bytes` 与 `ManagementCommands`。rpc 6 条 + session 1 条 HKDF 向量；workspace 1210 passed + 78 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.220。已知偏差：management 命名空间还剩 23 条、其余三条共享键未接、未跑 live Nitrate 与 live PG |
 | 阶段 B（M123） | **M123 ✅（2026-12-01）**：管理端第二批只读命令。`get-penpot-version`（公开，版本字段由 `config::Version::parse` 拆出，取 `PENPOT_VERSION` → `version.txt` → `develop`）；`get-teams-summary`（需会话，单 id 或列表，回团队摘要与文件合计，空列表跳库）；`get-managed-profiles`（需会话）；`get-organization-member-team-counts`（公开）。新增 `ManagementStore` 四条读，由 `PgProfileStore` 实现。rpc 12 条 + config 5 条版本解析 + pg 1 条 `#[ignore]` live；workspace 1221 passed + 79 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.221。已知偏差：团队顺序不排序、`version.txt` 路径与 classpath 不同、未跑 live PG |
+| 阶段 B（M124） | **M124 ✅（2026-12-01）**：管理端 `update-profile-theme`。需会话，`theme` 只收 `light`/`dark`/`system`，非法值 400，成功 204；行缺失回 `not-found/object-not-found`。同时把 `authenticate` 的缺行错误码从 `profile-not-found` 改为 `object-not-found`，与 `profile/get-profile` → `db/get-by-id` 对齐；两条 profile 查询保持各自的 `profile-not-found`。`ManagementStore` 增 `update_theme`。rpc 15 条 + pg 2 条 `#[ignore]` live；workspace 1224 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.222。已知偏差：`update-profile-props` 未接、单条 UPDATE 代替 `FOR UPDATE` 读后写、未跑 live PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

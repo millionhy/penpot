@@ -112,4 +112,30 @@ impl ManagementStore for PgProfileStore {
             })
             .collect()
     }
+
+    async fn update_theme(&self, profile_id: Uuid, theme: &str) -> Result<(), Cause> {
+        let result =
+            sqlx::query("UPDATE profile SET theme = $2 WHERE id = $1 AND deleted_at IS NULL")
+                .bind(profile_id)
+                .bind(theme)
+                .execute(self.database().pool())
+                .await
+                .map_err(db::map_sqlx)?;
+        if result.rows_affected() == 0 {
+            // `profile/get-profile` uses `db/get-by-id`, whose miss is
+            // `not-found/object-not-found`.
+            return Err(Cause::error(transit::Value::map([
+                (transit::Value::kw("type"), transit::Value::kw("not-found")),
+                (
+                    transit::Value::kw("code"),
+                    transit::Value::kw("object-not-found"),
+                ),
+                (
+                    transit::Value::kw("hint"),
+                    transit::Value::str("database object not found"),
+                ),
+            ])));
+        }
+        Ok(())
+    }
 }
