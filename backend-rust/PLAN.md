@@ -1624,6 +1624,10 @@ M136 补了 `remove-from-organization`：按摘要团队算出待删/待移交/�
 M137 补了 `send-renewal-email`：格式化金额、按 null/显式姓名决定
 抬头，渲染 `renewal-notice` 并写 `sendmail` 任务；模板引擎补了
 `for` 单块展开与 `empty?` 过滤。下一步接组织 SSO 检查那批写命令。
+M138 补了 `check-organization-sso`：公开命令先做 issuer 的
+http(s)/host/IP literal 检查，再走 OIDC 发现与 token endpoint 假
+auth code 探测；只有 `invalid_grant` 回有效，其余失败回 false。
+下一步接组织 SSO 变更通知。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

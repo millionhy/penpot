@@ -451,6 +451,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `sendmail` 任务。`mailer` 为此补了 `{% for %}` 单块展开与
   `|empty?`。rpc nitrate 109 条 + mailer 4 条；workspace 1278 passed
   + 81 ignored。
+- M138 已有：`check-organization-sso`。公开命令，`organization-id`
+  必填，其余 SSO 字段可选；issuer 先过 http(s)/host/IP literal 检查，
+  再做 OIDC 发现并用假 auth code 探测 token endpoint。只有
+  `invalid_grant` 回 `{valid true}`，其余失败回 false。rpc nitrate
+  112 条 + lib 3 条；workspace 1284 passed + 81 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

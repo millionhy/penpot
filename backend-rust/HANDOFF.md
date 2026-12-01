@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.235 为 M137 续费邮件；§7.234 为 M136 组织移除成员 |
+| 最新记录 | §7.236 为 M138 组织 SSO 配置检查；§7.235 为 M137 续费邮件 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -197,6 +197,7 @@
 | 阶段 B（M135） | **M135 ✅（2026-12-01）**：`invite-to-organization`。需会话；`organization.id` 只用于查 Nitrate 摘要，owner 不符/摘要缺失/未配置都回 `object-not-found`；品牌（名称、logo、头像底色、SSO 提示）只用摘要，请求里的组织字段不参与渲染。新增 `NitrateOrganizationInviteStore` 与 PG 实现：按 `(org_id, email_to, team_id IS NULL)` upsert 组织邀请行（角色 `editor`、100 年），5 分钟内重复只刷新，邮件任务与行同事务排队 `sendmail`。邀请令牌 `iss=team-invitation` 带组织 id/名称，附 30 天身份令牌。`mailer` 新增 `invite-to-organization` 渲染并补 `{% else %}`。rpc nitrate 103 条 + mailer 5 条 + 单测 2 条 + pg live 1 条；workspace 1268 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.233。已知偏差：邮箱验证关闭的直入组织捷径、审计事件未接、未跑真实 Nitrate/PG/Redis |
 | 阶段 B（M136） | **M136 ✅（2026-12-01）**：`remove-from-organization`。需会话；按 Nitrate 摘要团队与 `calculate_valid_teams` 得到待删/待移交/待退出，移交组用新增 `NitrateReassignStore::reassign_target`（管理员优先、其次最早非 owner 成员）选接手人，缺人回 `nobody-to-reassign-team`。`leave-organization` 的执行段抽成 `run_leave_plan` 共用：删团队、退出、默认团队前缀或删除、detach 与 Nitrate 移除；本命令跳过成员侧校验，`deleted-by-role = organization-owner`，零 actor 视为系统传 null，最后发 `:user-organization-change`。rpc nitrate 106 条；workspace 1271 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.234。已知偏差：PG `sql:get-reassign-to` 未跑 live PG、审计事件未接 |
 | 阶段 B（M137） | **M137 ✅（2026-12-01）**：`send-renewal-email`。公开命令；金额按 `$%.2f` 格式化，`user-name` 为 null 时读 `profile.fullname`、显式字符串只 trim，组织列表只取 `name`。`mailer` 新增 `renewal-notice` 渲染，模板引擎补 `{% for %}` 单块展开、`|empty?` 过滤，`{% if %}` 改走完整表达式求值。新增 `NitrateRenewalStore` 与 PG 实现（姓名读、`sendmail` 事务写入），server 接 `PgTeamStore`。rpc nitrate 109 条 + mailer 4 条；workspace 1278 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.235。已知偏差：组织头像未参与渲染、审计未接、未跑真实 SMTP/PG |
+| 阶段 B（M138） | **M138 ✅（2026-12-01）**：`check-organization-sso`。公开命令；`organization-id` 必填，`active`/`provider`/`client-id`/`client-secret`/`issuer` 可选。issuer 先过 http(s)/host/IP literal 检查；`OidcDiscovery::validate_organization_sso` 做发现、构造回调 URI，并以固定假 auth code POST token endpoint，只有 JSON `invalid_grant` 回 `{valid true}`，其余失败回 false。`HttpOidcDiscovery::discover` 同时读取 authorization/token endpoint，`UnavailableOidc` 固定 false。rpc nitrate 112 条 + lib 3 条；workspace 1284 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.236。已知偏差：域名解析后的完整 SSRF 检查交给 HTTP transport；未跑真实 OIDC provider |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

@@ -361,6 +361,15 @@ pub trait SsoSessionStore: Send + Sync {
 pub trait OidcDiscovery: Send + Sync {
     /// The provider's `authorization_endpoint`.
     async fn authorization_endpoint(&self, issuer: &str) -> Result<String, Cause>;
+
+    /// `is-organization-sso-config-valid?`: discovery, redirect build and a
+    /// token-endpoint probe with a dummy authorization code. Every failure
+    /// reads as `false`.
+    async fn validate_organization_sso(
+        &self,
+        sso: &OrganizationSso,
+        public_uri: &str,
+    ) -> Result<bool, Cause>;
 }
 
 /// The team reads `all-organization-members-in-team` needs. Kept apart from
@@ -997,6 +1006,23 @@ impl NitrateCommands {
                     ])),
                 );
             }
+
+            let oidc = Arc::clone(&self.oidc);
+            let public_uri = self.public_uri.clone();
+            registry.register(
+                Command::new("check-organization-sso", move |ctx| {
+                    check_organization_sso(Arc::clone(&oidc), public_uri.clone(), ctx)
+                })
+                .public()
+                .params(ParamSchema::new([
+                    ParamSpec::required("organization-id", ParamKind::Uuid),
+                    ParamSpec::optional("active", ParamKind::Bool),
+                    ParamSpec::optional("provider", ParamKind::Str),
+                    ParamSpec::optional("client-id", ParamKind::Str),
+                    ParamSpec::optional("client-secret", ParamKind::Str),
+                    ParamSpec::optional("issuer", ParamKind::Str),
+                ])),
+            );
         }
 
         if enabled {
@@ -2039,6 +2065,73 @@ fn send_renewal_email(
         store.enqueue_mail(mail, &queue, (clock)()).await?;
         Ok(CommandResult::empty())
     })
+}
+
+/// `check-organization-sso`: report whether the Nitrate-supplied SSO config
+/// discovers and its client credentials are accepted. Every failure is a
+/// `false`, like the Clojure `catch Throwable`.
+fn check_organization_sso(
+    oidc: Arc<dyn OidcDiscovery>,
+    public_uri: String,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let active = match ctx.param("active") {
+            None | Some(Value::Nil) => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(params_validation()),
+        };
+        let optional = |name: &str| -> Result<Option<String>, Cause> {
+            match ctx.param(name) {
+                None | Some(Value::Nil) => Ok(None),
+                Some(Value::Str(value)) => Ok(Some(value.clone())),
+                Some(_) => Err(params_validation()),
+            }
+        };
+        let sso = OrganizationSso {
+            organization_id,
+            active,
+            provider: optional("provider")?,
+            client_id: optional("client-id")?,
+            client_secret: optional("client-secret")?,
+            issuer: optional("issuer")?,
+        };
+        let issuer_ok = sso
+            .issuer
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|issuer| !issuer.is_empty() && safe_sso_url(issuer));
+        let valid = issuer_ok
+            && oidc
+                .validate_organization_sso(&sso, &public_uri)
+                .await
+                .unwrap_or(false);
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("valid"),
+            Value::Bool(valid),
+        )])))
+    })
+}
+
+/// The command-level half of `ssrf/safe-url?`: a http(s) URL with a host,
+/// and an IP literal must be outside the blocklist. The discovery transport
+/// repeats the full check before it connects.
+fn safe_sso_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    match url.host() {
+        None => false,
+        Some(url::Host::Ipv4(ip)) => !httpclient::blocks(std::net::IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => !httpclient::blocks(std::net::IpAddr::V6(ip)),
+        Some(url::Host::Domain(domain)) => !domain.is_empty(),
+    }
 }
 
 /// `delete-all-organization-invitations`: drop every pending invitation of
@@ -3514,6 +3607,14 @@ impl OidcDiscovery for UnavailableOidc {
             None,
         ))
     }
+
+    async fn validate_organization_sso(
+        &self,
+        _sso: &OrganizationSso,
+        _public_uri: &str,
+    ) -> Result<bool, Cause> {
+        Ok(false)
+    }
 }
 
 fn invalid_activation_code() -> Cause {
@@ -3942,11 +4043,10 @@ impl HttpOidcDiscovery {
     pub fn new(transport: Arc<dyn Transport>) -> Self {
         Self { transport }
     }
-}
 
-#[async_trait]
-impl OidcDiscovery for HttpOidcDiscovery {
-    async fn authorization_endpoint(&self, issuer: &str) -> Result<String, Cause> {
+    /// `discover-oidc-config`: the two endpoints the organization SSO check
+    /// reads out of `<issuer>/.well-known/openid-configuration`.
+    async fn discover(&self, issuer: &str) -> Result<DiscoveryDocument, Cause> {
         let uri = format!(
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
@@ -3988,14 +4088,97 @@ impl OidcDiscovery for HttpOidcDiscovery {
                 Some(response.status),
             ));
         };
-        match map.get("authorization_endpoint") {
-            Some(Json::String(endpoint)) if !endpoint.trim().is_empty() => Ok(endpoint.clone()),
-            _ => Err(invalid_sso_config(
+        let Some(Json::String(authorization_endpoint)) = map.get("authorization_endpoint") else {
+            return Err(invalid_sso_config(
                 "unable to discover OIDC configuration",
                 &uri,
                 Some(response.status),
-            )),
+            ));
+        };
+        if authorization_endpoint.trim().is_empty() {
+            return Err(invalid_sso_config(
+                "unable to discover OIDC configuration",
+                &uri,
+                Some(response.status),
+            ));
         }
+        let token_endpoint = match map.get("token_endpoint") {
+            Some(Json::String(endpoint)) if !endpoint.trim().is_empty() => Some(endpoint.clone()),
+            _ => None,
+        };
+        Ok(DiscoveryDocument {
+            authorization_endpoint: authorization_endpoint.clone(),
+            token_endpoint,
+        })
+    }
+}
+
+struct DiscoveryDocument {
+    authorization_endpoint: String,
+    token_endpoint: Option<String>,
+}
+
+#[async_trait]
+impl OidcDiscovery for HttpOidcDiscovery {
+    async fn authorization_endpoint(&self, issuer: &str) -> Result<String, Cause> {
+        Ok(self.discover(issuer).await?.authorization_endpoint)
+    }
+
+    async fn validate_organization_sso(
+        &self,
+        sso: &OrganizationSso,
+        public_uri: &str,
+    ) -> Result<bool, Cause> {
+        let non_blank = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let (Some(issuer), Some(client_id), Some(client_secret)) = (
+            non_blank(sso.issuer.as_deref()),
+            non_blank(sso.client_id.as_deref()),
+            non_blank(sso.client_secret.as_deref()),
+        ) else {
+            return Ok(false);
+        };
+        let Ok(document) = self.discover(&issuer).await else {
+            return Ok(false);
+        };
+        let Some(token_endpoint) = document.token_endpoint else {
+            return Ok(false);
+        };
+        let Ok(redirect_uri) = oidc_callback_uri(public_uri) else {
+            return Ok(false);
+        };
+        // `probe-organization-sso-client-credentials`: valid client
+        // credentials answer the dummy code with `invalid_grant`.
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", &client_id)
+            .append_pair("client_secret", &client_secret)
+            .append_pair("code", "penpot-sso-config-probe")
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("redirect_uri", &redirect_uri)
+            .finish();
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            uri: token_endpoint,
+            headers: vec![
+                (
+                    "content-type".to_owned(),
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+                ("accept".to_owned(), "application/json".to_owned()),
+            ],
+            body,
+            timeout: TIMEOUT,
+        };
+        let Ok(response) = self.transport.send(request).await else {
+            return Ok(false);
+        };
+        let error = decode_json(&response.body)
+            .and_then(|json| json.get("error").and_then(Json::as_str).map(str::to_owned));
+        Ok(error.as_deref() == Some("invalid_grant"))
     }
 }
 
@@ -5436,6 +5619,75 @@ mod tests {
         assert!(requests[0]
             .headers
             .contains(&("accept".to_owned(), "application/json".to_owned())));
+    }
+
+    fn organization_sso() -> OrganizationSso {
+        OrganizationSso {
+            organization_id: Uuid::from_u128(0x44),
+            active: true,
+            provider: Some("oidc".to_owned()),
+            client_id: Some("client".to_owned()),
+            client_secret: Some("secret".to_owned()),
+            issuer: Some("https://idp.example".to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn validates_the_sso_client_with_an_invalid_grant_probe() {
+        let transport = FakeTransport::new(vec![
+            response(
+                200,
+                r#"{"authorization_endpoint":"https://idp.example/authorize",
+                    "token_endpoint":"https://idp.example/token"}"#,
+            ),
+            response(400, r#"{"error":"invalid_grant"}"#),
+        ]);
+        let valid = HttpOidcDiscovery::new(Arc::clone(&transport) as Arc<dyn Transport>)
+            .validate_organization_sso(&organization_sso(), "https://penpot.example")
+            .await
+            .expect("validation");
+        assert!(valid);
+
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].method, "POST");
+        assert_eq!(requests[1].uri, "https://idp.example/token");
+        assert!(requests[1].body.contains("client_id=client"));
+        assert!(requests[1].body.contains("client_secret=secret"));
+        assert!(requests[1].body.contains("code=penpot-sso-config-probe"));
+        assert!(requests[1]
+            .body
+            .contains("redirect_uri=https%3A%2F%2Fpenpot.example%2Fapi%2Fauth%2Foidc%2Fcallback"));
+    }
+
+    #[tokio::test]
+    async fn rejects_sso_client_credentials_the_token_endpoint_refuses() {
+        let transport = FakeTransport::new(vec![
+            response(
+                200,
+                r#"{"authorization_endpoint":"https://idp.example/authorize",
+                    "token_endpoint":"https://idp.example/token"}"#,
+            ),
+            response(401, r#"{"error":"invalid_client"}"#),
+        ]);
+        let valid = HttpOidcDiscovery::new(Arc::clone(&transport) as Arc<dyn Transport>)
+            .validate_organization_sso(&organization_sso(), "https://penpot.example")
+            .await
+            .expect("validation");
+        assert!(!valid);
+    }
+
+    #[tokio::test]
+    async fn rejects_an_incomplete_sso_without_a_request() {
+        let transport = FakeTransport::new(vec![]);
+        let mut sso = organization_sso();
+        sso.client_secret = Some(" ".to_owned());
+        let valid = HttpOidcDiscovery::new(Arc::clone(&transport) as Arc<dyn Transport>)
+            .validate_organization_sso(&sso, "https://penpot.example")
+            .await
+            .expect("validation");
+        assert!(!valid);
+        assert!(transport.requests().is_empty());
     }
 
     #[tokio::test]

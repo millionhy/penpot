@@ -3601,6 +3601,7 @@ impl SsoSessionStore for SsoSessions {
 struct Discovery {
     answer: Result<String, Cause>,
     calls: Mutex<Vec<String>>,
+    sso_valid: bool,
 }
 
 impl Discovery {
@@ -3608,6 +3609,7 @@ impl Discovery {
         Arc::new(Self {
             answer: Ok(endpoint.to_owned()),
             calls: Mutex::new(Vec::new()),
+            sso_valid: false,
         })
     }
 
@@ -3615,6 +3617,15 @@ impl Discovery {
         Arc::new(Self {
             answer: Err(error),
             calls: Mutex::new(Vec::new()),
+            sso_valid: false,
+        })
+    }
+
+    fn validating() -> Arc<Self> {
+        Arc::new(Self {
+            answer: Ok("https://idp.example/auth".to_owned()),
+            calls: Mutex::new(Vec::new()),
+            sso_valid: true,
         })
     }
 }
@@ -3627,6 +3638,18 @@ impl OidcDiscovery for Discovery {
             .expect("discovery calls")
             .push(issuer.to_owned());
         self.answer.clone()
+    }
+
+    async fn validate_organization_sso(
+        &self,
+        sso: &OrganizationSso,
+        _public_uri: &str,
+    ) -> Result<bool, Cause> {
+        self.calls
+            .lock()
+            .expect("discovery calls")
+            .push(sso.issuer.clone().unwrap_or_default());
+        Ok(self.sso_valid)
     }
 }
 
@@ -5054,6 +5077,95 @@ fn renewal_text(mail: &Value) -> String {
         .and_then(Value::as_str)
         .expect("text body")
         .to_owned()
+}
+
+fn check_sso_params(issuer: Option<&str>) -> Value {
+    let mut entries = vec![
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+        (Value::kw("active"), Value::Bool(true)),
+        (Value::kw("provider"), Value::str("oidc")),
+        (Value::kw("client-id"), Value::str("client")),
+        (Value::kw("client-secret"), Value::str("secret")),
+    ];
+    if let Some(issuer) = issuer {
+        entries.push((Value::kw("issuer"), Value::str(issuer)));
+    }
+    Value::map(entries)
+}
+
+fn check_sso_router(oidc: Arc<Discovery>) -> Router {
+    sso_router(
+        true,
+        Arc::new(Client::default()),
+        Arc::new(LeaveTeams::default()),
+        Arc::new(SsoSessions::default()),
+        oidc,
+    )
+}
+
+#[tokio::test]
+async fn check_organization_sso_reports_a_valid_config() {
+    let oidc = Discovery::validating();
+    let router = check_sso_router(Arc::clone(&oidc));
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-sso",
+            None,
+            check_sso_params(Some("https://idp.example")),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("valid"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        oidc.calls.lock().expect("calls").as_slice(),
+        ["https://idp.example"]
+    );
+}
+
+#[tokio::test]
+async fn check_organization_sso_rejects_a_blocked_issuer_before_discovery() {
+    let oidc = Discovery::validating();
+    let router = check_sso_router(Arc::clone(&oidc));
+    let response = send(
+        &router,
+        post_params(
+            "check-organization-sso",
+            None,
+            check_sso_params(Some("http://127.0.0.1/issuer")),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("valid"),
+        Some(&Value::Bool(false))
+    );
+    assert!(oidc.calls.lock().expect("calls").is_empty());
+}
+
+#[tokio::test]
+async fn check_organization_sso_needs_an_issuer() {
+    let oidc = Discovery::validating();
+    let router = check_sso_router(Arc::clone(&oidc));
+    let response = send(
+        &router,
+        post_params("check-organization-sso", None, check_sso_params(None)),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("valid"),
+        Some(&Value::Bool(false))
+    );
+    assert!(oidc.calls.lock().expect("calls").is_empty());
 }
 
 #[tokio::test]

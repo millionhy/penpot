@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.236 本轮（2026-12-01，第二百三十五批：backend-rust M138 组织 SSO 配置检查）
+
+- 目标：补 `check-organization-sso`。
+- 行为：公开命令；`organization-id` 必填，`active`/`provider`/
+  `client-id`/`client-secret`/`issuer` 可选。先要求非空 issuer 通过
+  http(s)、host 与 IP literal 黑名单，再做 OIDC 发现，读取
+  authorization/token endpoint，用固定 `penpot-sso-config-probe`
+  auth code POST token endpoint。只有 JSON `error = invalid_grant`
+  才回 `{valid true}`；发现、传输、凭据或解析失败的其余情况都回
+  `false`。
+- HTTP：`OidcDiscovery` 增 `validate_organization_sso`；
+  `HttpOidcDiscovery` 抽出 `discover` 同时读取两个 endpoint；
+  `UnavailableOidc` 固定回 false。
+- 测试：rpc nitrate 112 条（有效配置、IP 阻断、缺 issuer 三条）；
+  nitrate lib 增 3 条（invalid_grant、invalid_client、不完整配置）；
+  workspace 1284 passed + 81 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。RPC 清单 179/189。
+- 已知偏差：域名解析后的完整 SSRF 检查交给 HTTP transport 执行；
+  未跑真实 OIDC provider。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.235 本轮（2026-12-01，第二百三十四批：backend-rust M137 续费邮件）
 
 - 目标：补 `send-renewal-email`。
