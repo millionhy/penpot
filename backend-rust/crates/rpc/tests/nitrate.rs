@@ -2436,6 +2436,140 @@ async fn organization_invitation_commands_require_a_session() {
 }
 
 #[derive(Default)]
+struct RecordingNotifier {
+    published: Mutex<Vec<(Uuid, transit::Map)>>,
+}
+
+#[async_trait::async_trait]
+impl rpc::notify::Notifier for RecordingNotifier {
+    async fn publish(&self, topic: Uuid, message: transit::Map) {
+        self.published
+            .lock()
+            .expect("published")
+            .push((topic, message));
+    }
+}
+
+fn notify_router(notifier: Arc<RecordingNotifier>) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        None,
+        Arc::new(Profiles::default()),
+        Arc::new(LeaveTeams::default()),
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_notifier(notifier)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn notify_team_params(organization: Value, is_your_penpot: Option<bool>) -> Value {
+    let team = Uuid::from_u128(0x51);
+    let mut fields = vec![
+        (Value::kw("id"), Value::Uuid(team)),
+        (Value::kw("organization"), organization),
+    ];
+    if let Some(value) = is_your_penpot {
+        fields.push((Value::kw("is-your-penpot"), Value::Bool(value)));
+    }
+    Value::map(fields)
+}
+
+#[tokio::test]
+async fn notify_team_change_publishes_the_selected_team() {
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = notify_router(Arc::clone(&notifier));
+    let response = send(
+        &router,
+        post_params(
+            "notify-team-change",
+            None,
+            notify_team_params(
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(ORGANIZATION)),
+                    (Value::kw("name"), Value::str("Acme")),
+                ]),
+                Some(true),
+            ),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0, Uuid::from_u128(0x51));
+    let message = &published[0].1;
+    assert_eq!(
+        message.get_kw("type"),
+        Some(&Value::kw("team-organization-change"))
+    );
+    assert_eq!(message.get_kw("notification"), Some(&Value::Nil));
+    let team = message
+        .get_kw("team")
+        .and_then(Value::as_map)
+        .expect("team");
+    assert_eq!(team.get_kw("is-your-penpot"), Some(&Value::Bool(true)));
+    assert!(team.get_kw("organization").is_some());
+}
+
+#[tokio::test]
+async fn notify_team_change_flags_a_detached_organization() {
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = notify_router(Arc::clone(&notifier));
+    let response = send(
+        &router,
+        post_params(
+            "notify-team-change",
+            None,
+            notify_team_params(
+                Value::map([(Value::kw("name"), Value::str("Old org"))]),
+                None,
+            ),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0]
+            .1
+            .get_kw("notification")
+            .and_then(Value::as_str),
+        Some("dashboard.team-no-longer-belong-organization")
+    );
+    let team = published[0]
+        .1
+        .get_kw("team")
+        .and_then(Value::as_map)
+        .expect("team");
+    assert!(team.get_kw("is-your-penpot").is_none());
+}
+
+#[tokio::test]
+async fn notify_team_change_rejects_a_nameless_organization() {
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = notify_router(Arc::clone(&notifier));
+    let response = send(
+        &router,
+        post_params(
+            "notify-team-change",
+            None,
+            notify_team_params(Value::map([(Value::kw("name"), Value::str("   "))]), None),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(notifier.published.lock().expect("published").is_empty());
+}
+
+#[derive(Default)]
 struct DetailStore {
     rows: Vec<TeamDetailRow>,
     asked: Mutex<Vec<Uuid>>,

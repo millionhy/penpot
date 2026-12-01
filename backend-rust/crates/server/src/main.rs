@@ -235,7 +235,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
-    register_nitrate_commands(&mut registry, &database, &config, token.clone());
+    let nitrate_notifier: Arc<dyn rpc::notify::Notifier> =
+        Arc::new(ws_runtime::BusNotifier::new(Arc::clone(&bus)));
+    register_nitrate_commands(
+        &mut registry,
+        &database,
+        &config,
+        token.clone(),
+        nitrate_notifier,
+    );
     register_management_commands(
         &mut registry,
         &database,
@@ -644,6 +652,7 @@ fn register_nitrate_commands(
     database: &Database,
     config: &Config,
     token: Token,
+    notifier: Arc<dyn rpc::notify::Notifier>,
 ) {
     let enabled = config.flags().contains("admin-console");
     let client = match (
@@ -679,6 +688,7 @@ fn register_nitrate_commands(
     )
     .with_invitations(Arc::new(PgTeamStore::new(database.clone())))
     .with_team_details(Arc::new(PgTeamStore::new(database.clone())))
+    .with_notifier(notifier)
     .register(registry);
 }
 

@@ -23,6 +23,7 @@ use session::Token;
 use transit::Value;
 use uuid::Uuid;
 
+use crate::notify::{self, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
@@ -502,6 +503,9 @@ pub struct NitrateCommands {
     invitations: Option<Arc<dyn NitrateInvitationStore>>,
     /// `sql:get-teams-detail`; absent in the read-only test routers.
     team_details: Option<Arc<dyn NitrateTeamDetailStore>>,
+    /// Realtime publisher of `notify-team-change`; absent in the read-only
+    /// test routers.
+    notifier: Option<Arc<dyn Notifier>>,
 }
 
 impl NitrateCommands {
@@ -531,6 +535,7 @@ impl NitrateCommands {
             default_team_features: Vec::new(),
             invitations: None,
             team_details: None,
+            notifier: None,
         }
     }
 
@@ -578,6 +583,13 @@ impl NitrateCommands {
     #[must_use]
     pub fn with_team_details(mut self, details: Arc<dyn NitrateTeamDetailStore>) -> Self {
         self.team_details = Some(details);
+        self
+    }
+
+    /// Wire the realtime publisher of `notify-team-change`.
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = Some(notifier);
         self
     }
 
@@ -790,6 +802,22 @@ impl NitrateCommands {
                         "organization-id",
                         ParamKind::Uuid,
                     )])),
+                );
+            }
+        }
+
+        if enabled {
+            if let Some(notifier) = self.notifier.clone() {
+                registry.register(
+                    Command::new("notify-team-change", move |ctx| {
+                        notify_team_change(Arc::clone(&notifier), ctx)
+                    })
+                    .public()
+                    .params(ParamSchema::new([
+                        ParamSpec::required("id", ParamKind::Uuid),
+                        ParamSpec::required("organization", ParamKind::Any),
+                        ParamSpec::optional("is-your-penpot", ParamKind::Bool),
+                    ])),
                 );
             }
         }
@@ -1691,6 +1719,58 @@ fn delete_all_organization_invitations(
         invitations
             .delete_all_organization_invitations(organization_id, &team_ids)
             .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// `notify-team-change`: publish the selected team keys and a notice when
+/// the organization is gone to the team's own topic.
+fn notify_team_change(
+    notifier: Arc<dyn Notifier>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(id) = ctx.param("id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization) = ctx.param("organization") else {
+            return Err(params_validation());
+        };
+        let Some(organization_map) = organization.as_map() else {
+            return Err(params_validation());
+        };
+        match organization_map.get_kw("name").and_then(Value::as_str) {
+            Some(name) if !name.trim().is_empty() => {}
+            _ => return Err(params_validation()),
+        }
+        let organization_id = match organization_map.get_kw("id") {
+            None | Some(Value::Nil) => None,
+            Some(Value::Uuid(organization_id)) => Some(*organization_id),
+            Some(_) => return Err(params_validation()),
+        };
+        let mut team = vec![(Value::kw("id"), Value::Uuid(id))];
+        match ctx.param("is-your-penpot") {
+            None | Some(Value::Nil) => {}
+            Some(Value::Bool(value)) => {
+                team.push((Value::kw("is-your-penpot"), Value::Bool(*value)));
+            }
+            Some(_) => return Err(params_validation()),
+        }
+        team.push((Value::kw("organization"), organization.clone()));
+        let notification = match organization_id {
+            Some(_) => Value::Nil,
+            None => Value::str("dashboard.team-no-longer-belong-organization"),
+        };
+        notifier
+            .publish(
+                id,
+                notify::message([
+                    (Value::kw("type"), Value::kw("team-organization-change")),
+                    (Value::kw("team"), Value::map(team)),
+                    (Value::kw("notification"), notification),
+                ]),
+            )
+            .await;
         Ok(CommandResult::empty())
     })
 }

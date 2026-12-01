@@ -6031,6 +6031,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.230 本轮（2026-12-01，第二百二十九批：backend-rust M132 团队组织变化通知）
+
+- 目标：补 `app.rpc.management.nitrate/notify-team-change`。
+- 行为：公开命令。参数 `id`（uuid）、`organization`（必须带非空
+  `name`，`id` 可选但存在时必须是 uuid）、可选 `is-your-penpot`
+  （布尔）。命令把 `select-keys` 后的团队（`id`、有值时
+  `is-your-penpot`、原样的 `organization`）连同
+  `:type :team-organization-change` 发到 `team-id` 主题；组织没有
+  `id` 时 `notification` 为
+  `dashboard.team-no-longer-belong-organization`，否则为 nil。回 204。
+- 公共件：`NitrateCommands::with_notifier`；server 用
+  `ws_runtime::BusNotifier` 接到与 WebSocket 同一条 bus，命令只在
+  `admin-console` 打开时注册。
+- 测试：rpc nitrate 93 条（新增带组织 id 的发布、缺 id 时带通知、
+  空白组织名 400 三条）；workspace 1251 passed + 80 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。RPC 清单 173/189。
+- 已知偏差：`is-your-penpot` 缺省时不补 `false`（与 `select-keys`
+  一致）；未跑真实 Redis 的端到端投递。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.229 本轮（2026-12-01，第二百二十八批：backend-rust M131 组织团队明细）
 
 - 目标：补 `app.rpc.management.nitrate/get-teams-detail`。

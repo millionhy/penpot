@@ -415,6 +415,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   活动、owner 与项目/文件/成员计数，有照片 id 才补 `photo-url` 与
   `owner-photo-url`。`NitrateTeamDetailStore` 由 `PgTeamStore`
   实现。rpc nitrate 90 条；workspace 1248 passed + 80 ignored。
+- M132 已有：`notify-team-change`。公开命令，`organization` 必须带
+  非空 `name`；把 `id`/`is-your-penpot`/`organization` 与
+  `:team-organization-change` 发到团队主题，组织缺 `id` 时附
+  `dashboard.team-no-longer-belong-organization` 通知，回 204。
+  `NitrateCommands::with_notifier` 由 server 的 bus 实现。rpc
+  nitrate 93 条；workspace 1251 passed + 80 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

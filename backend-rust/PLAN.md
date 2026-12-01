@@ -1603,6 +1603,9 @@ M130 补了组织 logo 上传：`content` 只收五种图片类型，可选
 M131 补了 `get-teams-detail`：按 Nitrate 摘要团队查未删非默认团队的
 owner、最后活动与三个计数，照片 id 才拼 URL。下一步接管理端通知那批
 写命令。
+M132 补了 `notify-team-change`：把团队的 `id`/`is-your-penpot`/
+`organization` 发到团队主题，组织不再有 `id` 时附带通知文案。下一步
+接组织删除通知那批写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
