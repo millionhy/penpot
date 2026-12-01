@@ -537,6 +537,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   校验每个 manifest 文件文档，带出页面与库对象路径；解析媒体与缩略图
   文档，媒体引用的存储对象去重后要求 metadata 与二进制齐全，且 size
   与内容长度一致。单测 7 条。
+- M155 已有：文件文档解码。`crates/binfile::document::FileDoc` 解
+  id/name/revn/createdAt/modifiedAt/vern/version/features/options/
+  tokensSource，camelCase 与 kebab-case 都收；revn 缺省 1，时间缺省
+  导入时间戳，instant 接受 RFC 3339 与整数毫秒。单测 5 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

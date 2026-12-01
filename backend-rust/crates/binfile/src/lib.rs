@@ -6,6 +6,7 @@
 //! This crate turns those values into the JSON documents the archive carries.
 
 pub mod archive;
+pub mod document;
 pub mod import;
 pub mod index;
 pub mod json;
@@ -17,6 +18,7 @@ pub use archive::{
     read_archive, ArchiveError, ArchiveLimits, DEFAULT_MAX_BINARY_ENTRY_SIZE,
     DEFAULT_MAX_TEXT_ENTRY_SIZE, DEFAULT_MAX_TEXT_TOTAL_SIZE, DEFAULT_MAX_ZIP_ENTRIES,
 };
+pub use document::{DocumentError, FileDoc, DEFAULT_REVN};
 pub use import::{
     plan_import, FilePlan, ImportError, ImportPlan, MediaDocument, StorageObjectPlan,
     ThumbnailDocument,

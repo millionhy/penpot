@@ -6031,6 +6031,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.253 本轮（2026-12-01，第二百五十二批：backend-rust M155 文件文档解码）
+
+- 目标：给 `files/<id>.json` 一个类型化入口，后续导入器不用再从
+  `serde_json::Value` 里手取值。
+- 实现：`crates/binfile::document::FileDoc` 解 `id`、`name`、`revn`、
+  `createdAt`、`modifiedAt`、`vern`、`version`、`features`、`options`
+  与 `tokensSource`；camelCase 与 kebab-case 都收，未知键忽略。
+- 默认：`revn` 缺省 1，`created-at`/`modified-at` 缺省导入时间戳，
+  `version` 与 `tokens-source` 的 null 视为缺省，与
+  `v3.clj/read-file` 的 `d/nilv` 对齐。
+- 时间：导出把 instant 写成 RFC 3339 字符串，解码接受 RFC 3339 与整数
+  毫秒两种形态；损坏时间与非法 UUID 各有独立错误。
+- 测试：5 条（完整文档、时间戳默认、camelCase 与 null、缺字段/类型错、
+  非法 UUID 与坏 JSON）；`cargo test -p binfile` 57 passed；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：`options` 保留原始 JSON；`vern` 超出 i32 时钳到 `i32::MAX`；
+  页面与图形文档仍留给下一批。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.252 本轮（2026-12-01，第二百五十一批：backend-rust M154 导入预检）
 
 - 目标：导入侧第四步。在写库前把 manifest、文件文档、媒体、缩略图与
