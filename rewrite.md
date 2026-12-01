@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.225 本轮（2026-12-01，第二百二十四批：backend-rust M127 管理端移除摘要）
+
+- 目标：补 `get-remove-from-organization-summary`，Nitrate 移除成员前
+  取团队处置摘要。
+- 行为：需会话（Clojure 未标 `::rpc/auth false`），封闭参数
+  `profile-id`/`organization-id`/`default-team-id`；读组织摘要、团队
+  行与文件数，按 `calculate-valid-teams` 与留队计划算出
+  `teams-to-delete`/`teams-to-transfer`/`teams-to-exit`/
+  `teams-to-detach` 四个计数。默认团队不在组织团队里回
+  `not-valid-teams`。
+- 公共件：把留队读路径抽成 `leave_state`，与主命名空间的
+  `get-leave-organization-summary` 共用；命令在
+  `NitrateCommands::register` 里只在 `admin-console` 打开时注册，
+  复用现有 `NitrateClient`/`NitrateTeamStore`。
+- 测试：rpc nitrate 82 条（新增四计数、带文件改 detach、未知默认团队
+  400、无会话 401 与 flag 关闭 404 四条）；workspace 1234 passed +
+  80 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：注册在 nitrate 注册表（命令表按名字全局），因此
+  `admin-console` 打开时也能从主路由调到；未跑真实 Nitrate 与 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.224 本轮（2026-12-01，第二百二十三批：backend-rust M126 管理端默认团队通知）
 
 - 目标：补 `notify-user-added-to-organization`，Nitrate 在用户加入组织

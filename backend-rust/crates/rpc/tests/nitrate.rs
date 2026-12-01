@@ -2103,6 +2103,114 @@ async fn leave_summary_is_not_valid_when_the_flag_is_off() {
     );
 }
 
+fn remove_params() -> Value {
+    Value::map([
+        (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+        (Value::kw("default-team-id"), Value::Uuid(DEFAULT_TEAM)),
+    ])
+}
+
+#[tokio::test]
+async fn remove_from_organization_summary_returns_the_four_counts() {
+    let router = leave_router(leave_client(None), leave_rows(), HashMap::new());
+    let response = send(
+        &router,
+        post_params(
+            "get-remove-from-organization-summary",
+            Some(PROFILE),
+            remove_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("teams-to-delete"), Some(&Value::Integer(1)));
+    assert_eq!(data.get_kw("teams-to-transfer"), Some(&Value::Integer(1)));
+    assert_eq!(data.get_kw("teams-to-exit"), Some(&Value::Integer(1)));
+    assert_eq!(data.get_kw("teams-to-detach"), Some(&Value::Integer(0)));
+}
+
+#[tokio::test]
+async fn remove_from_organization_summary_detaches_teams_with_files() {
+    let router = leave_router(
+        leave_client(None),
+        leave_rows(),
+        HashMap::from([(SOLO_TEAM, 1)]),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "get-remove-from-organization-summary",
+            Some(PROFILE),
+            remove_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("teams-to-delete"), Some(&Value::Integer(0)));
+    assert_eq!(data.get_kw("teams-to-detach"), Some(&Value::Integer(1)));
+}
+
+#[tokio::test]
+async fn remove_from_organization_summary_rejects_an_unknown_default_team() {
+    let router = leave_router(leave_client(None), leave_rows(), HashMap::new());
+    let response = send(
+        &router,
+        post_params(
+            "get-remove-from-organization-summary",
+            Some(PROFILE),
+            Value::map([
+                (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+                (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+                (
+                    Value::kw("default-team-id"),
+                    Value::Uuid(Uuid::from_u128(999)),
+                ),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-valid-teams")
+    );
+}
+
+#[tokio::test]
+async fn remove_from_organization_summary_requires_a_session_and_the_flag() {
+    let router = leave_router(leave_client(None), leave_rows(), HashMap::new());
+    let anonymous = send(
+        &router,
+        post_params(
+            "get-remove-from-organization-summary",
+            None,
+            remove_params(),
+        ),
+    )
+    .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    let disabled = send(
+        &app(false, None),
+        post_params(
+            "get-remove-from-organization-summary",
+            Some(PROFILE),
+            remove_params(),
+        ),
+    )
+    .await;
+    assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+}
+
 struct MovingTeams {
     flags: Option<RoleFlags>,
     is_default: Option<bool>,

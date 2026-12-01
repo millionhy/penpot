@@ -616,6 +616,26 @@ impl NitrateCommands {
             ])),
         );
 
+        if enabled {
+            let client = self.client.clone();
+            let teams = Arc::clone(&self.teams);
+            registry.register(
+                Command::new("get-remove-from-organization-summary", move |ctx| {
+                    get_remove_from_organization_summary(
+                        enabled,
+                        client.clone(),
+                        Arc::clone(&teams),
+                        ctx,
+                    )
+                })
+                .params(ParamSchema::new([
+                    ParamSpec::required("profile-id", ParamKind::Uuid),
+                    ParamSpec::required("organization-id", ParamKind::Uuid),
+                    ParamSpec::required("default-team-id", ParamKind::Uuid),
+                ])),
+            );
+        }
+
         let client = self.client.clone();
         let teams = Arc::clone(&self.teams);
         registry.register(
@@ -1294,27 +1314,18 @@ fn get_leave_organization_summary(
         let Some(default_team_id) = ctx.param("default-team-id").and_then(Value::as_uuid) else {
             return Err(params_validation());
         };
-        if !enabled {
-            // `nitrate/call` returns nil with the flag off, so `get-valid-teams`
-            // never finds a valid default team.
-            return Err(not_valid_teams());
-        }
+        let (valid, plan) = leave_state(
+            enabled,
+            client.as_ref(),
+            teams.as_ref(),
+            profile_id,
+            organization_id,
+            default_team_id,
+        )
+        .await?;
         let Some(client) = client else {
             return Err(not_configured());
         };
-
-        let organization_team_ids: Vec<Uuid> = client
-            .organization_summary(organization_id)
-            .await?
-            .map(|summary| summary.teams.into_iter().map(|team| team.id).collect())
-            .unwrap_or_default();
-        let organization_teams = teams
-            .organization_teams_for_profile(profile_id, &organization_team_ids)
-            .await?;
-        let valid = calculate_valid_teams(&organization_teams, default_team_id);
-        if valid.default_team.is_none() {
-            return Err(not_valid_teams());
-        }
 
         let membership = client
             .organization_membership(profile_id, organization_id)
@@ -1323,11 +1334,6 @@ fn get_leave_organization_summary(
             .organization_members(organization_id)
             .await?
             .unwrap_or_default();
-
-        let mut plan_input = valid.to_delete_ids.clone();
-        plan_input.push(default_team_id);
-        let file_counts = teams.team_file_counts(&plan_input).await?;
-        let plan = build_leave_plan(&file_counts, default_team_id, &valid.to_delete_ids);
 
         let transfer_ids: Vec<Uuid> = valid.to_transfer.iter().map(|team| team.id).collect();
         let member_rows = teams.team_member_rows(&transfer_ids).await?;
@@ -1339,6 +1345,90 @@ fn get_leave_organization_summary(
             membership.and_then(|membership| membership.created_at),
             organization_members.len(),
         )))
+    })
+}
+
+/// The organization read, valid-team split and file-aware plan that
+/// `get-leave-organization-summary` and
+/// `get-remove-from-organization-summary` share.
+async fn leave_state(
+    enabled: bool,
+    client: Option<&Arc<dyn NitrateClient>>,
+    teams: &dyn NitrateTeamStore,
+    profile_id: Uuid,
+    organization_id: Uuid,
+    default_team_id: Uuid,
+) -> Result<(ValidTeams, LeavePlan), Cause> {
+    if !enabled {
+        // `nitrate/call` returns nil with the flag off, so `get-valid-teams`
+        // never finds a valid default team.
+        return Err(not_valid_teams());
+    }
+    let Some(client) = client else {
+        return Err(not_configured());
+    };
+    let organization_team_ids: Vec<Uuid> = client
+        .organization_summary(organization_id)
+        .await?
+        .map(|summary| summary.teams.into_iter().map(|team| team.id).collect())
+        .unwrap_or_default();
+    let organization_teams = teams
+        .organization_teams_for_profile(profile_id, &organization_team_ids)
+        .await?;
+    let valid = calculate_valid_teams(&organization_teams, default_team_id);
+    if valid.default_team.is_none() {
+        return Err(not_valid_teams());
+    }
+    let mut plan_input = valid.to_delete_ids.clone();
+    plan_input.push(default_team_id);
+    let file_counts = teams.team_file_counts(&plan_input).await?;
+    let plan = build_leave_plan(&file_counts, default_team_id, &valid.to_delete_ids);
+    Ok((valid, plan))
+}
+
+/// `get-remove-from-organization-summary`: the four counts Nitrate shows
+/// before removing a user, computed for the target `profile-id` rather
+/// than the caller.
+fn get_remove_from_organization_summary(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(profile_id) = ctx.param("profile-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(default_team_id) = ctx.param("default-team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let (valid, plan) = leave_state(
+            enabled,
+            client.as_ref(),
+            teams.as_ref(),
+            profile_id,
+            organization_id,
+            default_team_id,
+        )
+        .await?;
+        Ok(CommandResult::ok(Value::map([
+            (
+                Value::kw("teams-to-delete"),
+                count_value(plan.deletable_team_ids.len()),
+            ),
+            (
+                Value::kw("teams-to-transfer"),
+                count_value(valid.to_transfer.len()),
+            ),
+            (Value::kw("teams-to-exit"), count_value(valid.to_exit.len())),
+            (
+                Value::kw("teams-to-detach"),
+                count_value(plan.detach_team_ids.len()),
+            ),
+        ])))
     })
 }
 

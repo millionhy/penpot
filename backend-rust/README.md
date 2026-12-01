@@ -387,6 +387,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   复用 `NitrateOrganizationStore::create_default_team` 建
   `Personal Projects` 默认团队并回 `{id}`。rpc 21 条；
   workspace 1230 passed + 80 ignored。
+- M127 已有：管理端 `get-remove-from-organization-summary`。需会话，
+  参数 `profile-id`/`organization-id`/`default-team-id`，复用留队读路径
+  算 `teams-to-delete`/`teams-to-transfer`/`teams-to-exit`/
+  `teams-to-detach` 四个计数；默认团队不合规回 `not-valid-teams`。
+  rpc nitrate 82 条；workspace 1234 passed + 80 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

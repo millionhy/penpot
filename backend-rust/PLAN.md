@@ -1587,6 +1587,10 @@ M126 补了管理端 `notify-user-added-to-organization`：公开回调建
 `Personal Projects` 默认团队并回 `{id}`，复用 M121 的
 `NitrateOrganizationStore` 与默认团队 features。下一步接组织邀请与
 通知那批管理端写命令。
+M127 补了管理端 `get-remove-from-organization-summary`：抽出
+`leave_state` 与主命名空间共用，按目标 profile 算删除/转移/退出/脱离
+四个计数，默认团队不合规回 `not-valid-teams`。下一步接组织邀请与
+通知那批管理端写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
