@@ -1737,6 +1737,13 @@ M175 补组件变更族：`:add-component`、`:mod-component`、
 删除默认把主实例和子孙复制进组件并按 `delta` 移动，`skip-undelete?`
 直接移除；恢复清 `:objects`/`:deleted` 并更新主实例页和变体引用。
 changes 37 条测试。下一步补 token 变更族与 `:reg-objects`。
+M176 补 token 数据变更族：`:set-tokens-lib`、`:set-token`、
+`:set-token-set`、`:set-token-theme`、`:set-tokens-status`、
+`:set-base-font-size` 与 `:set-tokens-source`。新模块按
+`penpot/tokens-lib/v1.4` 的三字段结构读写，集合树用
+`G-`/`S-` 前缀嵌套，主题按组与名称两级有序映射；缺库时按
+`ensure-tokens-lib` 建空库、隐藏主题与空状态。changes 47 条测试。
+下一步补集合组重命名、集合/组移动与 `:reg-objects`。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

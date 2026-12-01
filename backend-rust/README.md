@@ -633,6 +633,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `:objects`/`:deleted`、更新主实例页与变体引用；`:purge-component`
   永久移除。changes 37 条测试；workspace 1482 passed + 82 ignored。
   已知偏差：`:reg-objects` 与 token 变更族仍未移植。
+- M176 已有：token 数据变更族。`:set-tokens-lib` 整库替换；
+  `:set-token`/`:set-token-set`/`:set-token-theme` 在 attrs 缺失时
+  删除，新增走构造器，更新按参考实现合并并把重命名后的条目保持
+  原位置；`:set-tokens-status` 重建激活 id；`:set-base-font-size`
+  写 `options`；`:set-tokens-source` 支持清除。文件没有外部令牌
+  来源时会建空库、隐藏主题与空状态。changes 47 条测试；
+  workspace 1492 passed + 82 ignored。已知偏差：集合组重命名、
+  集合/组的移动与 `:reg-objects` 仍未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

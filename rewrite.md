@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M175 完成（组件变更族见 7.271），M8 仍不交付；186 条 RPC 命令名均已注册，余项是 `update-file` 行为补齐（token 变更族、`:reg-objects`、迁移/校验/snapshot），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M176 完成（组件变更族见 7.271，token 数据变更族见 7.272），M8 仍不交付；186 条 RPC 命令名均已注册，余项是 `update-file` 行为补齐（token 集合路径变更、`:reg-objects`、迁移/校验/snapshot），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.272 本轮（2026-12-02，第二百七十一批：backend-rust M176 token 数据变更）
+
+- 目标：补齐 token 变更族里只动数据的前七类，让设计令牌能随
+  `update-file` 落库。
+- 新模块 `crates/changes/src/tokens.rs`：把 `:tokens-lib` 按
+  `penpot/tokens-lib/v1.4` 的三字段结构读写，集合树按
+  `G-<group>` / `S-<set>` 前缀嵌套，主题树按组 → 名称两级有序
+  映射，token 集合保持有序映射，写回时保留原有容器变体。
+- `:set-tokens-lib`：整库替换。`:set-token` / `:set-token-set` /
+  `:set-token-theme`：attrs 缺失即删除；新增走
+  `make-token-set` / `make-token-theme`；更新按参考实现合并、重命名
+  保持位置并更新主题里的集合名。`:set-tokens-status` 重建激活
+  主题/集合 id；`:set-base-font-size` 写 `[:options
+  :base-font-size]`；`:set-tokens-source` 为 nil 时清除来源。
+- `cfo/ensure-tokens-lib` 语义：文件没有外部令牌来源时自动建空库
+  与隐藏主题，缺失状态时补空 `tokens-status`；有外部来源时只补状态。
+- 测试：changes 47 条（新增 10 条：建库与状态、token 增改删、
+  集合重命名/删除、主题增改移删、状态替换、基础字号、令牌来源、
+  外部来源不建库、整库替换）；workspace 1492 passed + 82 ignored；
+  fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：集合组重命名与集合移动（3 类）与 `:reg-objects` 仍未
+  移植，继续按 `validation/invalid-change` 拒绝；老版本
+  `tokens-lib` v1.1–v1.3 的读侧迁移不在本片。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

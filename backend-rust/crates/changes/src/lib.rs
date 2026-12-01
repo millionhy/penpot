@@ -12,6 +12,8 @@ use errors::Cause;
 use transit::{Map, Value};
 use uuid::Uuid;
 
+mod tokens;
+
 /// `uuid/zero`: the root frame every empty page carries.
 pub const ROOT_ID: Uuid = Uuid::nil();
 
@@ -93,6 +95,13 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
         "add-typography" => add_typography(data, change, timestamp_ms),
         "mod-typography" => mod_typography(data, change, timestamp_ms),
         "del-typography" => del_entry(data, "typographies", change),
+        "set-tokens-lib" => tokens::set_tokens_lib(data, change),
+        "set-token" => tokens::set_token(data, change, timestamp_ms),
+        "set-token-set" => tokens::set_token_set(data, change, timestamp_ms),
+        "set-token-theme" => tokens::set_token_theme(data, change, timestamp_ms),
+        "set-tokens-status" => tokens::set_tokens_status(data, change),
+        "set-base-font-size" => tokens::set_base_font_size(data, change),
+        "set-tokens-source" => tokens::set_tokens_source(data, change),
         other => Err(invalid_change(&format!(
             "change type '{other}' is not ported yet"
         ))),
