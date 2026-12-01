@@ -15,6 +15,8 @@ use uuid::Uuid;
 mod reg_objects;
 mod tokens;
 
+pub mod media_refs;
+
 /// `uuid/zero`: the root frame every empty page carries.
 pub const ROOT_ID: Uuid = Uuid::nil();
 

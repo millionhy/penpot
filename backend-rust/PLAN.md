@@ -1764,6 +1764,11 @@ label 为 `internal/snapshot/<旧 revn>`。config 接
 新测。已知偏差：删除延迟取全局 `deletion-delay`、快照固定 `db`
 后端、`migrations` 为空数组。下一步补文件迁移、完整校验、媒体引用
 修复、审计/webhook/climit 与 storage 写后端。
+M180 补更新时媒体引用修复：`changes::media_refs` 收集 `:add-obj`
+里的 `fill-image`、`metadata`、`fills`、`strokes` 与文本 content
+引用；pg 适配器查属于别的文件的 `file_media_object`，按新 id 与
+当前 `file_id` 复制，再 postwalk 改写形状。changes 62 条测试。
+下一步补文件迁移、完整校验、审计/webhook/climit 与 storage 写后端。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

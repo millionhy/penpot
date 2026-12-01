@@ -6,6 +6,7 @@
 //! reading the rows the caller lagged behind. This adapter restates that
 //! order; the command layer keeps the permission and feature checks.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -108,6 +109,18 @@ const SQL_INSERT_AUTO_SNAPSHOT_DATA: &str = "INSERT INTO file_data \
          to_timestamp($4::bigint::double precision / 1000.0), \
          to_timestamp($5::bigint::double precision / 1000.0))";
 
+/// `sql:get-missing-media-references`: ids that belong to another file.
+const SQL_MEDIA_FROM_OTHER_FILES: &str = "SELECT id, file_id, is_local, name, width, \
+        height, mtype, media_id, thumbnail_id \
+   FROM file_media_object \
+  WHERE id = ANY($1) \
+    AND file_id <> $2";
+
+/// `db/insert! :file-media-object` for the copied row.
+const SQL_CLONE_MEDIA_REF: &str = "INSERT INTO file_media_object \
+        (id, file_id, is_local, name, media_id, thumbnail_id, width, height, mtype) \
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+
 /// Automatic snapshot settings captured from the server config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutoSnapshotSettings {
@@ -186,12 +199,15 @@ impl FileUpdateStore for PgFileUpdateStore {
                 .policy
                 .should_snapshot(locked.revn, locked.modified_at_ms, input.timestamp_ms)
         });
-        let blobs = build_blob(self.blob_store.as_deref(), &locked, &input, take_snapshot).await?;
-        if let (Some(settings), Some(snapshot)) = (self.snapshots, blobs.snapshot.as_deref()) {
+        let built = build_data(self.blob_store.as_deref(), &locked, &input, take_snapshot).await?;
+        if let (Some(settings), Some(snapshot)) = (self.snapshots, built.snapshot.as_deref()) {
             insert_auto_snapshot(&mut tx, &locked, &input, snapshot, settings).await?;
         }
+        let mut data = built.updated;
+        repair_media_refs(&mut tx, &mut data, &input).await?;
+        let blob = encode_data(&without_nils(data), "file-data-encode-failed")?;
         let revn = locked.revn.saturating_add(1);
-        persist(&mut tx, &locked, &input, revn, &blobs.updated).await?;
+        persist(&mut tx, &locked, &input, revn, &blob).await?;
 
         let lagged = read_lagged(&mut tx, input.file_id, input.incoming_revn).await?;
         tx.commit().await.map_err(db::map_sqlx)?;
@@ -256,19 +272,19 @@ fn check_versions(locked: &LockedFile, input: &FileUpdateInput) -> Result<(), Ca
     Ok(())
 }
 
-/// The pre-change blob saved as a snapshot, when asked, and the updated one.
-struct BuiltBlobs {
+/// The pre-change blob saved as a snapshot, when asked, and the updated data.
+struct BuiltData {
     snapshot: Option<Vec<u8>>,
-    updated: Vec<u8>,
+    updated: Value,
 }
 
-/// Decode the main blob, apply the changes, and encode the v4 replacement.
-async fn build_blob(
+/// Decode the main blob and apply the changes.
+async fn build_data(
     blob_store: Option<&dyn FileBlobStore>,
     locked: &LockedFile,
     input: &FileUpdateInput,
     take_snapshot: bool,
-) -> Result<BuiltBlobs, Cause> {
+) -> Result<BuiltData, Cause> {
     let data = decode_file_blob(
         locked.backend,
         locked.data.as_deref(),
@@ -290,9 +306,9 @@ async fn build_blob(
         None
     };
     changes::process_changes_at(&mut data, &input.changes, input.timestamp_ms)?;
-    Ok(BuiltBlobs {
+    Ok(BuiltData {
         snapshot,
-        updated: encode_data(&without_nils(data), "file-data-encode-failed")?,
+        updated: data,
     })
 }
 
@@ -341,6 +357,66 @@ async fn insert_auto_snapshot(
         .execute(&mut **tx)
         .await
         .map_err(db::map_sqlx)?;
+    Ok(())
+}
+
+/// `bfc/update-media-references!`: copy rows owned by other files and
+/// rewrite the shapes added by this change set.
+async fn repair_media_refs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    data: &mut Value,
+    input: &FileUpdateInput,
+) -> Result<(), Cause> {
+    let refs = changes::media_refs::collect_added_media_refs(&input.changes);
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = refs
+        .iter()
+        .map(|entry| entry.media_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let rows = sqlx::query(SQL_MEDIA_FROM_OTHER_FILES)
+        .bind(&ids)
+        .bind(input.file_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let mut lookup = BTreeMap::new();
+    for row in rows {
+        let old_id: Uuid = row.try_get("id").map_err(db::map_sqlx)?;
+        let new_id = Uuid::new_v4();
+        sqlx::query(SQL_CLONE_MEDIA_REF)
+            .bind(new_id)
+            .bind(input.file_id)
+            .bind(row.try_get::<bool, _>("is_local").map_err(db::map_sqlx)?)
+            .bind(
+                row.try_get::<Option<String>, _>("name")
+                    .map_err(db::map_sqlx)?,
+            )
+            .bind(row.try_get::<Uuid, _>("media_id").map_err(db::map_sqlx)?)
+            .bind(
+                row.try_get::<Option<Uuid>, _>("thumbnail_id")
+                    .map_err(db::map_sqlx)?,
+            )
+            .bind(row.try_get::<i64, _>("width").map_err(db::map_sqlx)?)
+            .bind(row.try_get::<i64, _>("height").map_err(db::map_sqlx)?)
+            .bind(
+                row.try_get::<Option<String>, _>("mtype")
+                    .map_err(db::map_sqlx)?,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        lookup.insert(old_id, new_id);
+    }
+
+    changes::media_refs::apply_media_refs(data, &refs, &lookup);
     Ok(())
 }
 
@@ -581,7 +657,7 @@ mod tests {
             Value::kw("options"),
             Value::map([(Value::kw("base-font-size"), Value::str("16px"))]),
         )]));
-        let built = build_blob(None, &locked, &update_input(), true)
+        let built = build_data(None, &locked, &update_input(), true)
             .await
             .expect("build");
 
@@ -598,7 +674,8 @@ mod tests {
             Some("16px")
         );
 
-        let updated = fdata::decode(&built.updated, &fdata::Limits::default()).expect("decode");
+        let encoded = encode_data(&without_nils(built.updated), "test").expect("encode");
+        let updated = fdata::decode(&encoded, &fdata::Limits::default()).expect("decode");
         assert_eq!(
             updated
                 .get_kw("options")
@@ -614,7 +691,7 @@ mod tests {
             Value::kw("options"),
             Value::Map(transit::Map::new()),
         )]));
-        let built = build_blob(None, &locked, &update_input(), false)
+        let built = build_data(None, &locked, &update_input(), false)
             .await
             .expect("build");
         assert!(built.snapshot.is_none());

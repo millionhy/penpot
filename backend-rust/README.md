@@ -664,6 +664,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   pg 2 条新测；workspace 1510 passed + 82 ignored。已知偏差：删除
   延迟取全局 `deletion-delay`、快照固定 `db` 后端、`migrations`
   为空数组；迁移/校验/媒体引用/审计与 storage 写后端仍未接。
+- M180 已有：更新时媒体引用修复。`changes::media_refs` 从
+  `:add-obj` 收集 `fill-image`、`metadata`、`fills`、`strokes` 与文本
+  content 里的媒体 id；`update-file` 应用变更后查
+  `file_media_object` 中属于别的文件的行，按新 id 与当前文件复制，
+  再用 postwalk 改写形状引用。changes 62 条测试；workspace
+  1516 passed + 82 ignored。已知偏差：组件 add-obj 只复制行、
+  不改写形状，与参考实现一致；迁移/校验/审计与 storage 写后端
+  仍未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
