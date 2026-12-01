@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.223 为 M125 管理端 props 写入；§7.222 为 M124 管理端主题写入 |
+| 最新记录 | §7.224 为 M126 管理端默认团队通知；§7.223 为 M125 管理端 props 写入 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -185,6 +185,7 @@
 | 阶段 B（M123） | **M123 ✅（2026-12-01）**：管理端第二批只读命令。`get-penpot-version`（公开，版本字段由 `config::Version::parse` 拆出，取 `PENPOT_VERSION` → `version.txt` → `develop`）；`get-teams-summary`（需会话，单 id 或列表，回团队摘要与文件合计，空列表跳库）；`get-managed-profiles`（需会话）；`get-organization-member-team-counts`（公开）。新增 `ManagementStore` 四条读，由 `PgProfileStore` 实现。rpc 12 条 + config 5 条版本解析 + pg 1 条 `#[ignore]` live；workspace 1221 passed + 79 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.221。已知偏差：团队顺序不排序、`version.txt` 路径与 classpath 不同、未跑 live PG |
 | 阶段 B（M124） | **M124 ✅（2026-12-01）**：管理端 `update-profile-theme`。需会话，`theme` 只收 `light`/`dark`/`system`，非法值 400，成功 204；行缺失回 `not-found/object-not-found`。同时把 `authenticate` 的缺行错误码从 `profile-not-found` 改为 `object-not-found`，与 `profile/get-profile` → `db/get-by-id` 对齐；两条 profile 查询保持各自的 `profile-not-found`。`ManagementStore` 增 `update_theme`。rpc 15 条 + pg 2 条 `#[ignore]` live；workspace 1224 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.222。已知偏差：`update-profile-props` 未接、单条 UPDATE 代替 `FOR UPDATE` 读后写、未跑 live PG |
 | 阶段 B（M125） | **M125 ✅（2026-12-01）**：管理端 `update-profile-props`。需会话；`props` 过闭集 `schema:props-writeable` 后走主命名空间同一套锁行合并（跳过系统键与命名空间键，`nil` 删键，按序列化字节限 `profile-props-max-size`，默认 2 MiB），回过滤掉命名空间键的 props；非法键/值 400。`ManagementCommands::with_profile_settings` 注入 `PgProfileSettingsStore`。rpc 18 条；workspace 1227 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.223。已知偏差：未跑 live PG、400 不细分字段名 |
+| 阶段 B（M126） | **M126 ✅（2026-12-01）**：管理端 `notify-user-added-to-organization`。公开命令，封闭参数 `profile-id`/`organization-id`/`role`（`role` 只校验非空、命令不用）；复用 `NitrateOrganizationStore::create_default_team` 建 `Personal Projects` 默认团队（owner 关系 + `Drafts` 项目），回 `{id}`（200，Clojure `tx-run!` 返回 `select-keys`）。`ManagementCommands::with_organization` 注入 `PgTeamStore` 与默认团队 features。rpc 21 条；workspace 1230 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.224。已知偏差：`quotes/check!` 配额未接、未在真实 Nitrate 回放、未跑 live PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

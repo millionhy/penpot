@@ -1583,6 +1583,10 @@ M124 补了管理端 `update-profile-theme`：只收 `light`/`dark`/`system`，
 M125 补了管理端 `update-profile-props`：复用主命名空间的闭集校验与
 `PgProfileSettingsStore` 锁行合并，上限 `profile-props-max-size`，回
 过滤后的 props。下一步接邀请与通知那批管理端写命令。
+M126 补了管理端 `notify-user-added-to-organization`：公开回调建
+`Personal Projects` 默认团队并回 `{id}`，复用 M121 的
+`NitrateOrganizationStore` 与默认团队 features。下一步接组织邀请与
+通知那批管理端写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

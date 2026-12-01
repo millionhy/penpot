@@ -19,6 +19,7 @@ use rpc::commands::auth::{
 use rpc::commands::management::{
     ManagedProfile, ManagementCommands, ManagementStore, MemberTeamCount, TeamSummary,
 };
+use rpc::commands::nitrate::NitrateOrganizationStore;
 use rpc::commands::profile::{
     merge_profile_props, OwnedTeamParticipants, PasswordChange, PasswordChangedMail,
     ProfileSettingsStore, SubscriptionEditor,
@@ -40,6 +41,7 @@ const PASSWORD: &str = "Penpot-test-123!";
 const PROFILE: Uuid = Uuid::from_u128(1);
 const SESSION: Uuid = Uuid::from_u128(2);
 const PHOTO: Uuid = Uuid::from_u128(3);
+const ORGANIZATION: Uuid = Uuid::from_u128(4);
 
 fn profile() -> AuthProfile {
     AuthProfile {
@@ -270,6 +272,30 @@ impl ProfileSettingsStore for Store {
     }
 }
 
+#[async_trait::async_trait]
+impl NitrateOrganizationStore for Store {
+    async fn create_default_team(
+        &self,
+        profile_id: Uuid,
+        features: &[String],
+        now_ms: i64,
+    ) -> Result<Uuid, Cause> {
+        self.calls.lock().expect("calls").push(format!(
+            "default-team:{profile_id}:{now_ms}:{}",
+            features.join(",")
+        ));
+        Ok(TEAM)
+    }
+
+    async fn delete_team_external_invitations(
+        &self,
+        _team_id: Uuid,
+        _emails: &[String],
+    ) -> Result<(), Cause> {
+        unimplemented!("not used by the management tests")
+    }
+}
+
 fn app(air_gapped: bool) -> (Router, Arc<Store>) {
     app_with_shared_key(Some(SHARED_KEY), air_gapped)
 }
@@ -295,6 +321,8 @@ fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> (Router, A
         flags(air_gapped),
     )
     .with_profile_settings(store.clone(), 4096)
+    .with_organization(store.clone(), vec!["fdata/objects-map".to_owned()])
+    .with_clock(Arc::new(|| NOW))
     .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -797,6 +825,80 @@ async fn update_profile_props_requires_a_session() {
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(code(&body(response).await), Some("authentication-required"));
+}
+
+#[tokio::test]
+async fn notify_user_added_creates_the_default_team_without_a_session() {
+    let (router, store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "notify-user-added-to-organization",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([
+                (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+                (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+                (Value::kw("role"), Value::str("owner")),
+            ])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(body.get_kw("id").and_then(Value::as_uuid), Some(TEAM));
+    assert_eq!(
+        store.calls(),
+        vec![format!("default-team:{PROFILE}:{NOW}:fdata/objects-map")]
+    );
+}
+
+#[tokio::test]
+async fn notify_user_added_rejects_a_blank_role() {
+    let (router, store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "notify-user-added-to-organization",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([
+                (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+                (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+                (Value::kw("role"), Value::str("   ")),
+            ])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn notify_user_added_requires_the_closed_schema() {
+    let (router, store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "notify-user-added-to-organization",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([
+                (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+                (Value::kw("role"), Value::str("owner")),
+            ])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(store.calls().is_empty());
 }
 
 struct MissingProfiles;

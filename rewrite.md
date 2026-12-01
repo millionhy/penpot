@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.224 本轮（2026-12-01，第二百二十三批：backend-rust M126 管理端默认团队通知）
+
+- 目标：补 `notify-user-added-to-organization`，Nitrate 在用户加入组织
+  后回调 Penpot 建默认团队。
+- 行为：公开命令（`::rpc/auth false`），封闭参数
+  `profile-id`/`organization-id`/`role`；`role` 按 `::sm/text` 要求
+  非空，但命令本身不使用。调用
+  `teams/create-default-organization-team` 的 Rust 实现建
+  `Personal Projects` 默认团队（owner 关系 + `Drafts` 项目），回
+  `{id team-id}`。Clojure 端 `db/tx-run!` 返回
+  `create-default-organization-team` 的 `select-keys`，所以是 200
+  带体，不是 204。
+- 公共件：`ManagementCommands` 增可选 `NitrateOrganizationStore` 与
+  默认团队 features，由 `with_organization(...)` 打开；server 复用
+  `PgTeamStore` 与 `default_organization_team_features(config)`。
+- 测试：rpc 21 条（新增 200 建队、空白 `role` 400、缺
+  `organization-id` 400 三条）；workspace 1230 passed + 80 ignored；
+  fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：`quotes/check!` 团队配额未接；未在真实 Nitrate 回放；未跑
+  live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.223 本轮（2026-12-01，第二百二十二批：backend-rust M125 管理端 props 写入）
 
 - 目标：补管理端 `update-profile-props`，写当前会话资料的 props。

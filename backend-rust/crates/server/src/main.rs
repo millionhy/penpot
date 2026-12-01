@@ -531,6 +531,10 @@ fn register_management_commands(
         Arc::new(PgProfileSettingsStore::new(database.clone())),
         props_max_size,
     )
+    .with_organization(
+        Arc::new(PgTeamStore::new(database.clone())),
+        default_organization_team_features(config),
+    )
     .register(registry);
 }
 

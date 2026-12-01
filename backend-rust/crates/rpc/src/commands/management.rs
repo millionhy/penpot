@@ -1,4 +1,4 @@
-//! Management API commands (M122, M123, M124).
+//! Management API commands (M122-M126).
 //!
 //! Ports the first read commands of `app.rpc.management.nitrate`:
 //! `authenticate`, `get-profile-by-id`, `get-profile-by-email` and
@@ -21,7 +21,9 @@ use transit::{Map, Value};
 use uuid::Uuid;
 
 use super::{authentication_required, not_found, params_validation};
+use crate::auth::Clock;
 use crate::commands::auth::{filter_props, AuthProfile, ProfileStore};
+use crate::commands::nitrate::NitrateOrganizationStore;
 use crate::commands::profile::{validate_props, ProfileSettingsStore, DEFAULT_PROPS_MAX_SIZE};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -83,6 +85,9 @@ pub struct ManagementCommands {
     store: Arc<dyn ManagementStore>,
     settings: Option<Arc<dyn ProfileSettingsStore>>,
     props_max_size: usize,
+    organizations: Option<Arc<dyn NitrateOrganizationStore>>,
+    default_team_features: Vec<String>,
+    clock: Clock,
     public_uri: String,
     flags: FlagSet,
 }
@@ -100,6 +105,9 @@ impl ManagementCommands {
             store,
             settings: None,
             props_max_size: DEFAULT_PROPS_MAX_SIZE,
+            organizations: None,
+            default_team_features: Vec::new(),
+            clock: Arc::new(system_now_ms),
             public_uri: public_uri.into(),
             flags,
         }
@@ -115,6 +123,25 @@ impl ManagementCommands {
     ) -> Self {
         self.settings = Some(settings);
         self.props_max_size = props_max_size;
+        self
+    }
+
+    /// Enable `notify-user-added-to-organization`, which creates the
+    /// caller's default team inside an organization.
+    #[must_use]
+    pub fn with_organization(
+        mut self,
+        organizations: Arc<dyn NitrateOrganizationStore>,
+        default_team_features: Vec<String>,
+    ) -> Self {
+        self.organizations = Some(organizations);
+        self.default_team_features = default_team_features;
+        self
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -236,6 +263,27 @@ impl ManagementCommands {
                 )])),
             );
         }
+
+        if let Some(organizations) = self.organizations.clone() {
+            let features = self.default_team_features.clone();
+            let clock = Arc::clone(&self.clock);
+            registry.register(
+                Command::new("notify-user-added-to-organization", move |ctx| {
+                    notify_user_added_to_organization(
+                        Arc::clone(&organizations),
+                        features.clone(),
+                        clock(),
+                        ctx,
+                    )
+                })
+                .public()
+                .params(ParamSchema::new([
+                    ParamSpec::required("profile-id", ParamKind::Uuid),
+                    ParamSpec::required("organization-id", ParamKind::Uuid),
+                    ParamSpec::required("role", ParamKind::Str),
+                ])),
+            );
+        }
     }
 }
 
@@ -337,6 +385,54 @@ fn update_profile_props(
             .await?;
         Ok(CommandResult::ok(filter_props(&props)))
     })
+}
+
+/// `db/tx-run!` of `teams/create-default-organization-team`: the response
+/// is the new team id, not an empty body.
+fn notify_user_added_to_organization(
+    store: Arc<dyn NitrateOrganizationStore>,
+    features: Vec<String>,
+    now_ms: i64,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx
+            .param("profile-id")
+            .and_then(Value::as_uuid)
+            .ok_or_else(params_validation)?;
+        // Part of the closed schema; the default team itself does not store it.
+        ctx.param("organization-id")
+            .and_then(Value::as_uuid)
+            .ok_or_else(params_validation)?;
+        non_blank(&ctx, "role")?;
+        let team_id = store
+            .create_default_team(profile_id, &features, now_ms)
+            .await?;
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("id"),
+            Value::Uuid(team_id),
+        )])))
+    })
+}
+
+/// `::sm/text`: a trimmed, non-blank string.
+fn non_blank(ctx: &CommandContext, name: &str) -> Result<String, Cause> {
+    let Some(raw) = ctx.param(name).and_then(Value::as_str) else {
+        return Err(params_validation());
+    };
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err(params_validation());
+    }
+    Ok(value.to_owned())
+}
+
+fn system_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 fn get_teams_summary(store: Arc<dyn ManagementStore>, ctx: CommandContext) -> HandlerFuture {
