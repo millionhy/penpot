@@ -2466,6 +2466,7 @@ fn bulk_create_profiles(
                             &version,
                         ),
                         is_active: true,
+                        backend: "penpot".to_owned(),
                     },
                     now_ms,
                 )

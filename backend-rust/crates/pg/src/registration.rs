@@ -170,7 +170,7 @@ impl RegistrationStore for PgRegistrationStore {
             .bind(&profile.email)
             .bind(&profile.fullname)
             .bind(&profile.password_hash)
-            .bind("penpot")
+            .bind(&profile.backend)
             .bind(transit::encode_verbose(&profile.props))
             .bind(profile.is_active)
             .execute(&mut *tx)

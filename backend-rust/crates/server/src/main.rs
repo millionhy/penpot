@@ -55,6 +55,8 @@ use rpc::commands::files::{
 };
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
+use rpc::commands::ldap_login::LdapProvider;
+use rpc::commands::ldap_login::{LdapClientProvider, LdapLoginCommands};
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
 use rpc::commands::management::{ManagementCommands, OrganizationLogoStore, TempfileStore};
 use rpc::commands::nitrate::{
@@ -156,9 +158,26 @@ async fn run() -> Result<(), Box<dyn Error>> {
         sessions: Arc::new(PgSessionCreator::new(database.clone())),
         token: token.clone(),
         cookie: cookie.clone(),
-        admins,
+        admins: admins.clone(),
         login_enabled: flags.contains("login") || flags.contains("login-with-password"),
-        lockout: account_lockout,
+        lockout: account_lockout.clone(),
+    }
+    .register(&mut registry);
+
+    LdapLoginCommands {
+        profiles: profiles.clone(),
+        sessions: Arc::new(PgSessionCreator::new(database.clone())),
+        token: token.clone(),
+        cookie: cookie.clone(),
+        admins: admins.clone(),
+        lockout: account_lockout.clone(),
+        registration: Arc::new(PgRegistrationStore::new(
+            database.clone(),
+            team_features(&config),
+        )),
+        provider: ldap_provider(&config, flags),
+        queue: format!("{}:default", config.tenant()),
+        version: registration_options(&config).version,
     }
     .register(&mut registry);
 
@@ -819,6 +838,62 @@ fn deletion_delay(config: &Config) -> std::time::Duration {
     config
         .duration("deletion-delay")
         .unwrap_or_else(|| std::time::Duration::from_hours(24 * 7))
+}
+
+/// `ldap-*` keys. The provider connects per login, so a broken directory
+/// only fails that login, not server startup.
+fn ldap_provider(config: &Config, flags: &config::FlagSet) -> Option<Arc<dyn LdapProvider>> {
+    // `app.auth.ldap/provider` is nil unless the flag is on, and the
+    // command then answers `ldap-not-initialized`.
+    if !flags.contains("login-with-ldap") {
+        return None;
+    }
+    let host = config.str("ldap-host")?.to_owned();
+    let bind_dn = config.str("ldap-bind-dn").unwrap_or_default().to_owned();
+    let bind_password = config
+        .str("ldap-bind-password")
+        .unwrap_or_default()
+        .to_owned();
+    if bind_dn.is_empty() || bind_password.is_empty() {
+        tracing::warn!("ldap host is set without bind credentials; provider disabled");
+        return None;
+    }
+    // `app.auth.ldap/try-connectivity` also requires an explicit port.
+    let Some(port) = config
+        .i64("ldap-port")
+        .and_then(|port| u16::try_from(port).ok())
+    else {
+        tracing::warn!("ldap provider needs a valid port; provider disabled");
+        return None;
+    };
+    let defaults = ldap::LdapConfig::default();
+    Some(Arc::new(LdapClientProvider::new(ldap::LdapClient::new(
+        ldap::LdapConfig {
+            host,
+            port,
+            bind_dn,
+            bind_password,
+            base_dn: config.str("ldap-base-dn").unwrap_or_default().to_owned(),
+            query: config
+                .str("ldap-user-query")
+                .unwrap_or(&defaults.query)
+                .to_owned(),
+            attrs_username: config
+                .str("ldap-attrs-username")
+                .unwrap_or(&defaults.attrs_username)
+                .to_owned(),
+            attrs_email: config
+                .str("ldap-attrs-email")
+                .unwrap_or(&defaults.attrs_email)
+                .to_owned(),
+            attrs_fullname: config
+                .str("ldap-attrs-fullname")
+                .unwrap_or(&defaults.attrs_fullname)
+                .to_owned(),
+            ssl: config.bool("ldap-ssl").unwrap_or(false),
+            starttls: config.bool("ldap-starttls").unwrap_or(false),
+        },
+    ))))
 }
 
 async fn login_lockout(

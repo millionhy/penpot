@@ -17,6 +17,7 @@ pub mod file_create;
 pub mod files;
 pub mod fonts;
 pub mod invitations;
+pub mod ldap_login;
 pub mod libraries;
 pub mod management;
 pub mod media_refs;

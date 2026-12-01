@@ -278,49 +278,10 @@ impl AuthCommands {
                 return Err(wrong_credentials());
             }
 
-            let invitation = invitation_member(&token, &ctx)?;
-
-            let user_agent = ctx
-                .headers
-                .get(axum::http::header::USER_AGENT)
-                .and_then(|value| value.to_str().ok());
-            let created = sessions.create_session(profile.id, user_agent).await?;
             if let Some(lockout) = &lockout {
                 lockout.clear(profile.id).await;
             }
-
-            let identity = SessionIdentity {
-                id: created.id,
-                profile_id: profile.id,
-                created_at_ms: Some(created.created_at_ms),
-                modified_at_ms: created.modified_at_ms,
-                sso_provider_id: None,
-                sso_session_id: None,
-            };
-            let claims = SessionClaims::for_session(&identity, cookie.absolute_max_age);
-            let encoded = token
-                .encode_at(&claims, created.modified_at_ms)
-                .map_err(|_| internal("token-encoding"))?;
-            let set_cookie = cookie
-                .assign(&encoded, created.modified_at_ms)
-                .to_header_value()
-                .map_err(|_| internal("cookie-rendering"))?;
-
-            let body = match invitation {
-                Some((raw, Some(member_id))) if member_id == profile.id => {
-                    Value::map([(Value::kw("invitation-token"), Value::str(raw))])
-                }
-                _ => {
-                    let mut body = profile_map(&profile);
-                    body.insert(
-                        Value::kw("is-admin"),
-                        Value::Bool(admins.contains(&profile.email)),
-                    );
-                    Value::Map(body)
-                }
-            };
-
-            Ok(CommandResult::ok(body).with_header("set-cookie", set_cookie))
+            complete_login(&token, &cookie, sessions.as_ref(), &admins, &profile, &ctx).await
         })
     }
 
@@ -351,6 +312,58 @@ fn login_params() -> ParamSchema {
     ])
 }
 
+/// Create the session, set the cookie and build the `login-with-password`
+/// body. Shared with `login-with-ldap`.
+pub(crate) async fn complete_login(
+    token: &Token,
+    cookie: &CookiePolicy,
+    sessions: &dyn SessionCreator,
+    admins: &BTreeSet<String>,
+    profile: &AuthProfile,
+    ctx: &CommandContext,
+) -> Result<CommandResult, Cause> {
+    let invitation = invitation_member(token, ctx)?;
+
+    let user_agent = ctx
+        .headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let created = sessions.create_session(profile.id, user_agent).await?;
+
+    let identity = SessionIdentity {
+        id: created.id,
+        profile_id: profile.id,
+        created_at_ms: Some(created.created_at_ms),
+        modified_at_ms: created.modified_at_ms,
+        sso_provider_id: None,
+        sso_session_id: None,
+    };
+    let claims = SessionClaims::for_session(&identity, cookie.absolute_max_age);
+    let encoded = token
+        .encode_at(&claims, created.modified_at_ms)
+        .map_err(|_| internal("token-encoding"))?;
+    let set_cookie = cookie
+        .assign(&encoded, created.modified_at_ms)
+        .to_header_value()
+        .map_err(|_| internal("cookie-rendering"))?;
+
+    let body = match invitation {
+        Some((raw, Some(member_id))) if member_id == profile.id => {
+            Value::map([(Value::kw("invitation-token"), Value::str(raw))])
+        }
+        _ => {
+            let mut body = profile_map(profile);
+            body.insert(
+                Value::kw("is-admin"),
+                Value::Bool(admins.contains(&profile.email)),
+            );
+            Value::Map(body)
+        }
+    };
+
+    Ok(CommandResult::ok(body).with_header("set-cookie", set_cookie))
+}
+
 /// The `invitation-token` parameter, when the caller sent one.
 ///
 /// Returns the raw token and its optional `member-id`. An invalid or expired
@@ -375,7 +388,7 @@ fn invitation_member(
     Ok(Some((raw.to_owned(), member_id)))
 }
 
-fn string_param(ctx: &CommandContext, name: &str) -> Result<String, Cause> {
+pub(crate) fn string_param(ctx: &CommandContext, name: &str) -> Result<String, Cause> {
     ctx.param(name)
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -465,7 +478,7 @@ pub(crate) fn filter_props(props: &Value) -> Value {
     )
 }
 
-fn wrong_credentials() -> Cause {
+pub(crate) fn wrong_credentials() -> Cause {
     cause("validation", "wrong-credentials", None)
 }
 
@@ -484,7 +497,7 @@ fn account_locked(ttl: Option<i64>) -> Cause {
     Cause::error(Value::map(entries))
 }
 
-async fn lockout_gate(
+pub(crate) async fn lockout_gate(
     lockout: Option<&Arc<dyn LoginLockout>>,
     profile_id: Uuid,
 ) -> Result<(), Cause> {
@@ -497,7 +510,7 @@ async fn lockout_gate(
     Ok(())
 }
 
-async fn lockout_failure(
+pub(crate) async fn lockout_failure(
     lockout: Option<&Arc<dyn LoginLockout>>,
     profile_id: Uuid,
 ) -> Result<(), Cause> {
@@ -522,7 +535,7 @@ fn cause(kind: &str, code: &str, hint: Option<&str>) -> Cause {
     Cause::error(Value::map(entries))
 }
 
-fn cause_with_hint(kind: &str, code: &str, hint: &str) -> Cause {
+pub(crate) fn cause_with_hint(kind: &str, code: &str, hint: &str) -> Cause {
     cause(kind, code, Some(hint))
 }
 

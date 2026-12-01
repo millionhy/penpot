@@ -1651,6 +1651,13 @@ M143 补了 `create-font-variant`：逐个组装 `uploads` 里的上传会话，
 M144 补了 `crates/ldap`：明文/LDAPS/StartTLS 连接、BER 编解码、
 bind/search 与过滤子集，先服务账号 bind、检索、再按条目 DN 认证。
 下一步把 `login-with-ldap` 接到 `AuthCommands`，再回 binfile。
+M145 补了 `login-with-ldap`：11 个 `ldap-*` 配置键解码；provider 只在
+flag 打开且 host 与 bind 凭证齐全时建立，否则回
+`ldap-not-initialized`。流程按输入邮箱查资料做锁定门，目录拒绝记失败，
+应答缺属性回 `wrong-ldap-response`。认证通过后按目录邮箱取资料，缺行
+走注册事务建 `auth-backend = ldap` 的激活资料（默认团队与 `Drafts`
+同事务），props 用 `create-profile` 默认值，最后复用密码登录的
+session/cookie 应答。下一步转 `export-binfile`。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

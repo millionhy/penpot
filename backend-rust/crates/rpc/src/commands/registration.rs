@@ -96,6 +96,8 @@ pub struct NewProfile {
     pub password_hash: String,
     pub props: Value,
     pub is_active: bool,
+    /// `profile.auth_backend`: `penpot` or `ldap`.
+    pub backend: String,
 }
 
 /// The profile reads and the registration transaction.
@@ -446,6 +448,7 @@ impl RegistrationCommands {
                     password_hash: hash,
                     props,
                     is_active,
+                    backend: "penpot".to_owned(),
                 },
                 invitation.clone(),
                 mail,

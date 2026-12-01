@@ -6031,6 +6031,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.243 本轮（2026-12-01，第二百四十二批：backend-rust M145 LDAP 登录命令）
+
+- 目标：把 `login-with-ldap` 接进 RPC 注册表，并补齐 `ldap-*` 配置解码。
+- 配置：11 个 `ldap-*` 键从待接入表提升为已知键；`ldap-ssl`/
+  `ldap-starttls` 默认 false，查询与三个属性名取 `app.auth.ldap` 的
+  默认值；`ldap-port` 无默认，缺省时 provider 不启用，与
+  `try-connectivity` 的必填判断一致。
+- 命令：公开命令，参数 `email`、`password` 与可选
+  `invitation-token`。provider 只在 `login-with-ldap` flag 打开且
+  host 与 bind 凭证齐全时建立，否则回 `restriction/ldap-not-initialized`。
+- 流程：先按输入邮箱查 profile 做锁定门；目录拒绝时记录失败，阈值
+  命中回 `rate-limit/account-locked`；目录应答缺属性回
+  `restriction/wrong-ldap-response`。认证通过后按目录邮箱查 profile，
+  缺行走注册事务建 `auth-backend = ldap`、已激活、密码占位 `!` 的资料
+  （默认团队与 `Drafts` 同事务写入），props 与 `create-profile` 默认值
+  一致；随后清锁定计数并复用密码登录的 session/cookie 应答。
+- 测试：`ldap_login` 6 条（既有资料、首登建号、密码被拒、provider
+  未配置、目录邮箱决定身份、默认 props）；workspace 1316 passed + 81
+  ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：属性 option、分页、referral、SASL 未做；
+  `wrong-ldap-response` 不带 `::sm/explain`；邀请 token 按密码登录现有
+  实现原样回传，不重新签发。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.242 本轮（2026-12-01，第二百四十一批：backend-rust M144 LDAP 客户端）
 
 - 目标：新增 `crates/ldap`，为 `login-with-ldap` 打底。

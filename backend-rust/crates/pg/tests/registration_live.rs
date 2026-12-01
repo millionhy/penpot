@@ -297,6 +297,7 @@ impl Fixture {
             password_hash: "!".to_owned(),
             props: Value::map([(Value::kw("release-notes-viewed"), Value::str("0.0"))]),
             is_active: false,
+            backend: "penpot".to_owned(),
         }
     }
 

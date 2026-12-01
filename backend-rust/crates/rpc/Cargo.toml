@@ -18,6 +18,7 @@ errors = { path = "../errors" }
 fdata = { path = "../fdata" }
 httpclient = { path = "../httpclient" }
 image.workspace = true
+ldap = { path = "../ldap" }
 mailer = { path = "../mailer" }
 password = { path = "../password" }
 quick-xml.workspace = true

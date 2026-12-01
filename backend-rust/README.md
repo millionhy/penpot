@@ -490,7 +490,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M144 已有：`crates/ldap`。明文、LDAPS 与 StartTLS 三条连接路径，
   自写 BER 覆盖 bind/search/extended，过滤支持 `&`、`|`、`!`、`=`、
   `=*` 子集并按 RFC 4515 转义。先服务账号 bind、再检索、最后以条目
-  DN 与用户密码 bind。`login-with-ldap` 命令与自动建号尚未接线。
+  DN 与用户密码 bind。命令接线见 M145。
+- M145 已有：`login-with-ldap`。11 个 `ldap-*` 键已解码；provider 只在
+  flag 打开且 host 与 bind 凭证齐全时建立。先按输入邮箱做锁定门，
+  目录拒绝记失败并回 `wrong-credentials`，应答缺属性回
+  `wrong-ldap-response`；认证通过后按目录邮箱取或建资料（`auth-backend
+  = ldap`、激活、密码占位 `!`、`create-profile` 默认 props），复用
+  密码登录的 session/cookie 应答。`ldap_login` 6 条；workspace
+  1316 passed + 81 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
