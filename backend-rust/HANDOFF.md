@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.267 为 M169 图形增删；§7.266 为 M168 页面变更处理器 |
+| 最新记录 | §7.268 为 M170 图形属性变更；§7.267 为 M169 图形增删 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -238,6 +238,8 @@
 | 阶段 B（M168） | **M168 ✅（2026-12-02）**：页面变更处理器。新增 `crates/changes`（`process_changes` / `process_changes_at`），覆盖 comment-thread-position、guide/flow/default-grid、page 增删改移、plugin-data 与 color/media/typography 集合；未移植类型回 `validation/invalid-change`。`add-page` 空页与 `create-file` 共用 `changes::make_empty_page`；`mov-page` 复刻 `d/insert-at-index` 的 split-at 语义；`set-plugin-data` 保留空 namespace；颜色/字体写 `:modified-at`。config 补 `NO_TEAM_INHERITABLE_FEATURES`。changes 13 条新测试；记录见 `rewrite.md` §7.266。已知偏差：shape 族仍回 `invalid-change`，未与 Clojure 做字节 diff |
 
 | 阶段 B（M169） | **M169 ✅（2026-12-02）**：`:add-obj` 与 `:del-obj`。容器按 page-id / component-id 路由；`ctst/add-shape` 的 parent/frame 回退 root、index 插入、重复 id 幂等、copy 父级清 `remote-synced`；`ctst/delete-shape` 递归删子孙并清理父级 `:shapes`，未知 id 静默。changes 18 条（新增 5 条）；记录见 `rewrite.md` §7.267。已知偏差：`:mod-obj` 等其余 shape 变更未移植 |
+
+| 阶段 B（M170） | **M170 ✅（2026-12-02）**：`:mod-obj`。operations 覆盖 `set`/`assign`/`set-touched`/`set-remote-synced`，未知操作回 `operation-not-implemented`。`ctn/set-shape-attr` 的同步组表、几何 1px 与数值 0.001 容差、copy 的 `:touched`/`remote-synced` 规则、文本 content diff 与 applied-tokens 分组均已移植。changes 25 条（新增 7 条）；记录见 `rewrite.md` §7.268。已知偏差：`::touched` metadata 第二遍未移植、token 键用前后并集代替白名单 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

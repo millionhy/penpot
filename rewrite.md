@@ -6031,6 +6031,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.268 本轮（2026-12-02，第二百六十七批：backend-rust M170 图形属性变更）
+
+- 目标：补 `:mod-obj` 与它的 operations。
+- 操作：`:set`（`attr`/`val`）、`:assign`（跳过 `:type` 与未变值后
+  逐项走 `:set`）、`:set-touched`、`:set-remote-synced`；未知操作回
+  `not-implemented/operation-not-implemented`，带 `:context.type`。
+- `ctn/set-shape-attr`：按 `component.cljc` 的 `sync-attrs` 完整表
+  解析同步组（`:content` 按 path/text 分流）；几何组用 1 像素容差
+  （`width`/`height` 除外），其它属性 0.001；`position-data` 与
+  `ignore-touched` 跳过标记；copy（有 `:shape-ref`）且命中组时写入
+  `:touched` 集合并删 `:remote-synced`；`ignore-geometry` 只抑制几何组。
+- 文本：`cttx/get-diff-type` 的递归比较已移植，区分
+  `text-content-text` / `text-content-attribute` /
+  `text-content-structure`；属性比较只看 text node 属性，默认值与空值
+  视为相等，数值按 0.001 容差。
+- tokens：`:applied-tokens` 的变更按前后 map 的差异求同步组，
+  `fill`→`fills`、`stroke-*`→`strokes`，文本形状的排版类 token 追加
+  `content-group` 与 `text-content-attribute`。
+- 测试：changes 25 条（新增 7 条：set/清空、assign 去重、touched 与
+  remote-synced 依赖 copy、几何容差、文本 diff、tokens、未知操作）。
+- 已知偏差：参考的 `::touched` metadata 第二遍处理未移植（本端没有
+  消费方）；`applied-tokens` 用前后键并集代替 `ctt/all-keys` 白名单。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.267 本轮（2026-12-02，第二百六十六批：backend-rust M169 图形增删）
 
 - 目标：接上 shape 族的前两条：`:add-obj` 与 `:del-obj`。

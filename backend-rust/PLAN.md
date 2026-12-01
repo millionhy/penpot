@@ -1712,7 +1712,10 @@ plugin-data、color/media/typography），未移植类型回
 M169 补 shape 族前两条：`:add-obj` 复刻 `ctst/add-shape`（父/画板
 回退 root、index 插入、重复 id 幂等、copy 父级清 `remote-synced`），
 `:del-obj` 复刻 `ctst/delete-shape`（递归删子孙、清父级引用）。
-下一步补 `:mod-obj` 的 operations，再落 `:mov-objects` 等、PG 存储与命令注册。
+M170 补 `:mod-obj`：`:set`/`:assign`/`:set-touched`/`:set-remote-synced`，
+`ctn/set-shape-attr` 的同步组表、几何与数值容差、文本 content diff 与
+applied-tokens 分组都已移植。下一步补 `:mov-objects`/`:reg-objects`/
+`:reorder-children`，再落 PG 存储与命令注册。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

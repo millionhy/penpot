@@ -6,6 +6,8 @@
 //! same dispatcher but get their own milestone; anything not ported yet is a
 //! controlled `validation/invalid-change` instead of silently landing.
 
+use std::collections::BTreeSet;
+
 use errors::Cause;
 use transit::{Map, Value};
 use uuid::Uuid;
@@ -72,6 +74,7 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
         "del-page" => del_page(data, change),
         "mov-page" => mov_page(data, change),
         "add-obj" => add_obj(data, change),
+        "mod-obj" => mod_obj(data, change),
         "del-obj" => del_obj(data, change),
         "add-color" => add_color(data, change, timestamp_ms),
         "mod-color" => mod_color(data, change, timestamp_ms),
@@ -446,6 +449,476 @@ fn del_obj(data: &mut Value, change: &Value) -> Result<(), Cause> {
     });
     Ok(())
 }
+
+/// `:mod-obj`: run the operation list over one shape in place.
+fn mod_obj(data: &mut Value, change: &Value) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let operations: Vec<Value> = change
+        .get_kw("operations")
+        .and_then(Value::items)
+        .unwrap_or_default()
+        .into_iter()
+        .cloned()
+        .collect();
+    let mut failure: Option<Cause> = None;
+    with_container(data, change, |container| {
+        let Some(Value::Map(mut objects)) = take(container, "objects") else {
+            return;
+        };
+        let Some(mut shape) = objects.remove(&Value::Uuid(id)) else {
+            container.insert(kw("objects"), Value::Map(objects));
+            return;
+        };
+        if let Value::Map(map) = &mut shape {
+            for operation in &operations {
+                if let Err(cause) = apply_operation(map, operation) {
+                    failure = Some(cause);
+                    break;
+                }
+            }
+        }
+        objects.insert(Value::Uuid(id), shape);
+        container.insert(kw("objects"), Value::Map(objects));
+    });
+    match failure {
+        Some(cause) => Err(cause),
+        None => Ok(()),
+    }
+}
+
+fn apply_operation(shape: &mut Map, operation: &Value) -> Result<(), Cause> {
+    let kind = operation
+        .get_kw("type")
+        .and_then(Value::as_keyword)
+        .ok_or_else(|| invalid_change("operation without a :type"))?;
+    let ignore_touched = is_true(operation.get_kw("ignore-touched"));
+    let ignore_geometry = is_true(operation.get_kw("ignore-geometry"));
+    match kind {
+        "assign" => {
+            let Some(Value::Map(value)) = operation.get_kw("value") else {
+                return Err(invalid_change("assign operation without a :value map"));
+            };
+            for (key, val) in value.iter() {
+                let Some(attr) = key.as_keyword() else {
+                    continue;
+                };
+                if attr == "type" {
+                    continue;
+                }
+                if shape.get(key) == Some(val) {
+                    continue;
+                }
+                set_shape_attr(shape, attr, val, ignore_touched, ignore_geometry);
+            }
+            Ok(())
+        }
+        "set" => {
+            let attr = operation
+                .get_kw("attr")
+                .and_then(Value::as_keyword)
+                .ok_or_else(|| invalid_change("set operation without a :attr"))?;
+            let Some(val) = operation.get_kw("val") else {
+                return Err(invalid_change("set operation without a :val"));
+            };
+            set_shape_attr(shape, attr, val, ignore_touched, ignore_geometry);
+            Ok(())
+        }
+        "set-touched" => {
+            let touched = operation.get_kw("touched");
+            let in_copy = shape.get_kw("shape-ref").is_some();
+            let empty = match touched {
+                Some(Value::Set(set) | Value::OrderedSet(set)) => set.is_empty(),
+                Some(Value::Nil) | None => true,
+                Some(_) => false,
+            };
+            if !in_copy || empty {
+                shape.remove(&kw("touched"));
+            } else if let Some(touched) = touched {
+                shape.insert(kw("touched"), touched.clone());
+            }
+            Ok(())
+        }
+        "set-remote-synced" => {
+            let remote_synced = is_true(operation.get_kw("remote-synced"));
+            if shape.get_kw("shape-ref").is_some() && remote_synced {
+                shape.insert(kw("remote-synced"), Value::Bool(true));
+            } else {
+                shape.remove(&kw("remote-synced"));
+            }
+            Ok(())
+        }
+        other => Err(Cause::error(Value::map([
+            (kw("type"), kw("not-implemented")),
+            (kw("code"), kw("operation-not-implemented")),
+            (
+                kw("context"),
+                Value::map([(kw("type"), Value::kw(other.to_owned()))]),
+            ),
+        ]))),
+    }
+}
+
+/// `ctn/set-shape-attr`: write one attribute and mark the sync group on
+/// component copies. The reference also annotates the shape value with a
+/// `::touched` meta flag for its second processing pass; this port does not
+/// run that pass, so the flag has no consumer here.
+fn set_shape_attr(
+    shape: &mut Map,
+    attr: &str,
+    val: &Value,
+    ignore_touched: bool,
+    ignore_geometry: bool,
+) {
+    let shape_type = shape.get_kw("type").and_then(Value::as_keyword);
+    let group = sync_group(shape_type, attr);
+    let current = shape.get_kw(attr).cloned();
+    let ignore = ignore_touched || attr == "position-data";
+    let geometry_group = matches!(group, Some("geometry-group"))
+        || (matches!(group, Some("content-group")) && shape_type == Some("path"));
+    let is_geometry = geometry_group && attr != "width" && attr != "height";
+    let in_copy = shape.get_kw("shape-ref").is_some();
+    let precision = if is_geometry { 1.0 } else { 0.001 };
+    let equal = close_attrs(attr, val, current.as_ref(), precision);
+
+    let mut groups: BTreeSet<&'static str> = BTreeSet::new();
+    if attr == "applied-tokens" {
+        groups.extend(token_groups(shape, val));
+    }
+    if let Some(group) = group {
+        if !equal {
+            groups.insert(group);
+            if shape_type == Some("text") && attr == "content" {
+                if let Some(current) = current.as_ref() {
+                    groups.extend(text_diff_type(current, val));
+                }
+            }
+        }
+    }
+
+    if in_copy && !groups.is_empty() && !ignore && (!ignore_geometry || !is_geometry) {
+        add_touched_groups(shape, &groups);
+        shape.remove(&kw("remote-synced"));
+    }
+
+    if val.is_nil() {
+        shape.remove(&kw(attr));
+    } else {
+        shape.insert(kw(attr), val.clone());
+    }
+}
+
+fn add_touched_groups(shape: &mut Map, groups: &BTreeSet<&'static str>) {
+    let mut touched = match shape.remove(&kw("touched")) {
+        Some(Value::Set(set) | Value::OrderedSet(set)) => set,
+        _ => transit::Set::default(),
+    };
+    for group in groups {
+        touched.insert(Value::kw((*group).to_owned()));
+    }
+    shape.insert(kw("touched"), Value::Set(touched));
+}
+
+/// `gsh/close-attrs?`: numeric attributes compare with a tolerance, the
+/// structured geometry attributes compare field by field, everything else
+/// uses equality.
+fn close_attrs(attr: &str, val1: &Value, val2: Option<&Value>, precision: f64) -> bool {
+    let numeric = matches!(val1, Value::Integer(_) | Value::Double(_))
+        && matches!(val2, Some(Value::Integer(_) | Value::Double(_)));
+    if numeric {
+        return close_numbers(Some(val1), val2, precision);
+    }
+    match attr {
+        "selrect" => ["x", "y", "x1", "y1", "x2", "y2", "width", "height"]
+            .iter()
+            .all(|key| {
+                close_numbers(
+                    val1.get_kw(key),
+                    val2.and_then(|value| value.get_kw(key)),
+                    precision,
+                )
+            }),
+        "points" | "position-data" => {
+            let left = val1.items().unwrap_or_default();
+            let right = val2.and_then(Value::items).unwrap_or_default();
+            left.iter().zip(right.iter()).all(|(a, b)| {
+                close_numbers(a.get_kw("x"), b.get_kw("x"), precision)
+                    && close_numbers(a.get_kw("y"), b.get_kw("y"), precision)
+            })
+        }
+        _ => val2 == Some(val1),
+    }
+}
+
+fn close_numbers(a: Option<&Value>, b: Option<&Value>, precision: f64) -> bool {
+    match (a.and_then(Value::as_f64), b.and_then(Value::as_f64)) {
+        (Some(a), Some(b)) => (a - b).abs() < precision,
+        _ => false,
+    }
+}
+
+/// `ctk/resolve-sync-group`.
+fn sync_group(shape_type: Option<&str>, attr: &str) -> Option<&'static str> {
+    Some(match attr {
+        "content" => match shape_type {
+            Some("path") => "geometry-group",
+            Some("text") => "content-group",
+            _ => return None,
+        },
+        "name" => "name-group",
+        "fills" | "hide-fill-on-export" | "fill-color" | "fill-opacity" => "fill-group",
+        "position-data" | "bool-type" | "bool-content" => "content-group",
+        "hidden" => "visibility-group",
+        "blocked" => "modifiable-group",
+        "grow-type" | "font-family" | "font-size" | "font-style" | "font-weight" => {
+            "text-font-group"
+        }
+        "letter-spacing" | "line-height" | "text-align" => "text-display-group",
+        "strokes" | "stroke-width" => "stroke-group",
+        "r1" | "r2" | "r3" | "r4" => "radius-group",
+        "type" | "selrect" | "points" | "locked" | "proportion" | "proportion-lock" | "x" | "y"
+        | "width" | "height" | "rotation" | "transform" | "transform-inverse" => "geometry-group",
+        "opacity" | "blend-mode" => "layer-effects-group",
+        "shadow" => "shadow-group",
+        "blur" | "background-blur" => "blur-group",
+        "masked-group" => "mask-group",
+        "constraints-h" | "constraints-v" | "fixed-scroll" => "constraints-group",
+        "exports" => "exports-group",
+        "grids" => "grids-group",
+        "show-content" => "show-content",
+        "layout" => "layout-container",
+        "layout-align-content" => "layout-align-content",
+        "layout-align-items" => "layout-align-items",
+        "layout-flex-dir" => "layout-flex-dir",
+        "layout-gap" | "layout-gap-type" => "layout-gap",
+        "layout-justify-content" => "layout-justify-content",
+        "layout-justify-items" => "layout-justify-items",
+        "layout-wrap-type" => "layout-wrap-type",
+        "layout-padding-type" | "layout-padding" => "layout-padding",
+        "layout-grid-dir" => "layout-grid-dir",
+        "layout-grid-rows" => "layout-grid-rows",
+        "layout-grid-columns" => "layout-grid-columns",
+        "layout-grid-cells" => "layout-grid-cells",
+        "layout-item-margin" => "layout-item-margin",
+        "layout-item-margin-type" => "layout-item-margin-type",
+        "layout-item-h-sizing" => "layout-item-h-sizing",
+        "layout-item-v-sizing" => "layout-item-v-sizing",
+        "layout-item-max-h" => "layout-item-max-h",
+        "layout-item-min-h" => "layout-item-min-h",
+        "layout-item-max-w" => "layout-item-max-w",
+        "layout-item-min-w" => "layout-item-min-w",
+        "layout-item-absolute" => "layout-item-absolute",
+        "layout-item-z-index" => "layout-item-z-index",
+        "layout-item-align-self" => "layout-item-align-self",
+        _ => return None,
+    })
+}
+
+/// `ctn/get-token-groups`: sync groups touched by a new `:applied-tokens`
+/// value. Only keys that actually changed count.
+fn token_groups(shape: &Map, new: &Value) -> BTreeSet<&'static str> {
+    let old = shape.get_kw("applied-tokens").and_then(Value::as_map);
+    let new = new.as_map();
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    for key in old
+        .into_iter()
+        .flat_map(Map::keys)
+        .chain(new.into_iter().flat_map(Map::keys))
+    {
+        let Some(attr) = key.as_keyword() else {
+            continue;
+        };
+        let before = old.and_then(|map| map.get(key));
+        let after = new.and_then(|map| map.get(key));
+        if before != after {
+            changed.insert(attr.to_owned());
+        }
+    }
+    let shape_type = shape.get_kw("type").and_then(Value::as_keyword);
+    let mut groups: BTreeSet<&'static str> = BTreeSet::new();
+    let mut text_content = false;
+    for attr in &changed {
+        text_content |= token_in_text_content(attr);
+        if let Some(group) = sync_group(shape_type, token_shape_attr(attr)) {
+            groups.insert(group);
+        }
+    }
+    if shape_type == Some("text") && !groups.is_empty() && text_content {
+        groups.insert("content-group");
+        groups.insert("text-content-attribute");
+    }
+    groups
+}
+
+fn token_shape_attr(attr: &str) -> &str {
+    match attr {
+        "fill" => "fills",
+        "stroke-color"
+        | "stroke-width"
+        | "stroke-width-top"
+        | "stroke-width-right"
+        | "stroke-width-bottom"
+        | "stroke-width-left" => "strokes",
+        other => other,
+    }
+}
+
+fn token_in_text_content(attr: &str) -> bool {
+    matches!(
+        attr,
+        "fill"
+            | "font-family"
+            | "font-size"
+            | "font-weight"
+            | "letter-spacing"
+            | "line-height"
+            | "text-case"
+            | "text-decoration"
+            | "typography"
+    )
+}
+
+/// `cttx/get-diff-type`: classify a text `:content` change.
+fn text_diff_type(a: &Value, b: &Value) -> BTreeSet<&'static str> {
+    let mut out = BTreeSet::new();
+    compare_text_content(a, b, &mut out);
+    out
+}
+
+fn compare_text_content(a: &Value, b: &Value, out: &mut BTreeSet<&'static str>) {
+    if a == b {
+        return;
+    }
+    match (a.as_map(), b.as_map()) {
+        (None, None) => {
+            // Two different non-map nodes: only vectors are expected here;
+            // the reference reports a structure change.
+            out.insert("text-content-structure");
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            out.insert("text-content-structure");
+        }
+        (Some(a), Some(b)) => {
+            for key in union_keys(a, b) {
+                if key == "key" {
+                    continue;
+                }
+                let before = a.get_kw(&key);
+                let after = b.get_kw(&key);
+                match key.as_str() {
+                    "children" => {
+                        let left = before.and_then(Value::items).unwrap_or_default();
+                        let right = after.and_then(Value::items).unwrap_or_default();
+                        if left.len() == right.len() {
+                            for (left, right) in left.iter().zip(right.iter()) {
+                                compare_text_content(left, right, out);
+                            }
+                        } else {
+                            out.insert("text-content-structure");
+                        }
+                    }
+                    "text" => {
+                        if before != after {
+                            out.insert("text-content-text");
+                        }
+                    }
+                    _ => {
+                        if compare_text_attr(&key, before, after) {
+                            out.insert("text-content-attribute");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn union_keys(a: &Map, b: &Map) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in a.keys().chain(b.keys()) {
+        if let Some(name) = key.as_keyword() {
+            if !keys.iter().any(|existing| existing == name) {
+                keys.push(name.to_owned());
+            }
+        }
+    }
+    keys
+}
+
+/// `cttx/compare-text-attr`: only text node attributes count, defaults and
+/// empty values are equal, and numeric text values compare with tolerance.
+fn compare_text_attr(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    if !TEXT_NODE_ATTRS.contains(&key) {
+        return false;
+    }
+    let default = default_text_attr(key);
+    let a = normalize_text_attr(a, default);
+    let b = normalize_text_attr(b, default);
+    if a == b {
+        return false;
+    }
+    match (
+        a.as_deref().and_then(parse_number),
+        b.as_deref().and_then(parse_number),
+    ) {
+        (Some(a), Some(b)) => (a - b).abs() >= 0.001,
+        _ => true,
+    }
+}
+
+fn normalize_text_attr(value: Option<&Value>, default: Option<&str>) -> Option<String> {
+    let value = value?;
+    let text = match value {
+        Value::Integer(_) | Value::Double(_) => Some(value.as_f64()?.to_string()),
+        Value::Str(text) => Some(text.clone()),
+        Value::Nil => None,
+        Value::List(items) | Value::Array(items) if items.is_empty() => None,
+        _ => Some(format!("{value:?}")),
+    }?;
+    if text.is_empty() || Some(text.as_str()) == default {
+        return None;
+    }
+    Some(text)
+}
+
+fn parse_number(text: &str) -> Option<f64> {
+    text.parse().ok()
+}
+
+fn default_text_attr(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "font-id" | "font-family" => "sourcesanspro",
+        "font-variant-id" => "regular",
+        "font-size" => "14",
+        "font-weight" => "400",
+        "font-style" => "normal",
+        "line-height" => "1.2",
+        "letter-spacing" => "0",
+        "text-transform" | "text-decoration" => "none",
+        "text-align" => "left",
+        "text-direction" => "ltr",
+        _ => return None,
+    })
+}
+
+const TEXT_NODE_ATTRS: &[&str] = &[
+    "typography-ref-id",
+    "typography-ref-file",
+    "font-id",
+    "font-family",
+    "font-variant-id",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "line-height",
+    "letter-spacing",
+    "text-decoration",
+    "text-transform",
+    "fill-color",
+    "fill-opacity",
+    "fill-color-ref-id",
+    "fill-color-ref-file",
+    "fill-color-gradient",
+];
 
 /// `(if page-id ... (d/update-in-when data [:components component-id] ...))`.
 fn with_container(data: &mut Value, change: &Value, apply: impl FnOnce(&mut Map)) {
@@ -1694,5 +2167,251 @@ mod tests {
             ]),
         );
         assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), Vec::<Uuid>::new());
+    }
+
+    fn data_with_shape(shape: Value) -> Value {
+        let mut data = base_data();
+        let mut objs = Map::new();
+        objs.insert(
+            Value::Uuid(ROOT_ID),
+            Value::map([
+                (kw("id"), Value::Uuid(ROOT_ID)),
+                (kw("type"), kw("frame")),
+                (kw("shapes"), Value::List(vec![Value::Uuid(RECT)])),
+            ]),
+        );
+        objs.insert(Value::Uuid(RECT), shape);
+        set_objects(&mut data, P1, objs);
+        data
+    }
+
+    fn mod_change(operations: Vec<Value>) -> Value {
+        Value::map([
+            (kw("type"), kw("mod-obj")),
+            (kw("page-id"), Value::Uuid(P1)),
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("operations"), Value::vector(operations)),
+        ])
+    }
+
+    fn op_set(attr: &str, val: Value) -> Value {
+        Value::map([
+            (kw("type"), kw("set")),
+            (kw("attr"), kw(attr)),
+            (kw("val"), val),
+        ])
+    }
+
+    fn shape_of(data: &Value) -> Map {
+        let objs = objects(data, P1);
+        let Some(Value::Map(shape)) = objs.get(&Value::Uuid(RECT)) else {
+            panic!("shape");
+        };
+        shape.clone()
+    }
+
+    fn touched_has(shape: &Map, group: &str) -> bool {
+        match shape.get_kw("touched") {
+            Some(Value::Set(set) | Value::OrderedSet(set)) => {
+                set.iter().any(|item| item.as_keyword() == Some(group))
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn mod_obj_set_writes_and_removes_values() {
+        let mut data = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+            (kw("name"), Value::str("Rect")),
+        ]));
+        apply(
+            &mut data,
+            mod_change(vec![
+                op_set("x", Value::Double(10.0)),
+                op_set("name", Value::Nil),
+            ]),
+        );
+        let shape = shape_of(&data);
+        assert_eq!(shape.get_kw("x").and_then(Value::as_f64), Some(10.0));
+        assert!(shape.get_kw("name").is_none());
+    }
+
+    #[test]
+    fn mod_obj_assign_keeps_the_type_and_skips_equal_values() {
+        let mut data = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+            (kw("name"), Value::str("Same")),
+        ]));
+        apply(
+            &mut data,
+            mod_change(vec![Value::map([
+                (kw("type"), kw("assign")),
+                (
+                    kw("value"),
+                    Value::map([
+                        (kw("type"), kw("path")),
+                        (kw("name"), Value::str("Same")),
+                        (kw("x"), Value::Double(4.0)),
+                    ]),
+                ),
+            ])]),
+        );
+        let shape = shape_of(&data);
+        assert_eq!(
+            shape.get_kw("type").and_then(Value::as_keyword),
+            Some("rect")
+        );
+        assert_eq!(shape.get_kw("x").and_then(Value::as_f64), Some(4.0));
+    }
+
+    #[test]
+    fn mod_obj_touched_and_remote_synced_need_a_copy_shape() {
+        let mut plain = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+        ]));
+        apply(
+            &mut plain,
+            mod_change(vec![
+                Value::map([
+                    (kw("type"), kw("set-touched")),
+                    (
+                        kw("touched"),
+                        Value::Set(transit::Set::from_iter([kw("content-group")])),
+                    ),
+                ]),
+                Value::map([
+                    (kw("type"), kw("set-remote-synced")),
+                    (kw("remote-synced"), Value::Bool(true)),
+                ]),
+            ]),
+        );
+        let shape = shape_of(&plain);
+        assert!(shape.get_kw("touched").is_none());
+        assert!(shape.get_kw("remote-synced").is_none());
+
+        let mut copy = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+            (kw("shape-ref"), Value::Uuid(GROUP)),
+        ]));
+        apply(
+            &mut copy,
+            mod_change(vec![
+                Value::map([
+                    (kw("type"), kw("set-touched")),
+                    (
+                        kw("touched"),
+                        Value::Set(transit::Set::from_iter([kw("content-group")])),
+                    ),
+                ]),
+                Value::map([
+                    (kw("type"), kw("set-remote-synced")),
+                    (kw("remote-synced"), Value::Bool(true)),
+                ]),
+            ]),
+        );
+        let shape = shape_of(&copy);
+        assert!(touched_has(&shape, "content-group"));
+        assert_eq!(shape.get_kw("remote-synced"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn mod_obj_marks_geometry_only_past_the_tolerance() {
+        let mut data = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+            (kw("shape-ref"), Value::Uuid(GROUP)),
+            (kw("remote-synced"), Value::Bool(true)),
+            (kw("x"), Value::Double(10.0)),
+        ]));
+        apply(
+            &mut data,
+            mod_change(vec![op_set("x", Value::Double(10.5))]),
+        );
+        assert!(shape_of(&data).get_kw("touched").is_none());
+
+        apply(
+            &mut data,
+            mod_change(vec![op_set("x", Value::Double(20.0))]),
+        );
+        let shape = shape_of(&data);
+        assert!(touched_has(&shape, "geometry-group"));
+        assert!(shape.get_kw("remote-synced").is_none());
+    }
+
+    #[test]
+    fn mod_obj_text_content_change_marks_text_and_content_groups() {
+        let content = |text: &str| {
+            Value::map([
+                (kw("type"), kw("root")),
+                (
+                    kw("children"),
+                    Value::List(vec![Value::map([
+                        (kw("type"), kw("paragraph")),
+                        (
+                            kw("children"),
+                            Value::List(vec![Value::map([
+                                (kw("type"), kw("text")),
+                                (kw("text"), Value::str(text)),
+                            ])]),
+                        ),
+                    ])]),
+                ),
+            ])
+        };
+        let mut data = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("text")),
+            (kw("shape-ref"), Value::Uuid(GROUP)),
+            (kw("content"), content("a")),
+        ]));
+        apply(&mut data, mod_change(vec![op_set("content", content("b"))]));
+        let shape = shape_of(&data);
+        assert!(touched_has(&shape, "content-group"));
+        assert!(touched_has(&shape, "text-content-text"));
+    }
+
+    #[test]
+    fn mod_obj_applied_tokens_mark_the_affected_groups() {
+        let mut data = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+            (kw("shape-ref"), Value::Uuid(GROUP)),
+            (
+                kw("applied-tokens"),
+                Value::map([(kw("fill"), Value::str("token-1"))]),
+            ),
+        ]));
+        apply(
+            &mut data,
+            mod_change(vec![op_set(
+                "applied-tokens",
+                Value::map([(kw("fill"), Value::str("token-2"))]),
+            )]),
+        );
+        assert!(touched_has(&shape_of(&data), "fill-group"));
+    }
+
+    #[test]
+    fn mod_obj_rejects_unknown_operations() {
+        let mut data = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+        ]));
+        let cause = process_changes_at(
+            &mut data,
+            &[mod_change(vec![Value::map([(kw("type"), kw("explode"))])])],
+            AT,
+        )
+        .expect_err("unknown operation");
+        let data = cause.data().expect("ex-data");
+        assert_eq!(
+            data.get_kw("code").and_then(Value::as_keyword),
+            Some("operation-not-implemented")
+        );
     }
 }
