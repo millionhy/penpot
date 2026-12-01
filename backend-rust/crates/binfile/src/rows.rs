@@ -19,6 +19,8 @@ pub struct MediaRowPlan {
     pub file_id: Uuid,
     pub media_id: Uuid,
     pub thumbnail_id: Option<Uuid>,
+    /// `import-file` forces this to true; the document value is ignored.
+    pub is_local: bool,
     pub name: String,
     pub width: i64,
     pub height: i64,
@@ -61,6 +63,7 @@ pub fn media_rows(
                 .thumbnail_id
                 .map(|id| remap_id(remap, id))
                 .transpose()?,
+            is_local: true,
             name: media.name.clone(),
             width: media.width,
             height: media.height,

@@ -46,6 +46,7 @@
 //! * `Accept: application/json` responses. The skeleton always answers transit.
 
 pub mod auth;
+pub mod binfile_import;
 pub mod commands;
 mod context;
 pub mod media;

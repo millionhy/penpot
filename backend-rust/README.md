@@ -573,6 +573,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M164 已有：导入写计划。`crates/binfile::write` 的 `plan_write` 把
   文件、媒体行、缩略图行、库关系与待上传对象收进一份计划；行与
   tokens-source 都使用目标 id。单测 4 条。
+- M165 已有：导入事务。`pg::PgBinfileImportStore` 锁项目后写
+  `file`/`file_data`/媒体/对象缩略图/库关系并 touch 项目，主数据用
+  v4 fdata blob；重复文件 id 回 `object-not-found`。rpc 侧新增
+  `BinfileImportStore` 与 `BinfileImportSessions` 两个接口。pg 单测 3 条
+  + live 1 条 `#[ignore]`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

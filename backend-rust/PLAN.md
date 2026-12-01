@@ -1692,8 +1692,11 @@ transit 值（键、枚举、UUID、instant、touched），供 `file.data` 组�
 M162 组装 `file.data`（pages/pages-index、分类、组件、tokens、
 plugin-data）。M163 定稿文件行字段与存储版 `file.data`（去 nil、
 新 id、options、tokens-source、导入时间戳）。M164 把文件、行计划、
-库关系与待上传对象收成一份写计划。下一步写导入事务与
-`import-binfile`。
+库关系与待上传对象收成一份写计划。M165 落导入事务：
+`pg::binfile_import` 锁项目后写 `file`/`file_data`/媒体/缩略图/
+库关系并 touch 项目，`file_data` 用 v4 fdata blob，重复文件 id 回
+`object-not-found`；导入不写 `file_profile_rel`，访问按项目团队算。
+下一步接 `import-binfile` 命令。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.263 本轮（2026-12-01，第二百六十二批：backend-rust M165 导入事务）
+
+- 目标：把 M164 的写计划落进一个 PostgreSQL 事务。
+- 接口：新增 `crates/rpc/src/binfile_import.rs`，`BinfileImportStore`
+  暴露 `team_features` 与 `write_import`；另加窄接口
+  `BinfileImportSessions`（`FileStore` 走 blanket impl），让命令只依赖
+  上传会话读取。
+- 实现：`crates/pg/src/binfile_import.rs` 锁活项目后按 archive 顺序写
+  `file`、`file_data`、媒体行、对象缩略图与库关系，最后 touch 项目；
+  `file_data` 用 `fdata::encode` 产出 v4 blob，`metadata` 只留
+  `generated-by`/`referer`，后端固定 `db`；媒体与缩略图冲突显式
+  `ON CONFLICT DO NOTHING`；重复文件 id 映射成
+  `object-not-found`/`file already exists`。与参考实现一致，不写
+  `file_profile_rel`。
+- `MediaRowPlan` 增 `is_local`，导入固定为 true。
+- 测试：pg 单测 3 条（v4 blob 回读、metadata、媒体行）通过；
+  新增 live 1 条 `#[ignore]`，覆盖文件/数据/媒体行与项目 touch。
+  `cargo check -p pg --offline --locked` 通过。
+- 已知偏差：`file_data` 后端固定 `db`；migrations 未入计划；
+  overwrite 分支未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.262 本轮（2026-12-01，第二百六十一批：backend-rust M164 导入写计划）
 
 - 目标：把预检、组装、行计划与 id 映射收成一份导入写计划，

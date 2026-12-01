@@ -2287,6 +2287,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "binfile",
  "chrono",
  "db",
  "errors",
@@ -2294,6 +2295,7 @@ dependencies = [
  "httpclient",
  "password",
  "rpc",
+ "serde_json",
  "sqlx",
  "storage",
  "tokio",
