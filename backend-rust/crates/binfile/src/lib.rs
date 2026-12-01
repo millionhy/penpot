@@ -9,6 +9,7 @@ pub mod archive;
 pub mod index;
 pub mod json;
 pub mod layout;
+pub mod manifest;
 pub mod media;
 
 pub use archive::{
@@ -24,5 +25,9 @@ pub use layout::{
     detach_external_references, export_entries, manifest_files, manifest_json, slugify_name,
     ExportFile, ExportType, ExternalLibrary, FileEntry, LayoutError, LayoutOptions, ManifestFile,
     Relation,
+};
+pub use manifest::{
+    Manifest, ManifestError, ManifestFile as ManifestFileEntry, ManifestLibrary, IMPORT_VERSION,
+    MANIFEST_KIND,
 };
 pub use media::{mtype_extension, storage_object_json, thumbnail_json, MediaEntry};

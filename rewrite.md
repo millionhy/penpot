@@ -6031,6 +6031,25 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.251 本轮（2026-12-01，第二百五十批：backend-rust M153 manifest 解码）
+
+- 目标：导入侧第三步。`import-files` 先读 `manifest.json` 并校验
+  `type`/`version`，本批把这个入口补齐。
+- 实现：`crates/binfile::manifest` 解码 `version`、`type`、`referer`、
+  `generatedBy`、`files`（id/name/features）、`relations` 二元组与
+  `externalLibraries`（id/name/slug/usedBy）。同时接受 camelCase 与
+  kebab-case 键；未知键保留不报错（Clojure schema 非 closed）。
+- 校验：`validate_for_import` 只放行 `penpot/export-files` 与 version 1；
+  缺少字段、类型不符、非法 UUID、关系不是二元组各有独立错误。
+- 测试：7 条（完整导出形态、kebab-case、缺 files、features 类型错、
+  非法 id 与关系、kind/version 校验、坏 JSON）；`cargo test -p binfile`
+  45 passed；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：features 只按字符串收集，尚未对编译期 feature 表做差集；
+  重复 file id 不报错（与 Clojure 一致）。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.250 本轮（2026-12-01，第二百四十九批：backend-rust M152 归档索引）
 
 - 目标：导入侧第二步。把 M151 读出的条目按 `app.binfile.v3/index-entry-name`

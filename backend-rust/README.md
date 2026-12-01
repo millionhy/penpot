@@ -529,6 +529,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   tokens、tokens-status、thumbnails、pages、shapes 与
   media/colors/components/typographies，未知路径忽略；file/page 键用
   `Uuid`，BTreeMap 保序。单测 5 条。
+- M153 已有：manifest 解码。`crates/binfile::manifest` 解 version、type、
+  referer、generatedBy、files、relations 与 externalLibraries，
+  camelCase/kebab-case 都收；`validate_for_import` 只放行
+  `penpot/export-files` 与 version 1。单测 7 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
