@@ -287,6 +287,9 @@ fn schema_kind(text: &str) -> ValueKind {
         ValueKind::Str
     } else if text.trim_end().ends_with(":keyword]") {
         ValueKind::Keyword
+    } else if text.contains("[:enum ") {
+        // A closed string enum decodes as a plain string.
+        ValueKind::Str
     } else {
         assert!(
             text.contains(":string"),

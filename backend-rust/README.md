@@ -672,6 +672,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   1516 passed + 82 ignored。已知偏差：组件 add-obj 只复制行、
   不改写形状，与参考实现一致；迁移/校验/审计与 storage 写后端
   仍未接。
+- M181 已有：`update-file` 的 storage 写后端。
+  `FileDataWriter` 接 `file-data` 桶；`PgFileUpdateStore` 按
+  `file-data-backend` 分流，`storage` 写 `storage-ref-id` 与
+  `data = NULL`，`db` 仍写行内 blob。config 接该键（默认 `db`）；
+  server 用 `StorageFileBlobs` 上传。pg `file_update` 6 条测试；
+  workspace 1517 passed + 82 ignored。已知偏差：真实对象存储未跑、
+  上传在事务外可能留下待 GC 对象、`legacy-db` 写仍按 `db` 行、
+  快照仍写 `db`；迁移/校验/审计与 webhook/climit 仍未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

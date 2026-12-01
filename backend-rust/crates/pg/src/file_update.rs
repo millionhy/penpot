@@ -14,8 +14,8 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::files::{decode_file_blob, FileBlobStore, FileDataBackend};
 use rpc::file_update::{
-    auto_snapshot_label, AutoSnapshotPolicy, FileUpdateInput, FileUpdateResult, FileUpdateStore,
-    LaggedChange,
+    auto_snapshot_label, AutoSnapshotPolicy, FileDataWriter, FileUpdateInput, FileUpdateResult,
+    FileUpdateStore, LaggedChange,
 };
 use sqlx::Row;
 use transit::{Map, Value};
@@ -84,6 +84,19 @@ const SQL_UPSERT_FILE_DATA: &str = "INSERT INTO file_data \
         deleted_at = NULL, \
         modified_at = EXCLUDED.modified_at";
 
+/// `fdata/upsert!` with `file-data-backend = "storage"`.
+const SQL_UPSERT_STORAGE_FILE_DATA: &str = "INSERT INTO file_data \
+        (file_id, id, type, backend, metadata, data, created_at, modified_at) \
+ VALUES ($1, $1, 'main', 'storage', $2::jsonb, NULL, \
+         to_timestamp($3::bigint::double precision / 1000.0), \
+         to_timestamp($3::bigint::double precision / 1000.0)) \
+ ON CONFLICT (file_id, id) DO UPDATE \
+    SET backend = EXCLUDED.backend, \
+        metadata = EXCLUDED.metadata, \
+        data = NULL, \
+        deleted_at = NULL, \
+        modified_at = EXCLUDED.modified_at";
+
 /// `sql:lagged-changes` of `files-update`.
 const SQL_LAGGED_CHANGES: &str = "SELECT s.id, s.revn, s.file_id, s.session_id, s.changes \
    FROM file_change AS s \
@@ -136,6 +149,8 @@ pub struct PgFileUpdateStore {
     database: Database,
     blob_store: Option<Arc<dyn FileBlobStore>>,
     snapshots: Option<AutoSnapshotSettings>,
+    file_data_backend: FileDataBackend,
+    file_data_writer: Option<Arc<dyn FileDataWriter>>,
 }
 
 impl PgFileUpdateStore {
@@ -145,6 +160,8 @@ impl PgFileUpdateStore {
             database,
             blob_store: None,
             snapshots: None,
+            file_data_backend: FileDataBackend::Db,
+            file_data_writer: None,
         }
     }
 
@@ -159,6 +176,18 @@ impl PgFileUpdateStore {
     #[must_use]
     pub fn with_auto_snapshot(mut self, settings: AutoSnapshotSettings) -> Self {
         self.snapshots = Some(settings);
+        self
+    }
+
+    /// Select where the main blob lands. `storage` needs a writer.
+    #[must_use]
+    pub fn with_file_data_backend(
+        mut self,
+        backend: FileDataBackend,
+        writer: Option<Arc<dyn FileDataWriter>>,
+    ) -> Self {
+        self.file_data_backend = backend;
+        self.file_data_writer = writer;
         self
     }
 }
@@ -206,8 +235,26 @@ impl FileUpdateStore for PgFileUpdateStore {
         let mut data = built.updated;
         repair_media_refs(&mut tx, &mut data, &input).await?;
         let blob = encode_data(&without_nils(data), "file-data-encode-failed")?;
+        let write = match self.file_data_backend {
+            FileDataBackend::Storage => {
+                let Some(writer) = self.file_data_writer.as_ref() else {
+                    return Err(internal(
+                        "file-data-storage-unsupported",
+                        Some("storage-backed file data is not configured"),
+                    ));
+                };
+                let object_id = writer
+                    .put_file_data(input.file_id, blob)
+                    .await
+                    .map_err(|error| internal("file-data-storage-write-failed", Some(&error)))?;
+                FileDataWrite::Storage(object_id)
+            }
+            // `legacy-db` writes go to `file_data` too; the read path still
+            // understands the old `file.data` layout.
+            FileDataBackend::LegacyDb | FileDataBackend::Db => FileDataWrite::Db(blob),
+        };
         let revn = locked.revn.saturating_add(1);
-        persist(&mut tx, &locked, &input, revn, &blob).await?;
+        persist(&mut tx, &locked, &input, revn, &write).await?;
 
         let lagged = read_lagged(&mut tx, input.file_id, input.incoming_revn).await?;
         tx.commit().await.map_err(db::map_sqlx)?;
@@ -427,7 +474,7 @@ async fn persist(
     locked: &LockedFile,
     input: &FileUpdateInput,
     revn: i64,
-    blob: &[u8],
+    write: &FileDataWrite,
 ) -> Result<(), Cause> {
     let changes_blob = fdata::encode(
         &Value::List(input.changes.clone()),
@@ -467,15 +514,34 @@ async fn persist(
         .execute(&mut **tx)
         .await
         .map_err(db::map_sqlx)?;
-    sqlx::query(SQL_UPSERT_FILE_DATA)
-        .bind(input.file_id)
-        .bind(metadata_without_storage_ref(&locked.metadata))
-        .bind(blob)
-        .bind(input.timestamp_ms)
-        .execute(&mut **tx)
-        .await
-        .map_err(db::map_sqlx)?;
+    match write {
+        FileDataWrite::Db(blob) => {
+            sqlx::query(SQL_UPSERT_FILE_DATA)
+                .bind(input.file_id)
+                .bind(metadata_without_storage_ref(&locked.metadata))
+                .bind(blob)
+                .bind(input.timestamp_ms)
+                .execute(&mut **tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        FileDataWrite::Storage(object_id) => {
+            sqlx::query(SQL_UPSERT_STORAGE_FILE_DATA)
+                .bind(input.file_id)
+                .bind(metadata_with_storage_ref(&locked.metadata, *object_id))
+                .bind(input.timestamp_ms)
+                .execute(&mut **tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+    }
     Ok(())
+}
+
+/// Where the freshly encoded main blob is written.
+enum FileDataWrite {
+    Db(Vec<u8>),
+    Storage(Uuid),
 }
 
 /// `sql:lagged-changes` plus `blob/decode`. A null `changes` column is
@@ -541,6 +607,21 @@ fn metadata_without_storage_ref(raw: &str) -> String {
     } else {
         "{}".to_owned()
     }
+}
+
+/// `(assoc metadata :storage-ref-id id)` for the `storage` backend.
+fn metadata_with_storage_ref(raw: &str, id: Uuid) -> String {
+    let mut value = serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    if let serde_json::Value::Object(map) = &mut value {
+        map.insert(
+            "storage-ref-id".to_owned(),
+            serde_json::Value::String(id.to_string()),
+        );
+    }
+    value.to_string()
 }
 
 fn conflict(code: &str, hint: &str, incoming: i64, stored: i64) -> Cause {
@@ -616,6 +697,20 @@ mod tests {
     fn malformed_metadata_becomes_an_empty_object() {
         assert_eq!(metadata_without_storage_ref("not json"), "{}");
         assert_eq!(metadata_without_storage_ref("[1,2]"), "{}");
+    }
+
+    #[test]
+    fn storage_metadata_replaces_the_reference() {
+        let id = Uuid::from_u128(0xabc);
+        let raw = r#"{"generated-by":"penpot","storage-ref-id":"old"}"#;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&metadata_with_storage_ref(raw, id)).expect("json");
+        assert_eq!(parsed["generated-by"], "penpot");
+        assert_eq!(parsed["storage-ref-id"], id.to_string());
+        assert_eq!(
+            metadata_with_storage_ref("not json", id),
+            format!(r#"{{"storage-ref-id":"{id}"}}"#)
+        );
     }
 
     fn locked_file(data: Value) -> LockedFile {

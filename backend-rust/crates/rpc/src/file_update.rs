@@ -86,6 +86,13 @@ pub trait FileUpdateStore: Send + Sync {
     async fn write_update(&self, input: FileUpdateInput) -> Result<FileUpdateResult, Cause>;
 }
 
+/// Object storage sink for `file-data-backend = "storage"`.
+#[async_trait]
+pub trait FileDataWriter: Send + Sync {
+    /// `sto/put-object!` into the `file-data` bucket.
+    async fn put_file_data(&self, file_id: Uuid, data: Vec<u8>) -> Result<Uuid, String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

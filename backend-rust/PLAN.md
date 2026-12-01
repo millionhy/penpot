@@ -1769,6 +1769,14 @@ M180 补更新时媒体引用修复：`changes::media_refs` 收集 `:add-obj`
 引用；pg 适配器查属于别的文件的 `file_media_object`，按新 id 与
 当前 `file_id` 复制，再 postwalk 改写形状。changes 62 条测试。
 下一步补文件迁移、完整校验、审计/webhook/climit 与 storage 写后端。
+M181 补 storage 写后端：`FileDataWriter` 上传编码后的主 blob 到
+`file-data` 桶，`PgFileUpdateStore` 按 `file-data-backend` 选
+`Db`/`Storage`，storage 行写 `storage-ref-id`、`data = NULL`，db
+行清旧引用。config 接该键（默认 `db`）；server 用
+`StorageFileBlobs` 上传。workspace 1517 passed + 82 ignored。
+已知偏差：真实对象存储未跑、上传在事务外可能留下待 GC 对象、
+`legacy-db` 写仍按 `db` 行、快照仍写 `db`。下一步补文件迁移、
+完整校验与审计/webhook/climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

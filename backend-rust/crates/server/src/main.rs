@@ -57,7 +57,7 @@ use rpc::commands::error_reports::ErrorReportCommands;
 use rpc::commands::feedback::FeedbackCommands;
 use rpc::commands::file_create::CreateFileCommands;
 use rpc::commands::files::{
-    FileBlobStore, FileCommands, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
+    FileBlobStore, FileCommands, FileDataBackend, FileMediaStore, DEFAULT_MAX_CHUNKS_PER_SESSION,
     DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE, DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
 };
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
@@ -82,7 +82,7 @@ use rpc::commands::update_file::UpdateFileCommands;
 use rpc::commands::verify_token::VerifyTokenCommands;
 use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
-use rpc::file_update::AutoSnapshotPolicy;
+use rpc::file_update::{AutoSnapshotPolicy, FileDataWriter};
 use rpc::{
     build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult, Options,
     Registry, TokenResolver,
@@ -131,7 +131,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let tempfile_store: Arc<dyn TempfileStore> = storage_blobs.clone();
     let binfile_storage: Arc<dyn BinfileStorage> = storage_blobs.clone();
     let binfile_import_storage: Arc<dyn BinfileImportStorage> = storage_blobs.clone();
-    let media_store: Arc<dyn FileMediaStore> = storage_blobs;
+    let media_store: Arc<dyn FileMediaStore> = storage_blobs.clone();
 
     let token = Token::new(secret)?;
     let cookie = cookie_policy(&config);
@@ -251,6 +251,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         onboarding_templates,
         usize::try_from(import_limits.max_binary_entry_size).unwrap_or(usize::MAX),
     ));
+    let file_data_writer: Arc<dyn FileDataWriter> = storage_blobs.clone();
     register_file_commands(
         &mut registry,
         &database,
@@ -258,6 +259,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Arc::clone(&projects),
         deletion_delay,
         blob_store,
+        file_data_writer,
         binfile_storage,
         binfile_import_storage,
         media_store,
@@ -962,6 +964,25 @@ async fn login_lockout(
     Ok(Some(Arc::new(lockout)))
 }
 
+fn update_file_store(
+    database: &Database,
+    config: &Config,
+    blob_store: Arc<dyn FileBlobStore>,
+    file_data_writer: Arc<dyn FileDataWriter>,
+    deletion_delay: std::time::Duration,
+) -> Arc<PgFileUpdateStore> {
+    let file_data_backend = match config.str("file-data-backend").unwrap_or("db") {
+        "storage" => FileDataBackend::Storage,
+        _ => FileDataBackend::Db,
+    };
+    Arc::new(
+        PgFileUpdateStore::new(database.clone())
+            .with_blob_store(blob_store)
+            .with_auto_snapshot(auto_snapshot_settings(config, deletion_delay))
+            .with_file_data_backend(file_data_backend, Some(file_data_writer)),
+    )
+}
+
 fn register_file_commands(
     registry: &mut Registry,
     database: &Database,
@@ -969,6 +990,7 @@ fn register_file_commands(
     projects: Arc<dyn rpc::commands::projects::ProjectStore>,
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
+    file_data_writer: Arc<dyn FileDataWriter>,
     binfile_storage: Arc<dyn BinfileStorage>,
     binfile_import_storage: Arc<dyn BinfileImportStorage>,
     media_store: Arc<dyn FileMediaStore>,
@@ -1010,10 +1032,14 @@ fn register_file_commands(
     .with_enabled_features(config::enabled_features(config.flags()))
     .with_notifier(Arc::clone(&notifier))
     .register(registry);
-    let update_store = PgFileUpdateStore::new(database.clone())
-        .with_blob_store(Arc::clone(&blob_store))
-        .with_auto_snapshot(auto_snapshot_settings(config, deletion_delay));
-    UpdateFileCommands::new(store.clone(), Arc::new(update_store))
+    let update_store = update_file_store(
+        database,
+        config,
+        Arc::clone(&blob_store),
+        file_data_writer,
+        deletion_delay,
+    );
+    UpdateFileCommands::new(store.clone(), update_store)
         .with_enabled_features(config::enabled_features(config.flags()))
         .with_notifier(Arc::clone(&notifier))
         .register(registry);
@@ -1051,19 +1077,14 @@ fn register_file_commands(
         templates,
         import_limits,
     );
-    let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
-    SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
-        .with_blob_store(blob_store)
-        .with_notifier(notifier)
-        .with_snapshot_quota(
-            config
-                .i64("quotes-snapshots-per-file")
-                .unwrap_or(i64::from(i32::MAX)),
-            config
-                .i64("quotes-snapshots-per-team")
-                .unwrap_or(i64::from(i32::MAX)),
-        )
-        .register(registry);
+    register_snapshot_commands(
+        registry,
+        store.clone(),
+        blob_store,
+        notifier,
+        config,
+        deletion_delay,
+    );
     let font_store: Arc<dyn FontStore> = Arc::new(PgFontStore::new(database.clone()));
     FontCommands::new(font_store, deletion_delay)
         .with_assets(font_assets)
@@ -1077,6 +1098,29 @@ fn register_file_commands(
         .register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
+}
+
+fn register_snapshot_commands(
+    registry: &mut Registry,
+    store: Arc<PgFileStore>,
+    blob_store: Arc<dyn FileBlobStore>,
+    notifier: Arc<dyn rpc::notify::Notifier>,
+    config: &Config,
+    deletion_delay: std::time::Duration,
+) {
+    let snapshot_store: Arc<dyn SnapshotStore> = store;
+    SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
+        .with_blob_store(blob_store)
+        .with_notifier(notifier)
+        .with_snapshot_quota(
+            config
+                .i64("quotes-snapshots-per-file")
+                .unwrap_or(i64::from(i32::MAX)),
+            config
+                .i64("quotes-snapshots-per-team")
+                .unwrap_or(i64::from(i32::MAX)),
+        )
+        .register(registry);
 }
 
 #[allow(clippy::too_many_arguments, reason = "binfile import wiring")]
@@ -1177,6 +1221,27 @@ impl FileBlobStore for StorageFileBlobs {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("storage object {id} is not readable"))
+    }
+}
+
+#[async_trait::async_trait]
+impl FileDataWriter for StorageFileBlobs {
+    async fn put_file_data(&self, file_id: Uuid, data: Vec<u8>) -> Result<Uuid, String> {
+        let content = Content::bytes(data);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::FileData, "application/octet-stream")
+            .with_hash(hash)
+            .with_file_id(file_id);
+        let params = PutParams::new(content, metadata)
+            .touch(true)
+            .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
     }
 }
 

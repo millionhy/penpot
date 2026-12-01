@@ -216,6 +216,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "file-data-backend",
+        kind: ValueKind::Str,
+        default: Some("db"),
+        required: false,
+    },
+    KeySpec {
         name: "email-verify-threshold",
         kind: ValueKind::Duration,
         default: Some("15m"),
