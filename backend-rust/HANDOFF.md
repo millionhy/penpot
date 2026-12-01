@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.277 为 M181（storage 写后端）；§7.276 为 M180（媒体引用修复） |
+| 最新记录 | §7.278 为 M182（订阅保留期）；§7.277 为 M181（storage 写后端） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -262,6 +262,8 @@
 | 阶段 B（M180） | **M180 ✅（2026-12-02）**：更新时媒体引用修复。`changes::media_refs` 从 `:add-obj` 收集五类媒体槽位与文本 content 引用；`PgFileUpdateStore` 在变更应用后查属于别的文件的 `file_media_object`，按新 id 与当前 `file_id` 复制，再 postwalk 改写形状。changes 62 条测试；workspace 1516 passed + 82 ignored；记录见 `rewrite.md` §7.276。已知偏差：组件 add-obj 只复制行、不改写形状，与参考实现一致 |
 
 | 阶段 B（M181） | **M181 ✅（2026-12-02）**：`update-file` 的 storage 写后端。`rpc::file_update::FileDataWriter` 上传编码后的主 blob；`PgFileUpdateStore` 按 `file-data-backend` 选 `Db`/`Storage`，storage 行写 `backend = 'storage'`、`data = NULL` 与 `storage-ref-id`，db 行清旧引用。config 接该键（默认 `db`），server 用 `StorageFileBlobs` 写 `file-data` 桶。pg `file_update` 6 条测试；workspace 1517 passed + 82 ignored；记录见 `rewrite.md` §7.277。已知偏差：真实对象存储未跑、上传在事务外可能留下待 GC 对象、`legacy-db` 写仍按 `db` 行、快照仍写 `db` |
+
+| 阶段 B（M182） | **M182 ✅（2026-12-02）**：自动快照的团队订阅保留期。锁文件时按团队 owner 的 `profile.props['~:subscription']` 取 `type`/`status`；`unlimited` 写 30 天，`enterprise`/`nitrate` 写 90 天，`canceled`/`unpaid` 或未知类型回全局 `deletion-delay`。pg `file_update` 8 条测试；workspace 1519 passed + 82 ignored；记录见 `rewrite.md` §7.278。已知偏差：相关子查询未跑真实 PG，缺 owner 时回全局值 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

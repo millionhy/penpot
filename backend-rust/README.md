@@ -680,6 +680,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   workspace 1517 passed + 82 ignored。已知偏差：真实对象存储未跑、
   上传在事务外可能留下待 GC 对象、`legacy-db` 写仍按 `db` 行、
   快照仍写 `db`；迁移/校验/审计与 webhook/climit 仍未接。
+- M182 已有：自动快照的团队订阅保留期。锁文件时按团队 owner 的
+  `profile.props['~:subscription']` 取 `type`/`status`；
+  `unlimited` 写 30 天，`enterprise`/`nitrate` 写 90 天，
+  `canceled`/`unpaid` 或未知类型回全局 `deletion-delay`。
+  pg `file_update` 8 条测试；workspace 1519 passed + 82
+  ignored。已知偏差：相关子查询未跑真实 PG，缺 owner 时回全局值。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

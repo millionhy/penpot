@@ -1777,6 +1777,13 @@ M181 补 storage 写后端：`FileDataWriter` 上传编码后的主 blob 到
 已知偏差：真实对象存储未跑、上传在事务外可能留下待 GC 对象、
 `legacy-db` 写仍按 `db` 行、快照仍写 `db`。下一步补文件迁移、
 完整校验与审计/webhook/climit。
+M182 补自动快照的团队订阅保留期：锁文件时查团队 owner 的
+`profile.props['~:subscription']`，`unlimited` 写 30 天，
+`enterprise`/`nitrate` 写 90 天，`canceled`/`unpaid` 或未知
+类型回全局 `deletion-delay`。pg `file_update` 8 条测试；
+workspace 1519 passed + 82 ignored。已知偏差：相关子查询未跑
+真实 PG，缺 owner 时回全局值。下一步补文件迁移、完整校验与
+审计/webhook/climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

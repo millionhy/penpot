@@ -32,6 +32,17 @@ const SQL_LOCK_FILE: &str = "SELECT f.id, \
         f.project_id, \
         (extract(epoch FROM f.modified_at) * 1000)::bigint AS modified_at_ms, \
         p.team_id, \
+        (SELECT jsonb_build_object( \
+                    'type', COALESCE(op.props->'~:subscription'->>'~:type', 'professional'), \
+                    'status', CASE COALESCE(op.props->'~:subscription'->>'~:type', 'professional') \
+                                WHEN 'professional' THEN 'active' \
+                                ELSE COALESCE(op.props->'~:subscription'->>'~:status', 'incomplete') \
+                              END) \
+           FROM team_profile_rel AS tpr \
+           JOIN profile AS op ON (op.id = tpr.profile_id) \
+          WHERE tpr.team_id = p.team_id \
+            AND tpr.is_owner IS true \
+          LIMIT 1)::text AS subscription, \
         COALESCE(fd.backend, 'legacy-db') AS backend, \
         fd.metadata->>'storage-ref-id' AS storage_ref_id, \
         COALESCE(fd.metadata::text, '{}') AS metadata, \
@@ -138,9 +149,43 @@ const SQL_CLONE_MEDIA_REF: &str = "INSERT INTO file_media_object \
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutoSnapshotSettings {
     pub policy: AutoSnapshotPolicy,
-    /// `ldel/get-deletion-delay`; the Rust bundle has no team
-    /// subscription, so the server passes the configured delay.
+    /// Global fallback for `ldel/get-deletion-delay`.
     pub deletion_delay_ms: i64,
+}
+
+/// The owner-derived subscription shape used for retention decisions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TeamSubscription {
+    kind: String,
+    status: String,
+}
+
+impl TeamSubscription {
+    fn parse(raw: &str) -> Option<Self> {
+        let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        Some(Self {
+            kind: value.get("type")?.as_str()?.to_owned(),
+            status: value.get("status")?.as_str()?.to_owned(),
+        })
+    }
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// `ldel/get-deletion-delay`: paid plans keep snapshots longer.
+fn snapshot_deletion_delay_ms(global_ms: i64, subscription: Option<&TeamSubscription>) -> i64 {
+    let Some(subscription) = subscription else {
+        return global_ms;
+    };
+    let canceled = matches!(subscription.status.as_str(), "canceled" | "unpaid");
+    if canceled {
+        return global_ms;
+    }
+    match subscription.kind.as_str() {
+        "unlimited" => 30 * DAY_MS,
+        "enterprise" | "nitrate" => 90 * DAY_MS,
+        _ => global_ms,
+    }
 }
 
 /// The PostgreSQL `FileUpdateStore`.
@@ -201,6 +246,7 @@ struct LockedFile {
     project_id: Uuid,
     team_id: Uuid,
     modified_at_ms: Option<i64>,
+    subscription: Option<TeamSubscription>,
     backend: FileDataBackend,
     storage_ref_id: Option<String>,
     metadata: String,
@@ -230,7 +276,11 @@ impl FileUpdateStore for PgFileUpdateStore {
         });
         let built = build_data(self.blob_store.as_deref(), &locked, &input, take_snapshot).await?;
         if let (Some(settings), Some(snapshot)) = (self.snapshots, built.snapshot.as_deref()) {
-            insert_auto_snapshot(&mut tx, &locked, &input, snapshot, settings).await?;
+            let delay = snapshot_deletion_delay_ms(
+                settings.deletion_delay_ms,
+                locked.subscription.as_ref(),
+            );
+            insert_auto_snapshot(&mut tx, &locked, &input, snapshot, delay).await?;
         }
         let mut data = built.updated;
         repair_media_refs(&mut tx, &mut data, &input).await?;
@@ -290,6 +340,11 @@ async fn lock_file(
         project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
         team_id: row.try_get("team_id").map_err(db::map_sqlx)?,
         modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+        subscription: row
+            .try_get::<Option<String>, _>("subscription")
+            .map_err(db::map_sqlx)?
+            .as_deref()
+            .and_then(TeamSubscription::parse),
         backend: FileDataBackend::parse(&backend)?,
         storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
         metadata: row.try_get("metadata").map_err(db::map_sqlx)?,
@@ -375,12 +430,10 @@ async fn insert_auto_snapshot(
     locked: &LockedFile,
     input: &FileUpdateInput,
     data: &[u8],
-    settings: AutoSnapshotSettings,
+    deletion_delay_ms: i64,
 ) -> Result<(), Cause> {
     let id = Uuid::new_v4();
-    let deleted_at_ms = input
-        .timestamp_ms
-        .saturating_add(settings.deletion_delay_ms);
+    let deleted_at_ms = input.timestamp_ms.saturating_add(deletion_delay_ms);
     sqlx::query(SQL_INSERT_AUTO_SNAPSHOT)
         .bind(id)
         .bind(input.file_id)
@@ -713,6 +766,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn subscription_sets_the_snapshot_retention_window() {
+        let global = 7 * DAY_MS;
+        let sub = |kind: &str, status: &str| TeamSubscription {
+            kind: kind.to_owned(),
+            status: status.to_owned(),
+        };
+
+        assert_eq!(snapshot_deletion_delay_ms(global, None), global);
+        assert_eq!(
+            snapshot_deletion_delay_ms(global, Some(&sub("unlimited", "active"))),
+            30 * DAY_MS
+        );
+        assert_eq!(
+            snapshot_deletion_delay_ms(global, Some(&sub("enterprise", "active"))),
+            90 * DAY_MS
+        );
+        assert_eq!(
+            snapshot_deletion_delay_ms(global, Some(&sub("nitrate", "active"))),
+            90 * DAY_MS
+        );
+        assert_eq!(
+            snapshot_deletion_delay_ms(global, Some(&sub("unlimited", "canceled"))),
+            global
+        );
+        assert_eq!(
+            snapshot_deletion_delay_ms(global, Some(&sub("professional", "active"))),
+            global
+        );
+    }
+
+    #[test]
+    fn subscription_json_requires_both_fields() {
+        let raw = r#"{"type":"unlimited","status":"active"}"#;
+        assert_eq!(
+            TeamSubscription::parse(raw),
+            Some(TeamSubscription {
+                kind: "unlimited".to_owned(),
+                status: "active".to_owned(),
+            })
+        );
+        assert!(TeamSubscription::parse(r#"{"type":"unlimited"}"#).is_none());
+        assert!(TeamSubscription::parse(r#"{"status":"active"}"#).is_none());
+        assert!(TeamSubscription::parse("not json").is_none());
+    }
+
     fn locked_file(data: Value) -> LockedFile {
         LockedFile {
             revn: 10,
@@ -722,6 +821,7 @@ mod tests {
             project_id: Uuid::nil(),
             team_id: Uuid::nil(),
             modified_at_ms: Some(1_000),
+            subscription: None,
             backend: FileDataBackend::Db,
             storage_ref_id: None,
             metadata: "{}".to_owned(),
