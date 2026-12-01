@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.274 为 M178（对象重组）；§7.273 为 M177（token 集合路径变更） |
+| 最新记录 | §7.275 为 M179（自动快照）；§7.274 为 M178（对象重组） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -256,6 +256,8 @@
 | 阶段 B（M177） | **M177 ✅（2026-12-02）**：token 集合路径变更。组改名、单集合移动与整组移动接入，按旧前缀重写后代集合名并同步主题引用，同路径移动走保序重排。changes 51 条测试；workspace 1496 passed + 82 ignored；记录见 `rewrite.md` §7.273。已知偏差：`:reg-objects` 与 `update-file` 迁移/snapshot/媒体引用/审计与 storage 写后端未接 |
 
 | 阶段 B（M178） | **M178 ✅（2026-12-02）**：对象重组。`:reg-objects` 收集 shape 与父级链，只刷新 `:group`/`:bool`，子级先于父级；普通组复刻 `update-group-selrect`，蒙版组复制首个子对象几何，空组不动；页面与组件容器均支持。changes 56 条测试；workspace 1501 passed + 82 ignored；记录见 `rewrite.md` §7.274。已知偏差：布尔组只重算包围盒，`:content` 不重算 |
+
+| 阶段 B（M179） | **M179 ✅（2026-12-02）**：`update-file` 自动快照。`AutoSnapshotPolicy` 按 `auto-file-snapshot` flag、`revn % every` 与 `modified_at` 超时判定；命中时同一事务内、主变更行之前写 `file_change`（`internal/snapshot/<旧 revn>`、`created_by = system`）与 `file_data` 快照行，内容是变更前数据。config 接 `auto-file-snapshot-every`（5）与 `-timeout`（3h）。rpc 7 条 + pg 2 条新测；workspace 1510 passed + 82 ignored；记录见 `rewrite.md` §7.275。已知偏差：删除延迟取全局 `deletion-delay`、快照固定 `db` 后端、`migrations` 为空数组 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

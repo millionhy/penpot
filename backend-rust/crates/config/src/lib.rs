@@ -168,6 +168,18 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "auto-file-snapshot-every",
+        kind: ValueKind::Int,
+        default: Some("5"),
+        required: false,
+    },
+    KeySpec {
+        name: "auto-file-snapshot-timeout",
+        kind: ValueKind::Duration,
+        default: Some("3h"),
+        required: false,
+    },
+    KeySpec {
         name: "auth-token-cookie-max-age",
         kind: ValueKind::Duration,
         default: None,

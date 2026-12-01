@@ -1756,6 +1756,14 @@ M178 补 `:reg-objects`：收集 shape 与父级链，只保留 `:group`/`:bool`
 容器均支持。changes 56 条测试。到此 41 类文件变更全部有分派；
 下一步补 `update-file` 的自动 snapshot、迁移、校验、媒体引用修复、
 审计/webhook/climit 与 storage 写后端。
+M179 补 `update-file` 自动快照：`AutoSnapshotPolicy` 按 flag、
+`revn % every` 与 `modified_at` 超时判定；命中时同一事务内、主变更
+行之前写系统快照的 `file_change` 与 `file_data`，内容是变更前数据，
+label 为 `internal/snapshot/<旧 revn>`。config 接
+`auto-file-snapshot-every`（5）与 `-timeout`（3h）。rpc 7 条 + pg 2 条
+新测。已知偏差：删除延迟取全局 `deletion-delay`、快照固定 `db`
+后端、`migrations` 为空数组。下一步补文件迁移、完整校验、媒体引用
+修复、审计/webhook/climit 与 storage 写后端。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -16,8 +16,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "assets-path",
     "assets-storage-backend",
     "audit-log-http-handler-concurrency",
-    "auto-file-snapshot-every",
-    "auto-file-snapshot-timeout",
     "binfile-import-max-binary-entry-size",
     "binfile-import-max-text-entry-size",
     "binfile-import-max-text-total-size",

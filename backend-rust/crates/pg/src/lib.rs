@@ -105,7 +105,7 @@ pub use error_reports::PgErrorReportStore;
 pub use feedback::PgFeedbackMailQueue;
 pub use file_create::PgFileCreateStore;
 pub use file_gc::{PgFileGc, PgFileGcScheduler};
-pub use file_update::PgFileUpdateStore;
+pub use file_update::{AutoSnapshotSettings, PgFileUpdateStore};
 pub use files::PgFileStore;
 pub use fonts::PgFontStore;
 pub use invitation::PgInvitationStore;

@@ -655,6 +655,15 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   已知偏差：布尔组只重算包围盒，路径布尔引擎未移植，`:content` 不变；
   `update-file` 的迁移/校验/自动 snapshot/媒体引用/审计与 storage
   写后端仍未接。
+- M179 已有：`update-file` 自动快照。`AutoSnapshotPolicy` 按
+  `auto-file-snapshot` flag、`revn % every` 与 `modified_at` 超时
+  判定；命中时在同一事务、主变更行之前写 `file_change`
+  （`internal/snapshot/<旧 revn>`、`created_by = system`）与
+  `file_data` 快照行，内容是变更前的数据。config 接
+  `auto-file-snapshot-every`（5）与 `-timeout`（3h）。rpc 7 条 +
+  pg 2 条新测；workspace 1510 passed + 82 ignored。已知偏差：删除
+  延迟取全局 `deletion-delay`、快照固定 `db` 后端、`migrations`
+  为空数组；迁移/校验/媒体引用/审计与 storage 写后端仍未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

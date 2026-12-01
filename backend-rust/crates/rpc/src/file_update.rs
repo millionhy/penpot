@@ -10,6 +10,40 @@ use errors::Cause;
 use transit::Value;
 use uuid::Uuid;
 
+/// `take-snapshot?` of `app.rpc.commands.files-update`.
+///
+/// The check runs against the stored row before the new revision lands:
+/// the first update with frequency 1, every `every`-th `revn`, or any
+/// update older than `timeout_ms` gets a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoSnapshotPolicy {
+    pub enabled: bool,
+    pub every: i64,
+    pub timeout_ms: i64,
+}
+
+impl AutoSnapshotPolicy {
+    /// Decide from the pre-change row and the transaction clock.
+    #[must_use]
+    pub fn should_snapshot(&self, revn: i64, modified_at_ms: Option<i64>, now_ms: i64) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        // The reference divides by `freq`; clamp so a broken config cannot
+        // panic, and treat non-positive values as "every revision".
+        let every = self.every.max(1);
+        every == 1
+            || revn.rem_euclid(every) == 0
+            || now_ms.saturating_sub(modified_at_ms.unwrap_or(0)) > self.timeout_ms
+    }
+}
+
+/// `(str "internal/snapshot/" revn)`.
+#[must_use]
+pub fn auto_snapshot_label(revn: i64) -> String {
+    format!("internal/snapshot/{revn}")
+}
+
 /// One `update-file` write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileUpdateInput {
@@ -50,4 +84,75 @@ pub struct FileUpdateResult {
 #[async_trait]
 pub trait FileUpdateStore: Send + Sync {
     async fn write_update(&self, input: FileUpdateInput) -> Result<FileUpdateResult, Cause>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_700_000_000_000;
+    const HOUR: i64 = 60 * 60 * 1000;
+
+    fn policy() -> AutoSnapshotPolicy {
+        AutoSnapshotPolicy {
+            enabled: true,
+            every: 5,
+            timeout_ms: 3 * HOUR,
+        }
+    }
+
+    #[test]
+    fn disabled_flag_never_snapshots() {
+        let policy = AutoSnapshotPolicy {
+            enabled: false,
+            every: 1,
+            timeout_ms: 0,
+        };
+        assert!(!policy.should_snapshot(5, Some(NOW), NOW));
+    }
+
+    #[test]
+    fn frequency_one_snapshots_every_revision() {
+        let policy = AutoSnapshotPolicy {
+            every: 1,
+            ..policy()
+        };
+        assert!(policy.should_snapshot(1, Some(NOW), NOW));
+        assert!(policy.should_snapshot(7, Some(NOW), NOW));
+    }
+
+    #[test]
+    fn frequency_hits_multiples_of_revn() {
+        let policy = policy();
+        assert!(policy.should_snapshot(10, Some(NOW), NOW));
+        assert!(policy.should_snapshot(0, Some(NOW), NOW));
+        assert!(!policy.should_snapshot(11, Some(NOW), NOW));
+    }
+
+    #[test]
+    fn timeout_snapshots_stale_files_only() {
+        let policy = policy();
+        assert!(policy.should_snapshot(3, Some(NOW - 3 * HOUR - 1), NOW));
+        // The reference uses a strict `>`; the boundary stays false.
+        assert!(!policy.should_snapshot(3, Some(NOW - 3 * HOUR), NOW));
+    }
+
+    #[test]
+    fn missing_modified_at_counts_as_stale() {
+        assert!(policy().should_snapshot(3, None, NOW));
+    }
+
+    #[test]
+    fn zero_or_negative_frequency_snapshots_every_revision() {
+        for every in [0, -5] {
+            let policy = AutoSnapshotPolicy { every, ..policy() };
+            assert!(policy.should_snapshot(7, Some(NOW), NOW));
+        }
+    }
+
+    #[test]
+    fn label_uses_the_pre_change_revision() {
+        assert_eq!(auto_snapshot_label(0), "internal/snapshot/0");
+        assert_eq!(auto_snapshot_label(42), "internal/snapshot/42");
+    }
 }

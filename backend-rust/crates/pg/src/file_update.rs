@@ -12,7 +12,10 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::files::{decode_file_blob, FileBlobStore, FileDataBackend};
-use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore, LaggedChange};
+use rpc::file_update::{
+    auto_snapshot_label, AutoSnapshotPolicy, FileUpdateInput, FileUpdateResult, FileUpdateStore,
+    LaggedChange,
+};
 use sqlx::Row;
 use transit::{Map, Value};
 use uuid::Uuid;
@@ -26,6 +29,7 @@ const SQL_LOCK_FILE: &str = "SELECT f.id, \
         f.version, \
         f.features, \
         f.project_id, \
+        (extract(epoch FROM f.modified_at) * 1000)::bigint AS modified_at_ms, \
         p.team_id, \
         COALESCE(fd.backend, 'legacy-db') AS backend, \
         fd.metadata->>'storage-ref-id' AS storage_ref_id, \
@@ -86,11 +90,39 @@ const SQL_LAGGED_CHANGES: &str = "SELECT s.id, s.revn, s.file_id, s.session_id, 
     AND s.revn > $2 \
   ORDER BY s.created_at ASC";
 
+/// `fsnap/create!` first insert for an automatic snapshot.
+const SQL_INSERT_AUTO_SNAPSHOT: &str = "INSERT INTO file_change \
+        (id, file_id, revn, version, label, created_by, profile_id, session_id, \
+         features, migrations, created_at, updated_at, deleted_at) \
+ VALUES ($1, $2, $3, $4, $5, 'system', $6, $7, $8, '{}'::text[], \
+         to_timestamp($9::bigint::double precision / 1000.0), \
+         to_timestamp($9::bigint::double precision / 1000.0), \
+         to_timestamp($10::bigint::double precision / 1000.0))";
+
+/// `fdata/upsert!` for the snapshot's `db` row.
+const SQL_INSERT_AUTO_SNAPSHOT_DATA: &str = "INSERT INTO file_data \
+        (id, file_id, type, backend, metadata, data, created_at, modified_at, \
+         deleted_at) \
+ VALUES ($1, $2, 'snapshot', 'db', '{}'::jsonb, $3, \
+         to_timestamp($4::bigint::double precision / 1000.0), \
+         to_timestamp($4::bigint::double precision / 1000.0), \
+         to_timestamp($5::bigint::double precision / 1000.0))";
+
+/// Automatic snapshot settings captured from the server config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoSnapshotSettings {
+    pub policy: AutoSnapshotPolicy,
+    /// `ldel/get-deletion-delay`; the Rust bundle has no team
+    /// subscription, so the server passes the configured delay.
+    pub deletion_delay_ms: i64,
+}
+
 /// The PostgreSQL `FileUpdateStore`.
 #[derive(Clone)]
 pub struct PgFileUpdateStore {
     database: Database,
     blob_store: Option<Arc<dyn FileBlobStore>>,
+    snapshots: Option<AutoSnapshotSettings>,
 }
 
 impl PgFileUpdateStore {
@@ -99,6 +131,7 @@ impl PgFileUpdateStore {
         Self {
             database,
             blob_store: None,
+            snapshots: None,
         }
     }
 
@@ -106,6 +139,13 @@ impl PgFileUpdateStore {
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
         self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// Enable `:auto-file-snapshot`.
+    #[must_use]
+    pub fn with_auto_snapshot(mut self, settings: AutoSnapshotSettings) -> Self {
+        self.snapshots = Some(settings);
         self
     }
 }
@@ -118,6 +158,7 @@ struct LockedFile {
     features: Vec<String>,
     project_id: Uuid,
     team_id: Uuid,
+    modified_at_ms: Option<i64>,
     backend: FileDataBackend,
     storage_ref_id: Option<String>,
     metadata: String,
@@ -140,9 +181,17 @@ impl FileUpdateStore for PgFileUpdateStore {
                 .map_err(db::map_sqlx)?;
         }
 
-        let blob = build_blob(self.blob_store.as_deref(), &locked, &input).await?;
+        let take_snapshot = self.snapshots.is_some_and(|settings| {
+            settings
+                .policy
+                .should_snapshot(locked.revn, locked.modified_at_ms, input.timestamp_ms)
+        });
+        let blobs = build_blob(self.blob_store.as_deref(), &locked, &input, take_snapshot).await?;
+        if let (Some(settings), Some(snapshot)) = (self.snapshots, blobs.snapshot.as_deref()) {
+            insert_auto_snapshot(&mut tx, &locked, &input, snapshot, settings).await?;
+        }
         let revn = locked.revn.saturating_add(1);
-        persist(&mut tx, &locked, &input, revn, &blob).await?;
+        persist(&mut tx, &locked, &input, revn, &blobs.updated).await?;
 
         let lagged = read_lagged(&mut tx, input.file_id, input.incoming_revn).await?;
         tx.commit().await.map_err(db::map_sqlx)?;
@@ -177,6 +226,7 @@ async fn lock_file(
             .unwrap_or_default(),
         project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
         team_id: row.try_get("team_id").map_err(db::map_sqlx)?,
+        modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
         backend: FileDataBackend::parse(&backend)?,
         storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
         metadata: row.try_get("metadata").map_err(db::map_sqlx)?,
@@ -206,12 +256,19 @@ fn check_versions(locked: &LockedFile, input: &FileUpdateInput) -> Result<(), Ca
     Ok(())
 }
 
+/// The pre-change blob saved as a snapshot, when asked, and the updated one.
+struct BuiltBlobs {
+    snapshot: Option<Vec<u8>>,
+    updated: Vec<u8>,
+}
+
 /// Decode the main blob, apply the changes, and encode the v4 replacement.
 async fn build_blob(
     blob_store: Option<&dyn FileBlobStore>,
     locked: &LockedFile,
     input: &FileUpdateInput,
-) -> Result<Vec<u8>, Cause> {
+    take_snapshot: bool,
+) -> Result<BuiltBlobs, Cause> {
     let data = decode_file_blob(
         locked.backend,
         locked.data.as_deref(),
@@ -227,13 +284,64 @@ async fn build_blob(
     };
     map.insert(Value::kw("id"), Value::Uuid(input.file_id));
     let mut data = Value::Map(map);
+    let snapshot = if take_snapshot {
+        Some(encode_data(&data, "file-snapshot-encode-failed")?)
+    } else {
+        None
+    };
     changes::process_changes_at(&mut data, &input.changes, input.timestamp_ms)?;
-    fdata::encode(&without_nils(data), &fdata::Limits::default()).map_err(|error| {
+    Ok(BuiltBlobs {
+        snapshot,
+        updated: encode_data(&without_nils(data), "file-data-encode-failed")?,
+    })
+}
+
+fn encode_data(value: &Value, code: &str) -> Result<Vec<u8>, Cause> {
+    fdata::encode(value, &fdata::Limits::default()).map_err(|error| {
         internal(
-            "file-data-encode-failed",
+            code,
             Some(&format!("the file data could not be encoded: {error}")),
         )
     })
+}
+
+/// `fsnap/create!` inside the update transaction, so the snapshot always
+/// sees the pre-change data and the same clock as the change row.
+async fn insert_auto_snapshot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    locked: &LockedFile,
+    input: &FileUpdateInput,
+    data: &[u8],
+    settings: AutoSnapshotSettings,
+) -> Result<(), Cause> {
+    let id = Uuid::new_v4();
+    let deleted_at_ms = input
+        .timestamp_ms
+        .saturating_add(settings.deletion_delay_ms);
+    sqlx::query(SQL_INSERT_AUTO_SNAPSHOT)
+        .bind(id)
+        .bind(input.file_id)
+        .bind(locked.revn)
+        .bind(locked.version)
+        .bind(auto_snapshot_label(locked.revn))
+        .bind(input.profile_id)
+        .bind(input.session_id)
+        .bind(&input.features)
+        .bind(input.timestamp_ms)
+        .bind(deleted_at_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    sqlx::query(SQL_INSERT_AUTO_SNAPSHOT_DATA)
+        .bind(id)
+        .bind(input.file_id)
+        .bind(data)
+        .bind(input.timestamp_ms)
+        .bind(deleted_at_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    Ok(())
 }
 
 /// `file_change` → project timestamp → `file` → `file_data`, the order
@@ -432,5 +540,83 @@ mod tests {
     fn malformed_metadata_becomes_an_empty_object() {
         assert_eq!(metadata_without_storage_ref("not json"), "{}");
         assert_eq!(metadata_without_storage_ref("[1,2]"), "{}");
+    }
+
+    fn locked_file(data: Value) -> LockedFile {
+        LockedFile {
+            revn: 10,
+            vern: 0,
+            version: Some(1),
+            features: vec!["fdata/pointer-map".to_owned()],
+            project_id: Uuid::nil(),
+            team_id: Uuid::nil(),
+            modified_at_ms: Some(1_000),
+            backend: FileDataBackend::Db,
+            storage_ref_id: None,
+            metadata: "{}".to_owned(),
+            data: Some(fdata::encode(&data, &fdata::Limits::default()).expect("encode")),
+        }
+    }
+
+    fn update_input() -> FileUpdateInput {
+        FileUpdateInput {
+            file_id: Uuid::nil(),
+            profile_id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            incoming_revn: 10,
+            expected_vern: 0,
+            features: Vec::new(),
+            team_features: None,
+            changes: vec![Value::map([
+                (Value::kw("type"), Value::kw("set-base-font-size")),
+                (Value::kw("base-font-size"), Value::str("18px")),
+            ])],
+            timestamp_ms: 2_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_blob_holds_the_pre_change_data() {
+        let locked = locked_file(Value::map([(
+            Value::kw("options"),
+            Value::map([(Value::kw("base-font-size"), Value::str("16px"))]),
+        )]));
+        let built = build_blob(None, &locked, &update_input(), true)
+            .await
+            .expect("build");
+
+        let snapshot = fdata::decode(
+            built.snapshot.as_deref().expect("snapshot"),
+            &fdata::Limits::default(),
+        )
+        .expect("decode snapshot");
+        assert_eq!(
+            snapshot
+                .get_kw("options")
+                .and_then(|options| options.get_kw("base-font-size"))
+                .and_then(Value::as_str),
+            Some("16px")
+        );
+
+        let updated = fdata::decode(&built.updated, &fdata::Limits::default()).expect("decode");
+        assert_eq!(
+            updated
+                .get_kw("options")
+                .and_then(|options| options.get_kw("base-font-size"))
+                .and_then(Value::as_str),
+            Some("18px")
+        );
+    }
+
+    #[tokio::test]
+    async fn no_snapshot_blob_when_the_policy_declines() {
+        let locked = locked_file(Value::map([(
+            Value::kw("options"),
+            Value::Map(transit::Map::new()),
+        )]));
+        let built = build_blob(None, &locked, &update_input(), false)
+            .await
+            .expect("build");
+        assert!(built.snapshot.is_none());
     }
 }

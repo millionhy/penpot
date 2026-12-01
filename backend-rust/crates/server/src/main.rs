@@ -32,13 +32,13 @@ use config::Config;
 use db::{Database, DbOptions};
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
-    PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgBinfileImportStore,
-    PgCommentStore, PgDashboardStore, PgDemoProfiles, PgEmailChangeStore, PgErrorReportStore,
-    PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFileUpdateStore, PgFontStore,
-    PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore, PgProfileSettingsStore,
-    PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator,
-    PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore,
-    PgWebhookSettingsStore,
+    AutoSnapshotSettings, PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore,
+    PgBinfileImportStore, PgCommentStore, PgDashboardStore, PgDemoProfiles, PgEmailChangeStore,
+    PgErrorReportStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFileUpdateStore,
+    PgFontStore, PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore,
+    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore,
+    PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore,
+    PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -82,6 +82,7 @@ use rpc::commands::update_file::UpdateFileCommands;
 use rpc::commands::verify_token::VerifyTokenCommands;
 use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
+use rpc::file_update::AutoSnapshotPolicy;
 use rpc::{
     build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult, Options,
     Registry, TokenResolver,
@@ -858,6 +859,24 @@ fn deletion_delay(config: &Config) -> std::time::Duration {
         .unwrap_or_else(|| std::time::Duration::from_hours(24 * 7))
 }
 
+/// `:auto-file-snapshot` flag plus the two `auto-file-snapshot-*` keys.
+fn auto_snapshot_settings(
+    config: &Config,
+    deletion_delay: std::time::Duration,
+) -> AutoSnapshotSettings {
+    let timeout = config
+        .duration("auto-file-snapshot-timeout")
+        .unwrap_or_else(|| std::time::Duration::from_hours(1));
+    AutoSnapshotSettings {
+        policy: AutoSnapshotPolicy {
+            enabled: config.flags().contains("auto-file-snapshot"),
+            every: config.i64("auto-file-snapshot-every").unwrap_or(20),
+            timeout_ms: i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX),
+        },
+        deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
 /// `ldap-*` keys. The provider connects per login, so a broken directory
 /// only fails that login, not server startup.
 fn ldap_provider(config: &Config, flags: &config::FlagSet) -> Option<Arc<dyn LdapProvider>> {
@@ -991,8 +1010,9 @@ fn register_file_commands(
     .with_enabled_features(config::enabled_features(config.flags()))
     .with_notifier(Arc::clone(&notifier))
     .register(registry);
-    let update_store =
-        PgFileUpdateStore::new(database.clone()).with_blob_store(Arc::clone(&blob_store));
+    let update_store = PgFileUpdateStore::new(database.clone())
+        .with_blob_store(Arc::clone(&blob_store))
+        .with_auto_snapshot(auto_snapshot_settings(config, deletion_delay));
     UpdateFileCommands::new(store.clone(), Arc::new(update_store))
         .with_enabled_features(config::enabled_features(config.flags()))
         .with_notifier(Arc::clone(&notifier))
