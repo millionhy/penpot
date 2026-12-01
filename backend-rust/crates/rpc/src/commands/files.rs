@@ -50,7 +50,7 @@
 //! its data, owner and library relations in one transaction.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -81,10 +81,6 @@ use super::{authentication_required, cause, not_found, params_validation};
 
 /// `quotes-upload-sessions-per-profile` default.
 pub const DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE: i32 = 5;
-
-/// File migrations are outside this slice. Keep the `ETag` stable across
-/// restarts and change this marker when the migration set is ported.
-const FILE_ETAG_MIGRATIONS: &str = "backend-rust-file-migrations-v1";
 
 /// `[:string {:min 1 :max 250}]` of the rename schema.
 pub const FILE_NAME_MAX: usize = 250;
@@ -1583,10 +1579,27 @@ fn file_etag(profile_id: Uuid, row: &FileEtagRow, flags: RoleFlags) -> String {
     );
     let source = format!(
         "{profile_id}/{}/{}/{}/{}/{}/",
-        row.revn, row.vern, FILE_ETAG_MIGRATIONS, row.modified_at_ms, permissions
+        row.revn,
+        row.vern,
+        etag_migrations(),
+        row.modified_at_ms,
+        permissions
     );
     let digest = Blake2b::<U32>::digest(source.as_bytes());
     format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(digest))
+}
+
+/// `(hash fmg/available-migrations)` of `get-file-etag`.
+///
+/// The digest follows the registered migration list, so shipping a new
+/// migration changes every file `ETag` even when the row is untouched.
+fn etag_migrations() -> &'static str {
+    static MARKER: OnceLock<String> = OnceLock::new();
+    MARKER.get_or_init(|| {
+        let source = super::file_create::AVAILABLE_MIGRATIONS.join(",");
+        let digest = Blake2b::<U32>::digest(source.as_bytes());
+        URL_SAFE_NO_PAD.encode(digest)
+    })
 }
 
 fn if_none_match(ctx: &CommandContext, etag: &str) -> bool {
@@ -3899,6 +3912,22 @@ mod tests {
             )
         );
         assert_ne!(etag, file_etag(profile, &row, RoleFlags::default()));
+    }
+
+    #[test]
+    fn file_etag_marker_follows_the_registered_migrations() {
+        let expected = {
+            let source = super::super::file_create::AVAILABLE_MIGRATIONS.join(",");
+            let digest = Blake2b::<U32>::digest(source.as_bytes());
+            URL_SAFE_NO_PAD.encode(digest)
+        };
+        assert_eq!(etag_migrations(), expected);
+        assert_eq!(etag_migrations(), etag_migrations());
+        assert_ne!(etag_migrations(), "backend-rust-file-migrations-v1");
+        assert_eq!(
+            super::super::file_create::AVAILABLE_MIGRATIONS.len(),
+            86
+        );
     }
 
     #[tokio::test]

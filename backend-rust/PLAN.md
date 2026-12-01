@@ -1164,11 +1164,10 @@ Clojure 的 `get-file` 通过通用 COND 中间件，用最小文件行和权限
   bundle、读对象存储并解码。
 - T37.4 ✅ 响应头：普通 200 响应同样带 `ETag`。
 
-已知偏差：Clojure key 中的
-`(hash fmg/available-migrations)` 在这里用固定
-`backend-rust-file-migrations-v1` 标记，文件迁移移植时需要同步换值；
-切换 Clojure/Rust 后端后的第一次请求可能各回一次 200。条件逻辑只接
-`get-file`，通用 RPC COND 中间件仍未移植。
+已知偏差：Clojure key 中的 `(hash fmg/available-migrations)` 在这里
+改用 `AVAILABLE_MIGRATIONS` 的 BLAKE2b-256 摘要（M187），摘要值不同
+但语义一致；切换 Clojure/Rust 后端后的第一次请求可能各回一次 200。
+条件逻辑只接 `get-file`，通用 RPC COND 中间件仍未移植。
 
 DoD ✅：rpc 文件路由 27 条、单元 5 条、pg live 1 条（新增轻量
 `ETag` 行断言，`#[ignore]`，待跑）；backend-rust 733 passed + 44
@@ -1808,6 +1807,11 @@ M186 补 `update-file` 审计事件：命令持可选 `AuditStore`，server
 `project-id`/`team-id`）的行，失败只 warn。files 新增 1 条用例；
 workspace 1522 passed + 82 ignored。已知偏差：中间件审计阶段
 仍为空操作，未跑真实 PG。下一步补 webhook 事件与 climit。
+M187 补 ETag 迁移标记：`get-file` 的 ETag 源串改用
+`AVAILABLE_MIGRATIONS` 拼接串的 BLAKE2b-256 摘要，经 `OnceLock`
+缓存；摘要随迁移集合变化，不再用固定占位。workspace 1523
+passed + 82 ignored。已知偏差：摘要算法与 Clojure murmur3 不同。
+下一步补 webhook 事件与 climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
