@@ -85,6 +85,11 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
         "add-media" => put_entry(data, "media", change, "object"),
         "mod-media" => merge_entry(data, "media", change, "object"),
         "del-media" => del_entry(data, "media", change),
+        "add-component" => add_component(data, change, timestamp_ms),
+        "mod-component" => mod_component(data, change, timestamp_ms),
+        "del-component" => del_component(data, change, timestamp_ms),
+        "restore-component" => restore_component(data, change, timestamp_ms),
+        "purge-component" => purge_component(data, change),
         "add-typography" => add_typography(data, change, timestamp_ms),
         "mod-typography" => mod_typography(data, change, timestamp_ms),
         "del-typography" => del_entry(data, "typographies", change),
@@ -1473,6 +1478,376 @@ fn del_entry(data: &mut Value, collection: &str, change: &Value) -> Result<(), C
         entries.remove(&Value::Uuid(id));
     });
     Ok(())
+}
+
+/// `ctkl/add-component`.
+fn add_component(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let mut component = Map::new();
+    component.insert(kw("id"), Value::Uuid(id));
+    component.insert(kw("name"), required(change, "name")?.clone());
+    component.insert(kw("path"), required(change, "path")?.clone());
+    component.insert(
+        kw("main-instance-id"),
+        required(change, "main-instance-id")?.clone(),
+    );
+    component.insert(
+        kw("main-instance-page"),
+        required(change, "main-instance-page")?.clone(),
+    );
+    for field in ["annotation", "variant-id", "variant-properties"] {
+        if let Some(value) = present(change, field) {
+            component.insert(kw(field), value.clone());
+        }
+    }
+    component.insert(kw("modified-at"), Value::Instant(timestamp_ms));
+    with_root_map(data, "components", |components| {
+        components.insert(Value::Uuid(id), Value::Map(component));
+    });
+    Ok(())
+}
+
+/// `ctkl/mod-component`.
+fn mod_component(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let Value::Map(root) = data else {
+        return Ok(());
+    };
+    let Some(mut components) = remove_components(root) else {
+        return Ok(());
+    };
+    let Some(mut entry) = components.remove(&Value::Uuid(id)) else {
+        root.insert(kw("components"), Value::Map(components));
+        return Ok(());
+    };
+    let Value::Map(component) = &mut entry else {
+        components.insert(Value::Uuid(id), entry);
+        root.insert(kw("components"), Value::Map(components));
+        return Ok(());
+    };
+    let before = component.clone();
+    for field in [
+        "name",
+        "path",
+        "main-instance-id",
+        "main-instance-page",
+        "objects",
+        "modified-at",
+    ] {
+        if let Some(value) = present(change, field) {
+            component.insert(kw(field), value.clone());
+        }
+    }
+    if change.get_kw("objects").is_some_and(Value::is_nil) {
+        component.remove(&kw("objects"));
+    }
+    for field in ["annotation", "variant-id", "variant-properties"] {
+        match change.get_kw(field) {
+            Some(value) if value.is_nil() => {
+                component.remove(&kw(field));
+            }
+            Some(value) => {
+                component.insert(kw(field), value.clone());
+            }
+            None => {}
+        }
+    }
+    if components_differ(&before, component) {
+        component.insert(kw("modified-at"), Value::Instant(timestamp_ms));
+    }
+    components.insert(Value::Uuid(id), entry);
+    root.insert(kw("components"), Value::Map(components));
+    Ok(())
+}
+
+/// `ctf/delete-component`.
+fn del_component(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let skip_undelete = is_true(change.get_kw("skip-undelete?"));
+    let (dx, dy) = point_delta(change);
+    let Value::Map(root) = data else {
+        return Ok(());
+    };
+    let Some(mut components) = remove_components(root) else {
+        return Ok(());
+    };
+    let Some(mut entry) = components.remove(&Value::Uuid(id)) else {
+        root.insert(kw("components"), Value::Map(components));
+        return Ok(());
+    };
+    if skip_undelete {
+        root.insert(kw("components"), Value::Map(components));
+        return Ok(());
+    }
+    let Value::Map(component) = &mut entry else {
+        components.insert(Value::Uuid(id), entry);
+        root.insert(kw("components"), Value::Map(components));
+        return Ok(());
+    };
+    if component
+        .get_kw("objects")
+        .is_none_or(|objects| objects.as_map().is_none_or(Map::is_empty))
+    {
+        if let Some(objects) = component_objects(root, component, dx, dy) {
+            component.insert(kw("objects"), Value::Map(objects));
+        }
+    }
+    component.insert(kw("deleted"), Value::Bool(true));
+    component.insert(kw("modified-at"), Value::Instant(timestamp_ms));
+    components.insert(Value::Uuid(id), entry);
+    root.insert(kw("components"), Value::Map(components));
+    Ok(())
+}
+
+/// `ctf/restore-component`.
+fn restore_component(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let page_id = required_uuid(change, "page-id")?;
+    let Value::Map(root) = data else {
+        return Ok(());
+    };
+    let Some(mut components) = remove_components(root) else {
+        return Ok(());
+    };
+    let Some(mut entry) = components.remove(&Value::Uuid(id)) else {
+        root.insert(kw("components"), Value::Map(components));
+        return Ok(());
+    };
+    let Value::Map(component) = &mut entry else {
+        components.insert(Value::Uuid(id), entry);
+        root.insert(kw("components"), Value::Map(components));
+        return Ok(());
+    };
+    if component.get_kw("variant-id").is_some() {
+        let variant = main_instance_variant(root, page_id, component);
+        component.insert(kw("variant-id"), variant);
+    }
+    component.remove(&kw("objects"));
+    component.remove(&kw("deleted"));
+    component.insert(kw("main-instance-page"), Value::Uuid(page_id));
+    component.insert(kw("modified-at"), Value::Instant(timestamp_ms));
+    components.insert(Value::Uuid(id), entry);
+    root.insert(kw("components"), Value::Map(components));
+    Ok(())
+}
+
+/// `ctf/purge-component`.
+fn purge_component(data: &mut Value, change: &Value) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let Value::Map(root) = data else {
+        return Ok(());
+    };
+    let Some(mut components) = remove_components(root) else {
+        return Ok(());
+    };
+    components.remove(&Value::Uuid(id));
+    root.insert(kw("components"), Value::Map(components));
+    Ok(())
+}
+
+fn remove_components(root: &mut Map) -> Option<Map> {
+    match root.remove(&kw("components")) {
+        Some(Value::Map(components)) => Some(components),
+        Some(other) => {
+            root.insert(kw("components"), other);
+            None
+        }
+        None => None,
+    }
+}
+
+/// `load-component-objects`: the main instance and its descendants, moved by
+/// `delta` so an undo of a cut-paste restores the old position.
+fn component_objects(root: &Map, component: &Map, dx: f64, dy: f64) -> Option<Map> {
+    let page_id = component
+        .get_kw("main-instance-page")
+        .and_then(Value::as_uuid)?;
+    let main_id = component
+        .get_kw("main-instance-id")
+        .and_then(Value::as_uuid)?;
+    let index = root.get_kw("pages-index")?.as_map()?;
+    let page = index.get(&Value::Uuid(page_id))?.as_map()?;
+    let objects = page.get_kw("objects")?.as_map()?;
+    let mut ids = vec![main_id];
+    collect_descendants(objects, main_id, &mut ids);
+    let mut out = Map::new();
+    for id in ids {
+        if let Some(shape) = objects.get(&Value::Uuid(id)) {
+            out.insert(Value::Uuid(id), move_shape(shape, dx, dy));
+        }
+    }
+    Some(out)
+}
+
+fn main_instance_variant(root: &Map, page_id: Uuid, component: &Map) -> Value {
+    let Some(main_id) = component
+        .get_kw("main-instance-id")
+        .and_then(Value::as_uuid)
+    else {
+        return Value::Nil;
+    };
+    root.get_kw("pages-index")
+        .and_then(Value::as_map)
+        .and_then(|index| index.get(&Value::Uuid(page_id)))
+        .and_then(Value::as_map)
+        .and_then(|page| page.get_kw("objects"))
+        .and_then(Value::as_map)
+        .and_then(|objects| objects.get(&Value::Uuid(main_id)))
+        .and_then(|shape| shape.get_kw("variant-id"))
+        .cloned()
+        .unwrap_or(Value::Nil)
+}
+
+fn components_differ(before: &Map, after: &Map) -> bool {
+    let ignored = |key: &Value| {
+        matches!(
+            key.as_keyword(),
+            Some("annotation" | "modified-at" | "variant-id" | "variant-properties")
+        )
+    };
+    let changed = |key: &Value| {
+        if key.as_keyword() == Some("objects") {
+            !same_object_ids(before.get(key), after.get(key))
+        } else {
+            before.get(key) != after.get(key)
+        }
+    };
+    before
+        .keys()
+        .chain(after.keys())
+        .any(|key| !ignored(key) && changed(key))
+}
+
+/// `ctk/extract-ids`: the object map keyed by id, so only the id set counts.
+fn same_object_ids(before: Option<&Value>, after: Option<&Value>) -> bool {
+    fn ids(value: Option<&Value>) -> BTreeSet<Uuid> {
+        value
+            .and_then(Value::as_map)
+            .map(|objects| objects.keys().filter_map(Value::as_uuid).collect())
+            .unwrap_or_default()
+    }
+    ids(before) == ids(after)
+}
+
+fn point_delta(change: &Value) -> (f64, f64) {
+    let Some(Value::Map(delta)) = change.get_kw("delta") else {
+        return (0.0, 0.0);
+    };
+    (
+        delta.get_kw("x").and_then(Value::as_f64).unwrap_or(0.0),
+        delta.get_kw("y").and_then(Value::as_f64).unwrap_or(0.0),
+    )
+}
+
+/// `gsh/move`: selrect, points, x/y, position-data and path/bool content.
+fn move_shape(shape: &Value, dx: f64, dy: f64) -> Value {
+    if dx == 0.0 && dy == 0.0 {
+        return shape.clone();
+    }
+    let mut shape = shape.clone();
+    let Value::Map(map) = &mut shape else {
+        return shape;
+    };
+    if let Some(value) = map.remove(&kw("selrect")) {
+        match value {
+            Value::Map(mut selrect) => {
+                shift(&mut selrect, "x", dx);
+                shift(&mut selrect, "y", dy);
+                shift(&mut selrect, "x1", dx);
+                shift(&mut selrect, "x2", dx);
+                shift(&mut selrect, "y1", dy);
+                shift(&mut selrect, "y2", dy);
+                map.insert(kw("selrect"), Value::Map(selrect));
+            }
+            other => {
+                map.insert(kw("selrect"), other);
+            }
+        }
+    }
+    if let Some(points) = map.remove(&kw("points")) {
+        map.insert(kw("points"), move_points(&points, dx, dy));
+    }
+    shift(map, "x", dx);
+    shift(map, "y", dy);
+    if let Some(position_data) = map.remove(&kw("position-data")) {
+        map.insert(kw("position-data"), move_points(&position_data, dx, dy));
+    }
+    if matches!(
+        map.get_kw("type").and_then(Value::as_keyword),
+        Some("path" | "bool")
+    ) {
+        if let Some(content) = map.remove(&kw("content")) {
+            map.insert(kw("content"), move_content(&content, dx, dy));
+        }
+    }
+    shape
+}
+
+fn move_points(points: &Value, dx: f64, dy: f64) -> Value {
+    let (Value::List(items) | Value::Array(items)) = points else {
+        return points.clone();
+    };
+    let moved = items
+        .iter()
+        .map(|point| {
+            let mut point = point.clone();
+            if let Value::Map(map) = &mut point {
+                shift(map, "x", dx);
+                shift(map, "y", dy);
+            }
+            point
+        })
+        .collect();
+    Value::List(moved)
+}
+
+fn move_content(content: &Value, dx: f64, dy: f64) -> Value {
+    let (Value::List(items) | Value::Array(items)) = content else {
+        return content.clone();
+    };
+    let moved = items
+        .iter()
+        .map(|segment| {
+            let mut segment = segment.clone();
+            if let Value::Map(map) = &mut segment {
+                if let Some(params) = map.remove(&kw("params")) {
+                    if let Value::Map(mut params) = params {
+                        shift(&mut params, "x", dx);
+                        shift(&mut params, "y", dy);
+                        shift(&mut params, "x1", dx);
+                        shift(&mut params, "x2", dx);
+                        shift(&mut params, "y1", dy);
+                        shift(&mut params, "y2", dy);
+                        map.insert(kw("params"), Value::Map(params));
+                    } else {
+                        map.insert(kw("params"), params);
+                    }
+                }
+            }
+            segment
+        })
+        .collect();
+    Value::List(moved)
+}
+
+fn shift(map: &mut Map, key: &str, delta: f64) {
+    if delta == 0.0 {
+        return;
+    }
+    let Some(value) = map.remove(&kw(key)) else {
+        return;
+    };
+    let next = match value {
+        Value::Integer(number) => Value::Double(integer_to_f64(number) + delta),
+        Value::Double(number) => Value::Double(number + delta),
+        other => other,
+    };
+    map.insert(kw(key), next);
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn integer_to_f64(value: i64) -> f64 {
+    value as f64
 }
 
 fn set_string(page: &mut Map, change: &Value, field: &str, key: &str) {
@@ -2958,5 +3333,248 @@ mod tests {
             data.get_kw("fix").and_then(Value::as_keyword),
             Some("parents")
         );
+    }
+
+    fn component_change(kind: &str) -> Value {
+        Value::map([
+            (kw("type"), kw(kind)),
+            (kw("id"), Value::Uuid(COMPONENT)),
+            (kw("name"), Value::str("Button")),
+            (kw("path"), Value::str("Components")),
+            (kw("main-instance-id"), Value::Uuid(RECT)),
+            (kw("main-instance-page"), Value::Uuid(P1)),
+        ])
+    }
+
+    /// A page whose `RECT` has one child, plus an added component that points
+    /// at it.
+    fn component_data() -> Value {
+        let mut data = base_data();
+        let rect = Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+            (kw("parent-id"), Value::Uuid(ROOT_ID)),
+            (kw("x"), Value::Double(5.0)),
+            (kw("y"), Value::Double(6.0)),
+            (
+                kw("selrect"),
+                Value::map([
+                    (kw("x"), Value::Double(5.0)),
+                    (kw("y"), Value::Double(6.0)),
+                    (kw("x1"), Value::Double(5.0)),
+                    (kw("y1"), Value::Double(6.0)),
+                    (kw("x2"), Value::Double(15.0)),
+                    (kw("y2"), Value::Double(16.0)),
+                    (kw("width"), Value::Double(10.0)),
+                    (kw("height"), Value::Double(10.0)),
+                ]),
+            ),
+            (
+                kw("points"),
+                Value::List(vec![Value::map([
+                    (kw("x"), Value::Double(5.0)),
+                    (kw("y"), Value::Double(6.0)),
+                ])]),
+            ),
+            (kw("shapes"), Value::List(vec![Value::Uuid(GROUP)])),
+        ]);
+        let group = Value::map([
+            (kw("id"), Value::Uuid(GROUP)),
+            (kw("type"), kw("group")),
+            (kw("parent-id"), Value::Uuid(RECT)),
+            (kw("shapes"), Value::List(Vec::new())),
+        ]);
+        let root_shape = Value::map([
+            (kw("id"), Value::Uuid(ROOT_ID)),
+            (kw("type"), kw("frame")),
+            (kw("parent-id"), Value::Uuid(ROOT_ID)),
+            (kw("frame-id"), Value::Uuid(ROOT_ID)),
+            (kw("shapes"), Value::List(vec![Value::Uuid(RECT)])),
+        ]);
+        let page = Value::map([
+            (kw("id"), Value::Uuid(P1)),
+            (kw("name"), Value::str("Page")),
+            (
+                kw("objects"),
+                Value::map([
+                    (Value::Uuid(ROOT_ID), root_shape),
+                    (Value::Uuid(RECT), rect),
+                    (Value::Uuid(GROUP), group),
+                ]),
+            ),
+        ]);
+        let Value::Map(root) = &mut data else {
+            panic!("data");
+        };
+        let Some(Value::Map(mut index)) = root.remove(&kw("pages-index")) else {
+            panic!("pages-index");
+        };
+        index.insert(Value::Uuid(P1), page);
+        root.insert(kw("pages-index"), Value::Map(index));
+        apply(&mut data, component_change("add-component"));
+        data
+    }
+
+    fn component(data: &Value) -> &Map {
+        let Some(Value::Map(components)) = data.get_kw("components") else {
+            panic!("components");
+        };
+        let Some(Value::Map(component)) = components.get(&Value::Uuid(COMPONENT)) else {
+            panic!("component");
+        };
+        component
+    }
+
+    #[test]
+    fn add_component_stores_identity_and_touches_it() {
+        let data = component_data();
+        let component = component(&data);
+        assert_eq!(component.get_kw("id"), Some(&Value::Uuid(COMPONENT)));
+        assert_eq!(
+            component.get_kw("name").and_then(Value::as_str),
+            Some("Button")
+        );
+        assert_eq!(
+            component.get_kw("path").and_then(Value::as_str),
+            Some("Components")
+        );
+        assert_eq!(
+            component.get_kw("main-instance-id"),
+            Some(&Value::Uuid(RECT))
+        );
+        assert_eq!(
+            component.get_kw("main-instance-page"),
+            Some(&Value::Uuid(P1))
+        );
+        assert_eq!(component.get_kw("modified-at"), Some(&Value::Instant(AT)));
+    }
+
+    #[test]
+    fn mod_component_touches_only_structural_changes() {
+        let mut data = component_data();
+        process_changes_at(
+            &mut data,
+            &[Value::map([
+                (kw("type"), kw("mod-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("name"), Value::str("Primary")),
+            ])],
+            AT + 1,
+        )
+        .expect("rename");
+        assert_eq!(
+            component(&data).get_kw("name").and_then(Value::as_str),
+            Some("Primary")
+        );
+        assert_eq!(
+            component(&data).get_kw("modified-at"),
+            Some(&Value::Instant(AT + 1))
+        );
+
+        process_changes_at(
+            &mut data,
+            &[Value::map([
+                (kw("type"), kw("mod-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("annotation"), Value::str("note")),
+            ])],
+            AT + 2,
+        )
+        .expect("annotate");
+        assert_eq!(
+            component(&data)
+                .get_kw("annotation")
+                .and_then(Value::as_str),
+            Some("note")
+        );
+        assert_eq!(
+            component(&data).get_kw("modified-at"),
+            Some(&Value::Instant(AT + 1))
+        );
+    }
+
+    #[test]
+    fn del_component_keeps_the_moved_subtree_and_restore_clears_it() {
+        let mut data = component_data();
+        process_changes_at(
+            &mut data,
+            &[Value::map([
+                (kw("type"), kw("del-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (
+                    kw("delta"),
+                    Value::map([
+                        (kw("x"), Value::Double(10.0)),
+                        (kw("y"), Value::Double(20.0)),
+                    ]),
+                ),
+            ])],
+            AT + 3,
+        )
+        .expect("delete");
+
+        let entry = component(&data);
+        assert_eq!(entry.get_kw("deleted"), Some(&Value::Bool(true)));
+        assert_eq!(entry.get_kw("modified-at"), Some(&Value::Instant(AT + 3)));
+        let Some(Value::Map(objects)) = entry.get_kw("objects") else {
+            panic!("component objects");
+        };
+        assert_eq!(objects.len(), 2);
+        let rect = objects.get(&Value::Uuid(RECT)).expect("main instance");
+        assert_eq!(rect.get_kw("x"), Some(&Value::Double(15.0)));
+        assert_eq!(rect.get_kw("y"), Some(&Value::Double(26.0)));
+        let Some(Value::Map(selrect)) = rect.get_kw("selrect") else {
+            panic!("selrect");
+        };
+        assert_eq!(selrect.get_kw("x"), Some(&Value::Double(15.0)));
+        assert_eq!(selrect.get_kw("y1"), Some(&Value::Double(26.0)));
+        assert!(objects.get(&Value::Uuid(GROUP)).is_some());
+
+        process_changes_at(
+            &mut data,
+            &[Value::map([
+                (kw("type"), kw("restore-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("page-id"), Value::Uuid(P1)),
+            ])],
+            AT + 4,
+        )
+        .expect("restore");
+        let entry = component(&data);
+        assert!(entry.get_kw("objects").is_none());
+        assert!(entry.get_kw("deleted").is_none());
+        assert_eq!(entry.get_kw("modified-at"), Some(&Value::Instant(AT + 4)));
+    }
+
+    #[test]
+    fn del_component_can_skip_the_undelete_copy_and_purge_removes_it() {
+        let mut data = component_data();
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("del-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("skip-undelete?"), Value::Bool(true)),
+            ]),
+        );
+        let Some(Value::Map(components)) = data.get_kw("components") else {
+            panic!("components");
+        };
+        assert!(components.get(&Value::Uuid(COMPONENT)).is_none());
+
+        let mut data = component_data();
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("purge-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+            ]),
+        );
+        assert!(data
+            .get_kw("components")
+            .and_then(Value::as_map)
+            .expect("components")
+            .get(&Value::Uuid(COMPONENT))
+            .is_none());
     }
 }

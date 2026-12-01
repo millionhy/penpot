@@ -1732,6 +1732,11 @@ M174 注册 `update-file`：权限、feature、版本冲突与
 到此 186 条 Clojure 命令均有同名 Rust 注册。下一步补文件迁移、
 完整校验、自动快照、媒体引用修复与审计/webhook/climit，再收
 storage 写后端。
+M175 补组件变更族：`:add-component`、`:mod-component`、
+`:del-component`、`:restore-component` 与 `:purge-component`。
+删除默认把主实例和子孙复制进组件并按 `delta` 移动，`skip-undelete?`
+直接移除；恢复清 `:objects`/`:deleted` 并更新主实例页和变体引用。
+changes 37 条测试。下一步补 token 变更族与 `:reg-objects`。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

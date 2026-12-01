@@ -249,6 +249,8 @@
 
 | 阶段 B（M174） | **M174 ✅（2026-12-02）**：`update-file` 接线。编辑权限、feature 检查、`vern`/`revn` 冲突与 `changes-with-metadata` 展平；应答只回提交前 `{revn}`。提交后发 `:file-change`，共享文件含库变更时另发 `:library-change` 到团队 topic。rpc 8 条新测；workspace 1478 passed + 82 ignored；记录见 `rewrite.md` §7.270。已知偏差：文件迁移、完整校验、自动 snapshot、媒体引用修复、审计/webhook/climit 未接 |
 
+| 阶段 B（M175） | **M175 ✅（2026-12-02）**：组件变更族。`add/mod/del/restore/purge-component` 全部接入；删除默认复制主实例与子孙并按 `delta` 移动，`skip-undelete?` 直接移除，恢复清 `:objects`/`:deleted` 并更新主实例页与变体引用。changes 37 条测试；workspace 1482 passed + 82 ignored；记录见 `rewrite.md` §7.271。已知偏差：`:reg-objects` 与 token 变更族未移植 |
+
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
 | # | 决策 |
