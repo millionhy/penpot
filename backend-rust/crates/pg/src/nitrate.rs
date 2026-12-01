@@ -7,8 +7,8 @@ use errors::Cause;
 use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
     NewOrganizationInvitation, NitrateInvitationStore, NitrateOrganizationInviteStore,
-    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamDetailStore, OrganizationInvitation,
-    SsoSessionStore, StoredOrganizationInvitation, TeamDetailRow,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateTeamDetailStore,
+    OrganizationInvitation, SsoSessionStore, StoredOrganizationInvitation, TeamDetailRow,
 };
 use rpc::commands::teams::TeamStore;
 use sqlx::Row;
@@ -377,6 +377,36 @@ impl NitrateOrganizationInviteStore for crate::PgTeamStore {
 
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(StoredOrganizationInvitation { recent })
+    }
+}
+
+/// `sql:get-reassign-to` of `remove-from-organization`: admins first, then
+/// the oldest non-owner member, never the removed profile.
+const SQL_REASSIGN_TO: &str = "SELECT tpr.profile_id \
+     FROM team_profile_rel AS tpr \
+    WHERE tpr.team_id = $1 \
+      AND tpr.profile_id <> $2 \
+      AND tpr.is_owner IS NOT TRUE \
+    ORDER BY CASE WHEN tpr.is_admin IS TRUE THEN 1 ELSE 2 END, \
+             tpr.created_at, \
+             tpr.profile_id \
+    LIMIT 1";
+
+#[async_trait]
+impl NitrateReassignStore for crate::PgTeamStore {
+    async fn reassign_target(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<Option<Uuid>, Cause> {
+        let row = sqlx::query(SQL_REASSIGN_TO)
+            .bind(team_id)
+            .bind(profile_id)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("profile_id").map_err(db::map_sqlx))
+            .transpose()
     }
 }
 

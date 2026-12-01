@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.234 本轮（2026-12-01，第二百三十三批：backend-rust M136 组织移除成员）
+
+- 目标：补 `remove-from-organization`（组织 owner 移除成员）。
+- 行为：需会话；`profile-id`/`organization-id`/`organization-name`/
+  `default-team-id` 四个参数。按 Nitrate 摘要团队与 `calculate_valid_teams`
+  得到待删、待移交、待退出三组；移交组用新增
+  `NitrateReassignStore::reassign_target`（管理员优先，其次最早加入的
+  非 owner 成员）选接手人，选不到回 `validation/nobody-to-reassign-team`。
+- 复用：把 `leave-organization` 的执行段抽成 `run_leave_plan`，两条命令
+  共用删除、退出、默认团队前缀/删除、detach 与 Nitrate 移除调用；
+  `remove-from-organization` 跳过成员侧校验，`user-who-delete-member`
+  取 actor（`uuid/zero` 视为系统、传 null），`deleted-by-role` 为
+  `organization-owner`。
+- 通知：结束后向被移除 profile 主题发 `:user-organization-change`，
+  带组织 id/名称与 `dashboard.user-no-longer-belong-organization`。
+- 测试：rpc nitrate 106 条（完整计划与通知、无接手人、零 actor 三条）；
+  workspace 1271 passed + 81 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。RPC 清单 177/189。
+- 已知偏差：PG 的 `sql:get-reassign-to` 只做编译与语句复述，未跑 live
+  PG；审计事件未接；Nitrate 摘要缺失时沿用 Clojure 的 `not-valid-teams`
+  口径（本命令不做 owner 校验）。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.233 本轮（2026-12-01，第二百三十二批：backend-rust M135 组织邀请）
 
 - 目标：补 `invite-to-organization`（`create-organization-invitation`）。

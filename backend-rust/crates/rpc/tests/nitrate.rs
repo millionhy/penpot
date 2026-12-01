@@ -13,8 +13,8 @@ use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
     NewOrganizationInvitation, NitrateClient, NitrateCommands, NitrateConnectivity,
     NitrateIdentity, NitrateInvitationStore, NitrateOrganizationInviteStore,
-    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamDetailStore, NitrateTeamMemberRow,
-    NitrateTeamRow, NitrateTeamStore, OidcDiscovery, OrganizationInvitation,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateTeamDetailStore,
+    NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery, OrganizationInvitation,
     OrganizationMembership, OrganizationPermissions, OrganizationSso, OrganizationSummary,
     OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore, StoredOrganizationInvitation,
     SubscriptionWarning, TeamDetailRow, TeamOrganization,
@@ -4577,6 +4577,191 @@ async fn invite_to_organization_requires_a_session() {
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(store.stored.lock().expect("stored").is_empty());
+}
+
+#[derive(Default)]
+struct ReassignStore {
+    targets: HashMap<Uuid, Uuid>,
+    calls: Mutex<Vec<(Uuid, Uuid)>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateReassignStore for ReassignStore {
+    async fn reassign_target(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<Option<Uuid>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push((team_id, profile_id));
+        Ok(self.targets.get(&team_id).copied())
+    }
+}
+
+fn remove_router(
+    client: Arc<Client>,
+    teams: Arc<LeaveTeams>,
+    reassign: Arc<ReassignStore>,
+    notifier: Arc<RecordingNotifier>,
+) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles::default()),
+        teams,
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_reassign(reassign)
+    .with_notifier(notifier)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn removal_params() -> Value {
+    Value::map([
+        (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+        (Value::kw("organization-name"), Value::str("Acme")),
+        (Value::kw("default-team-id"), Value::Uuid(DEFAULT_TEAM)),
+    ])
+}
+
+fn remove_teams() -> Arc<LeaveTeams> {
+    Arc::new(LeaveTeams {
+        rows: leave_rows(),
+        file_counts: HashMap::from([(SHARED_TEAM, 2)]),
+        ..LeaveTeams::default()
+    })
+}
+
+#[tokio::test]
+async fn remove_from_organization_runs_the_leave_plan_and_notifies() {
+    let target = Uuid::from_u128(0x11);
+    let reassign = Arc::new(ReassignStore {
+        targets: HashMap::from([(SHARED_TEAM, target)]),
+        ..ReassignStore::default()
+    });
+    let teams = remove_teams();
+    let notifier = Arc::new(RecordingNotifier::default());
+    let client = leave_client(None);
+    let router = remove_router(
+        Arc::clone(&client),
+        Arc::clone(&teams),
+        Arc::clone(&reassign),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params("remove-from-organization", Some(PROFILE), removal_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        reassign.calls.lock().expect("calls").as_slice(),
+        [(SHARED_TEAM, PROFILE)]
+    );
+    assert_eq!(
+        teams.left.lock().expect("left").as_slice(),
+        [(EXIT_TEAM, None), (SHARED_TEAM, Some(target))]
+    );
+    assert_eq!(
+        teams.deleted.lock().expect("deleted").as_slice(),
+        [(SOLO_TEAM, false), (DEFAULT_TEAM, true)]
+    );
+    assert_eq!(
+        client.removed_profiles.lock().expect("removed").as_slice(),
+        [(
+            PROFILE,
+            ORGANIZATION,
+            Some(PROFILE),
+            Some("organization-owner".to_owned())
+        )]
+    );
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0, PROFILE);
+    assert_eq!(
+        published[0].1.get_kw("type").and_then(Value::as_keyword),
+        Some("user-organization-change")
+    );
+    assert_eq!(published[0].1.get_kw("topic"), Some(&Value::Uuid(PROFILE)));
+    assert_eq!(
+        published[0]
+            .1
+            .get_kw("notification")
+            .and_then(Value::as_str),
+        Some("dashboard.user-no-longer-belong-organization")
+    );
+}
+
+#[tokio::test]
+async fn remove_from_organization_reports_a_missing_reassignment_target() {
+    let reassign = Arc::new(ReassignStore::default());
+    let teams = remove_teams();
+    let notifier = Arc::new(RecordingNotifier::default());
+    let client = leave_client(None);
+    let router = remove_router(
+        Arc::clone(&client),
+        Arc::clone(&teams),
+        reassign,
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params("remove-from-organization", Some(PROFILE), removal_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("nobody-to-reassign-team")
+    );
+    assert!(teams.left.lock().expect("left").is_empty());
+    assert!(client.removed_profiles.lock().expect("removed").is_empty());
+    assert!(notifier.published.lock().expect("published").is_empty());
+}
+
+#[tokio::test]
+async fn remove_from_organization_treats_a_zero_actor_as_the_system() {
+    let target = Uuid::from_u128(0x11);
+    let reassign = Arc::new(ReassignStore {
+        targets: HashMap::from([(SHARED_TEAM, target)]),
+        ..ReassignStore::default()
+    });
+    let teams = remove_teams();
+    let notifier = Arc::new(RecordingNotifier::default());
+    let client = leave_client(None);
+    let router = remove_router(Arc::clone(&client), Arc::clone(&teams), reassign, notifier);
+    let response = send(
+        &router,
+        post_params(
+            "remove-from-organization",
+            Some(Uuid::nil()),
+            removal_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        client.removed_profiles.lock().expect("removed").as_slice(),
+        [(
+            PROFILE,
+            ORGANIZATION,
+            None,
+            Some("organization-owner".to_owned())
+        )]
+    );
 }
 
 #[tokio::test]

@@ -423,6 +423,14 @@ pub trait NitrateTeamStore: Send + Sync {
     ) -> Result<(), Cause>;
 }
 
+/// `sql:get-reassign-to` of `remove-from-organization`: the team member who
+/// takes over an owned team, preferring admins and then the oldest member.
+#[async_trait]
+pub trait NitrateReassignStore: Send + Sync {
+    async fn reassign_target(&self, team_id: Uuid, profile_id: Uuid)
+        -> Result<Option<Uuid>, Cause>;
+}
+
 /// One `sql:get-organization-invitations` row, `photo-id` resolved by the
 /// command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -575,6 +583,8 @@ pub struct NitrateCommands {
     /// Token issuer of the organization invitation, without a header when
     /// wired by the server.
     invite_token: Option<Token>,
+    /// `sql:get-reassign-to`; absent in the read-only test routers.
+    reassign: Option<Arc<dyn NitrateReassignStore>>,
     /// `sql:get-teams-detail`; absent in the read-only test routers.
     team_details: Option<Arc<dyn NitrateTeamDetailStore>>,
     /// Realtime publisher of `notify-team-change`; absent in the read-only
@@ -610,6 +620,7 @@ impl NitrateCommands {
             invitations: None,
             organization_invites: None,
             invite_token: None,
+            reassign: None,
             team_details: None,
             notifier: None,
         }
@@ -664,6 +675,13 @@ impl NitrateCommands {
     ) -> Self {
         self.organization_invites = Some(invites);
         self.invite_token = Some(token.without_header());
+        self
+    }
+
+    /// Wire `remove-from-organization`'s reassignment lookup.
+    #[must_use]
+    pub fn with_reassign(mut self, reassign: Arc<dyn NitrateReassignStore>) -> Self {
+        self.reassign = Some(reassign);
         self
     }
 
@@ -894,6 +912,36 @@ impl NitrateCommands {
                     .params(ParamSchema::new([
                         ParamSpec::required("email", ParamKind::Email),
                         ParamSpec::required("organization", ParamKind::Any),
+                    ])),
+                );
+            }
+
+            if let Some(reassign) = self.reassign.clone() {
+                let client = self.client.clone();
+                let teams = Arc::clone(&self.teams);
+                let notifier = self.notifier.clone();
+                let queue = self.queue.clone();
+                let clock = Arc::clone(&self.clock);
+                let deletion_delay_ms = self.deletion_delay_ms;
+                registry.register(
+                    Command::new("remove-from-organization", move |ctx| {
+                        remove_from_organization(
+                            enabled,
+                            client.clone(),
+                            Arc::clone(&teams),
+                            Arc::clone(&reassign),
+                            notifier.clone(),
+                            queue.clone(),
+                            deletion_delay_ms,
+                            Arc::clone(&clock),
+                            ctx,
+                        )
+                    })
+                    .params(ParamSchema::new([
+                        ParamSpec::required("profile-id", ParamKind::Uuid),
+                        ParamSpec::required("organization-id", ParamKind::Uuid),
+                        ParamSpec::required("organization-name", ParamKind::Str),
+                        ParamSpec::required("default-team-id", ParamKind::Uuid),
                     ])),
                 );
             }
@@ -2922,48 +2970,212 @@ fn leave_organization(
 
         assert_membership(client.as_ref(), profile_id, organization_id).await?;
 
-        let mut plan_input = teams_to_delete.clone();
-        plan_input.push(default_team_id);
-        let file_counts = teams.team_file_counts(&plan_input).await?;
-        let plan = build_leave_plan(&file_counts, default_team_id, &teams_to_delete);
-
-        let now_ms = clock();
-        let deleted_at_ms = now_ms.saturating_add(deletion_delay_ms);
-        for team_id in &plan.deletable_team_ids {
-            teams
-                .delete_team(*team_id, false, deleted_at_ms, now_ms, &queue)
-                .await?;
-            client.delete_team(*team_id).await?;
-        }
-        for team in &teams_to_leave {
-            teams
-                .leave_team(team.id, profile_id, team.reassign_to)
-                .await?;
-        }
-        if plan.keep_default_team {
-            let prefix = format!("[{}] ", sanitize_string(&organization_name));
-            teams
-                .prefix_team_name_and_unset_default(default_team_id, &prefix)
-                .await?;
-        } else {
-            teams
-                .delete_team(default_team_id, true, deleted_at_ms, now_ms, &queue)
-                .await?;
-            client.delete_team(default_team_id).await?;
-        }
-        for team_id in &plan.detach_team_ids {
-            client
-                .remove_team_from_organization(organization_id, *team_id)
-                .await?;
-        }
-        client
-            .remove_profile_from_organization(
+        run_leave_plan(
+            teams.as_ref(),
+            client.as_ref(),
+            &LeaveRun {
                 profile_id,
                 organization_id,
-                Some(profile_id),
-                Some("organization-member"),
+                organization_name: &organization_name,
+                default_team_id,
+                teams_to_delete: &teams_to_delete,
+                teams_to_leave: &teams_to_leave,
+                actor: Some(profile_id),
+                role: "organization-member",
+                queue: &queue,
+                deletion_delay_ms,
+                now_ms: clock(),
+            },
+        )
+        .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// The shared half of `leave-organization` and `remove-from-organization`:
+/// `cnit/leave-organization` after its validation step.
+struct LeaveRun<'a> {
+    profile_id: Uuid,
+    organization_id: Uuid,
+    organization_name: &'a str,
+    default_team_id: Uuid,
+    teams_to_delete: &'a [Uuid],
+    teams_to_leave: &'a [LeaveTeam],
+    /// `user-who-delete-member`; `uuid/zero` arrives as `None`.
+    actor: Option<Uuid>,
+    /// `deleted-by-role`.
+    role: &'a str,
+    queue: &'a str,
+    deletion_delay_ms: i64,
+    now_ms: i64,
+}
+
+async fn run_leave_plan(
+    teams: &dyn NitrateTeamStore,
+    client: &dyn NitrateClient,
+    run: &LeaveRun<'_>,
+) -> Result<(), Cause> {
+    let mut plan_input = run.teams_to_delete.to_vec();
+    plan_input.push(run.default_team_id);
+    let file_counts = teams.team_file_counts(&plan_input).await?;
+    let plan = build_leave_plan(&file_counts, run.default_team_id, run.teams_to_delete);
+
+    let deleted_at_ms = run.now_ms.saturating_add(run.deletion_delay_ms);
+    for team_id in &plan.deletable_team_ids {
+        teams
+            .delete_team(*team_id, false, deleted_at_ms, run.now_ms, run.queue)
+            .await?;
+        client.delete_team(*team_id).await?;
+    }
+    for team in run.teams_to_leave {
+        teams
+            .leave_team(team.id, run.profile_id, team.reassign_to)
+            .await?;
+    }
+    if plan.keep_default_team {
+        let prefix = format!("[{}] ", sanitize_string(run.organization_name));
+        teams
+            .prefix_team_name_and_unset_default(run.default_team_id, &prefix)
+            .await?;
+    } else {
+        teams
+            .delete_team(
+                run.default_team_id,
+                true,
+                deleted_at_ms,
+                run.now_ms,
+                run.queue,
             )
             .await?;
+        client.delete_team(run.default_team_id).await?;
+    }
+    for team_id in &plan.detach_team_ids {
+        client
+            .remove_team_from_organization(run.organization_id, *team_id)
+            .await?;
+    }
+    client
+        .remove_profile_from_organization(
+            run.profile_id,
+            run.organization_id,
+            run.actor,
+            Some(run.role),
+        )
+        .await?;
+    Ok(())
+}
+
+/// `remove-from-organization`: an organization owner takes another profile
+/// out. The leave plan starts from the same computed teams as
+/// `leave-organization`, without the member-side validation, and the file
+/// and team stores act on the removed profile.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one command needs the client, two stores, the bus and timing"
+)]
+fn remove_from_organization(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    reassign: Arc<dyn NitrateReassignStore>,
+    notifier: Option<Arc<dyn Notifier>>,
+    queue: String,
+    deletion_delay_ms: i64,
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(actor_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        // `(when-not (= actor-profile-id uuid/zero) ...)`: a zero actor means
+        // the system removed the member, so the audit fields stay empty.
+        let actor = (actor_id != Uuid::nil()).then_some(actor_id);
+        let Some(profile_id) = ctx.param("profile-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization_name) = ctx.param("organization-name").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        let Some(default_team_id) = ctx.param("default-team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(client) = client.filter(|_| enabled) else {
+            return Err(organization_does_not_exist());
+        };
+
+        let summary = client.organization_summary(organization_id).await?;
+        let organization_team_ids: Vec<Uuid> = summary
+            .as_ref()
+            .map(|summary| summary.teams.iter().map(|team| team.id).collect())
+            .unwrap_or_default();
+        let organization_teams = teams
+            .organization_teams_for_profile(profile_id, &organization_team_ids)
+            .await?;
+        let valid = calculate_valid_teams(&organization_teams, default_team_id);
+
+        let mut teams_to_leave: Vec<LeaveTeam> = valid
+            .to_exit
+            .iter()
+            .map(|team| LeaveTeam {
+                id: team.id,
+                reassign_to: None,
+            })
+            .collect();
+        for team in &valid.to_transfer {
+            let Some(target) = reassign.reassign_target(team.id, profile_id).await? else {
+                return Err(cause("validation", "nobody-to-reassign-team", None));
+            };
+            teams_to_leave.push(LeaveTeam {
+                id: team.id,
+                reassign_to: Some(target),
+            });
+        }
+
+        assert_membership(client.as_ref(), profile_id, organization_id).await?;
+        let now_ms = clock();
+        run_leave_plan(
+            teams.as_ref(),
+            client.as_ref(),
+            &LeaveRun {
+                profile_id,
+                organization_id,
+                organization_name,
+                default_team_id,
+                teams_to_delete: &valid.to_delete_ids,
+                teams_to_leave: &teams_to_leave,
+                actor,
+                role: "organization-owner",
+                queue: &queue,
+                deletion_delay_ms,
+                now_ms,
+            },
+        )
+        .await?;
+
+        if let Some(notifier) = notifier {
+            notifier
+                .publish(
+                    profile_id,
+                    notify::message([
+                        (Value::kw("type"), Value::kw("user-organization-change")),
+                        (Value::kw("topic"), Value::Uuid(profile_id)),
+                        (Value::kw("organization-id"), Value::Uuid(organization_id)),
+                        (
+                            Value::kw("organization-name"),
+                            Value::str(organization_name),
+                        ),
+                        (
+                            Value::kw("notification"),
+                            Value::str("dashboard.user-no-longer-belong-organization"),
+                        ),
+                    ]),
+                )
+                .await;
+        }
         Ok(CommandResult::empty())
     })
 }

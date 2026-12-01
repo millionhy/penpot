@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.233 为 M135 组织邀请；§7.232 为 M134 用户组织删除通知 |
+| 最新记录 | §7.234 为 M136 组织移除成员；§7.233 为 M135 组织邀请 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -195,6 +195,7 @@
 | 阶段 B（M133） | **M133 ✅（2026-12-01）**：`notify-organization-deletion`。公开命令，按 Nitrate 组织摘要处理导入的 Personal Projects 团队：有活跃文件的加 `[组织名] ` 前缀并清 `is_default`，没文件的按 `deletion-delay` 软删并入队 `delete-object`（允许默认团队）；随后向组织主题发 `:organization-deleted`，带全部团队 id 与被删 id。空摘要/未配置 Nitrate 直接 204。抽出 `manage_deleted_organization_teams` 供 M134 复用。rpc nitrate 96 条；workspace 1254 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.231。已知偏差：逐团队写而非单事务、未跑 live PG/Redis |
 | 阶段 B（M134） | **M134 ✅（2026-12-01）**：`notify-user-organizations-deletion`。需会话，`profile-id` 必须 uuid；新增 `NitrateClient::owned_organizations`（`api/users/<id>/owned-organizations`，`[:vector schema:organization-summary]`）取用户拥有的组织，逐个跑 M133 的删除计划并各自发 `:organization-deleted`；空列表/未配置 Nitrate 回 204。单条摘要解析抽成 `parse_organization_summary_value` 与数组入口共用。rpc nitrate 99 条 + lib 1 条；workspace 1258 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.232。已知偏差：顺序执行、未跑真实 Nitrate/PG/Redis |
 | 阶段 B（M135） | **M135 ✅（2026-12-01）**：`invite-to-organization`。需会话；`organization.id` 只用于查 Nitrate 摘要，owner 不符/摘要缺失/未配置都回 `object-not-found`；品牌（名称、logo、头像底色、SSO 提示）只用摘要，请求里的组织字段不参与渲染。新增 `NitrateOrganizationInviteStore` 与 PG 实现：按 `(org_id, email_to, team_id IS NULL)` upsert 组织邀请行（角色 `editor`、100 年），5 分钟内重复只刷新，邮件任务与行同事务排队 `sendmail`。邀请令牌 `iss=team-invitation` 带组织 id/名称，附 30 天身份令牌。`mailer` 新增 `invite-to-organization` 渲染并补 `{% else %}`。rpc nitrate 103 条 + mailer 5 条 + 单测 2 条 + pg live 1 条；workspace 1268 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.233。已知偏差：邮箱验证关闭的直入组织捷径、审计事件未接、未跑真实 Nitrate/PG/Redis |
+| 阶段 B（M136） | **M136 ✅（2026-12-01）**：`remove-from-organization`。需会话；按 Nitrate 摘要团队与 `calculate_valid_teams` 得到待删/待移交/待退出，移交组用新增 `NitrateReassignStore::reassign_target`（管理员优先、其次最早非 owner 成员）选接手人，缺人回 `nobody-to-reassign-team`。`leave-organization` 的执行段抽成 `run_leave_plan` 共用：删团队、退出、默认团队前缀或删除、detach 与 Nitrate 移除；本命令跳过成员侧校验，`deleted-by-role = organization-owner`，零 actor 视为系统传 null，最后发 `:user-organization-change`。rpc nitrate 106 条；workspace 1271 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.234。已知偏差：PG `sql:get-reassign-to` 未跑 live PG、审计事件未接 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

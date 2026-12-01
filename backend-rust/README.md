@@ -438,6 +438,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   100 年），5 分钟内重复只刷新，邮件任务与行同事务排队 `sendmail`。
   rpc nitrate 103 条 + mailer 5 条 + 单测 2 条 + pg live 1 条；
   workspace 1268 passed + 81 ignored。
+- M136 已有：`remove-from-organization`。需会话，按 Nitrate 摘要团队算出
+  待删/待移交/待退出；移交组用新增的 `reassign_target`（管理员优先，其次
+  最早的非 owner 成员）选接手人，缺人回 `nobody-to-reassign-team`。
+  `leave-organization` 的执行段抽成共用计划，本命令跳过成员侧校验，
+  `deleted-by-role` 为 `organization-owner`、零 actor 走系统语义，最后向
+  被移除用户发 `:user-organization-change`。rpc nitrate 106 条；
+  workspace 1271 passed + 81 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

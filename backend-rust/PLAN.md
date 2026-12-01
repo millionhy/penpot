@@ -1617,6 +1617,10 @@ M135 补了 `invite-to-organization`：先按 `organization.id` 取 Nitrate
 再写 `(org_id, email)` 组织邀请行并同事务排队 `invite-to-organization`
 邮件；令牌 100 年有效，5 分钟内重复请求只刷新不重发。下一步接
 `remove-from-organization` 与续费邮件那批写命令。
+M136 补了 `remove-from-organization`：按摘要团队算出待删/待移交/待退出，
+移交组用 `reassign_target` 选接手人，再把 `leave-organization` 的执行段
+抽成共用计划复用；最后向被移除用户发 `:user-organization-change`。
+下一步接续费邮件与组织 SSO 那批写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 
