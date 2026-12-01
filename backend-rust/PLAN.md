@@ -1691,7 +1691,8 @@ M160 用映射后的 id 排媒体行与对象缩略图行。M161 把归档 JSON 
 transit 值（键、枚举、UUID、instant、touched），供 `file.data` 组装。
 M162 组装 `file.data`（pages/pages-index、分类、组件、tokens、
 plugin-data）。M163 定稿文件行字段与存储版 `file.data`（去 nil、
-新 id、options、tokens-source、导入时间戳）。下一步写导入事务与
+新 id、options、tokens-source、导入时间戳）。M164 把文件、行计划、
+库关系与待上传对象收成一份写计划。下一步写导入事务与
 `import-binfile`。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store

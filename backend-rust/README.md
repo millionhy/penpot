@@ -570,6 +570,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `stored_file` 产出文件名、版本、特性、导入时间戳、
   `ignore-sync-until` 与 generated-by/referer；`file.data` 去顶层 nil
   并注入新 id、options 与重映射 tokens-source。单测 3 条。
+- M164 已有：导入写计划。`crates/binfile::write` 的 `plan_write` 把
+  文件、媒体行、缩略图行、库关系与待上传对象收进一份计划；行与
+  tokens-source 都使用目标 id。单测 4 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

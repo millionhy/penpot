@@ -47,6 +47,7 @@ pub struct ThumbnailRowPlan {
 /// an object the uploader did not persist.
 pub fn media_rows(
     file: &FilePlan,
+    file_id: Uuid,
     remap: &BTreeMap<Uuid, Uuid>,
     timestamp_ms: i64,
 ) -> Result<Vec<MediaRowPlan>, ImportError> {
@@ -54,7 +55,7 @@ pub fn media_rows(
     for media in &file.media {
         rows.push(MediaRowPlan {
             id: remap_id(remap, media.id)?,
-            file_id: file.id,
+            file_id,
             media_id: remap_id(remap, media.media_id)?,
             thumbnail_id: media
                 .thumbnail_id
@@ -78,15 +79,16 @@ pub fn media_rows(
 /// an object the uploader did not persist.
 pub fn thumbnail_rows(
     file: &FilePlan,
+    file_id: Uuid,
     remap: &BTreeMap<Uuid, Uuid>,
 ) -> Result<Vec<ThumbnailRowPlan>, ImportError> {
     let mut rows = Vec::with_capacity(file.thumbnails.len());
     for thumbnail in &file.thumbnails {
         rows.push(ThumbnailRowPlan {
-            file_id: file.id,
+            file_id,
             object_id: format!(
                 "{}/{}/{}/{}",
-                file.id, thumbnail.page_id, thumbnail.frame_id, thumbnail.tag
+                file_id, thumbnail.page_id, thumbnail.frame_id, thumbnail.tag
             ),
             tag: thumbnail.tag.clone(),
             media_id: remap_id(remap, thumbnail.media_id)?,
@@ -193,7 +195,8 @@ mod tests {
     fn plans_media_rows_and_defaults_the_timestamp() {
         let mut entries = sample();
         let plan = build_plan(&entries);
-        let rows = media_rows(&plan.files[0], &identity(&plan), 4242).expect("rows");
+        let file_id = Uuid::parse_str(FILE).expect("file");
+        let rows = media_rows(&plan.files[0], file_id, &identity(&plan), 4242).expect("rows");
 
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
@@ -227,7 +230,7 @@ mod tests {
             }),
         );
         let plan = build_plan(&entries);
-        let rows = media_rows(&plan.files[0], &identity(&plan), 4242).expect("rows");
+        let rows = media_rows(&plan.files[0], file_id, &identity(&plan), 4242).expect("rows");
         assert_eq!(rows[0].created_at_ms, 4242);
         assert_eq!(rows[0].thumbnail_id, None);
     }
@@ -239,11 +242,12 @@ mod tests {
         let stored = Uuid::new_v4();
         remap.insert(Uuid::parse_str(MEDIA).expect("media"), stored);
 
-        let rows = media_rows(&plan.files[0], &remap, 0).expect("rows");
+        let file_id = Uuid::parse_str(FILE).expect("file");
+        let rows = media_rows(&plan.files[0], file_id, &remap, 0).expect("rows");
         assert_eq!(rows[0].id, stored);
         assert_eq!(rows[0].media_id, stored);
 
-        let thumbnails = thumbnail_rows(&plan.files[0], &remap).expect("rows");
+        let thumbnails = thumbnail_rows(&plan.files[0], file_id, &remap).expect("rows");
         assert_eq!(
             thumbnails[0].media_id,
             Uuid::parse_str(THUMB).expect("thumb")
@@ -253,7 +257,8 @@ mod tests {
     #[test]
     fn formats_thumbnail_object_ids() {
         let plan = build_plan(&sample());
-        let rows = thumbnail_rows(&plan.files[0], &identity(&plan)).expect("rows");
+        let file_id = Uuid::parse_str(FILE).expect("file");
+        let rows = thumbnail_rows(&plan.files[0], file_id, &identity(&plan)).expect("rows");
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].object_id, format!("{FILE}/{PAGE}/{FRAME}/full"));
@@ -262,17 +267,32 @@ mod tests {
     }
 
     #[test]
+    fn rows_use_the_remapped_file_id() {
+        let plan = build_plan(&sample());
+        let new_file = Uuid::new_v4();
+
+        let media = media_rows(&plan.files[0], new_file, &identity(&plan), 0).expect("media");
+        assert_eq!(media[0].file_id, new_file);
+
+        let thumbnails =
+            thumbnail_rows(&plan.files[0], new_file, &identity(&plan)).expect("thumbnails");
+        assert_eq!(thumbnails[0].file_id, new_file);
+        assert!(thumbnails[0].object_id.starts_with(&format!("{new_file}/")));
+    }
+
+    #[test]
     fn rejects_references_without_a_stored_id() {
         let plan = build_plan(&sample());
         let remap = BTreeMap::new();
+        let file_id = Uuid::parse_str(FILE).expect("file");
         assert_eq!(
-            media_rows(&plan.files[0], &remap, 0),
+            media_rows(&plan.files[0], file_id, &remap, 0),
             Err(ImportError::MissingStoredObject(
                 Uuid::parse_str(MEDIA).expect("media")
             ))
         );
         assert_eq!(
-            thumbnail_rows(&plan.files[0], &remap),
+            thumbnail_rows(&plan.files[0], file_id, &remap),
             Err(ImportError::MissingStoredObject(
                 Uuid::parse_str(THUMB).expect("thumb")
             ))

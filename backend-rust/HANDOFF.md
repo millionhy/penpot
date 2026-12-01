@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.261 为 M163 导入文件落库计划；§7.260 为 M162 文件数据值组装 |
+| 最新记录 | §7.262 为 M164 导入写计划；§7.261 为 M163 导入文件落库计划 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -226,6 +226,8 @@
 | 阶段 B（M162） | **M162 ✅（2026-12-01）**：文件数据值组装。`crates/binfile::assemble::file_data` 产出 `pages`/`pages-index`、uuid 键的 colors/typographies/components（空为 nil）、可选 tokens-lib/tokens-status/plugin-data；页面带 id/name/字段/objects，图形带 id/type/page-id。`typed` 补 plugin-data 内层字符串键与 UUID 映射键。binfile 88 条单测（含真实归档 fixture）；workspace 1411 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.260。已知偏差：tokens-lib 暂存 DTCG JSON 而非 `penpot/tokens-lib/v1.4`；tokens-status 名字→id 未解；无 schema 校验 |
 
 | 阶段 B（M163） | **M163 ✅（2026-12-01）**：导入文件落库计划。`crates/binfile::stored` 的 `StoredFile`/`stored_file` 产出 manifest 文件名、revn/vern/version/features/is-shared/has-media-trimmed、导入时间戳、非 overwrite 时 `ignore-sync-until`（+5s）与 generated-by/referer；`file.data` 去顶层 nil 并注入新 id、解码 options 与重映射 tokens-source。`FileDoc` 增三个字段解析。binfile 91 条单测；workspace 1414 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.261。已知偏差：migrations 未入计划；运行时 feature 并集留给命令层；objects-map/pointer-map 与 fdata 编码未接 |
+
+| 阶段 B（M164） | **M164 ✅（2026-12-01）**：导入写计划。`crates/binfile::write` 的 `plan_write` 按 archive 顺序组装文件，用 `file_ids` 映射目标文件 id 并重映射 tokens-source；media/thumbnail 行改用目标文件 id（`rows` 两函数增 `file_id` 参数）；relations 两端都可映射才保留；存储对象原样带出待上传。binfile 95 条单测；workspace 1418 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.262。已知偏差：上传顺序与事务边界由适配层执行；fdata 编码、objects-map/pointer-map 与迁移未做 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

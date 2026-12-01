@@ -6031,6 +6031,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.262 本轮（2026-12-01，第二百六十一批：backend-rust M164 导入写计划）
+
+- 目标：把预检、组装、行计划与 id 映射收成一份导入写计划，
+  供事务逐条执行。
+- 实现：`crates/binfile::write` 提供 `ImportWritePlan`/
+  `FileWritePlan` 与 `plan_write`。按 archive 顺序组装，`file_ids`
+  给出目标文件 id，tokens-source 随之重映射；media 与 thumbnail 行
+  改用目标文件 id（`media_rows`/`thumbnail_rows` 增 `file_id` 参数）；
+  relations 只有两端都能映射时才保留；存储对象原样带出待上传。
+- 测试：4 条（目标 id 与行、relations 丢弃、缺文件 id 报错、
+  行使用重映射文件 id）；binfile 95 passed；workspace 1418 passed
+  + 81 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：上传顺序与事务边界由适配层执行；未做 fdata 编码、
+  objects-map/pointer-map 变换与迁移。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.261 本轮（2026-12-01，第二百六十批：backend-rust M163 导入文件落库计划）
 
 - 目标：把组装好的导入文件定稿成 `file` 行与 `file_data` 负载，

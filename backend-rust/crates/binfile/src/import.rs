@@ -130,6 +130,8 @@ pub enum ImportError {
     },
     /// A storage object referenced by the plan has no stored id.
     MissingStoredObject(Uuid),
+    /// A file in the plan has no target id for the import.
+    MissingFileId(Uuid),
 }
 
 impl From<ManifestError> for ImportError {
@@ -166,6 +168,9 @@ impl std::fmt::Display for ImportError {
             ),
             Self::MissingStoredObject(id) => {
                 write!(formatter, "storage object {id} was not persisted")
+            }
+            Self::MissingFileId(id) => {
+                write!(formatter, "file {id} has no target id")
             }
         }
     }
