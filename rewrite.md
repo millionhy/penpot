@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.223 本轮（2026-12-01，第二百二十二批：backend-rust M125 管理端 props 写入）
+
+- 目标：补管理端 `update-profile-props`，写当前会话资料的 props。
+- 行为：需会话；`props` 先过闭集 `schema:props-writeable` 的
+  `validate_props`，再按主命名空间同一套 `merge_profile_props` 锁行合并
+  （跳过 `plugins`/`subscription` 与命名空间键，`nil` 删键，按序列化字节
+  限 `props-max-size`），最后 `filter_props` 回未限定键的 props。
+  非法键、非法值与非 map 补丁回 `validation/params-validation`（400）。
+- 公共件：`ManagementCommands` 增可选 `ProfileSettingsStore` 与
+  `props-max-size`，由 `with_profile_settings(...)` 打开；server 在
+  `admin-console` 打开时注入 `PgProfileSettingsStore`，上限取
+  `profile-props-max-size`（默认 2 MiB）。
+- 测试：rpc 18 条（新增合并并过滤命名空间键、非法/命名空间键 400、
+  未登录 401 三条）；workspace 1227 passed + 80 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：未跑 live PG；400 不细分字段名。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.222 本轮（2026-12-01，第二百二十一批：backend-rust M124 管理端主题写入）
 
 - 目标：补管理端第一条写命令 `update-profile-theme`，并修正 M122 的

@@ -235,7 +235,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
     register_nitrate_commands(&mut registry, &database, &config, token.clone());
-    register_management_commands(&mut registry, &config, flags, profiles);
+    register_management_commands(&mut registry, &database, &config, flags, profiles);
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -507,6 +507,7 @@ fn read_domain_file(path: Option<&str>) -> BTreeSet<String> {
 /// only when `admin-console` is on.
 fn register_management_commands(
     registry: &mut Registry,
+    database: &Database,
     config: &Config,
     flags: &config::FlagSet,
     profiles: Arc<PgProfileStore>,
@@ -516,11 +517,19 @@ fn register_management_commands(
     }
     let profile_store: Arc<dyn rpc::commands::auth::ProfileStore> = profiles.clone();
     let management_store: Arc<dyn rpc::commands::management::ManagementStore> = profiles;
+    let props_max_size = config
+        .i64("profile-props-max-size")
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(DEFAULT_PROPS_MAX_SIZE);
     ManagementCommands::new(
         profile_store,
         management_store,
         config.public_uri(),
         flags.clone(),
+    )
+    .with_profile_settings(
+        Arc::new(PgProfileSettingsStore::new(database.clone())),
+        props_max_size,
     )
     .register(registry);
 }

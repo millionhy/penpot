@@ -1580,6 +1580,9 @@ M124 补了管理端 `update-profile-theme`：只收 `light`/`dark`/`system`，
 成功回 204，行缺失回 `object-not-found`（与 `db/get-by-id` 一致），并
 把 M122 的 `authenticate` 缺行错误码一并改正。下一步接
 `update-profile-props`、邀请与通知。
+M125 补了管理端 `update-profile-props`：复用主命名空间的闭集校验与
+`PgProfileSettingsStore` 锁行合并，上限 `profile-props-max-size`，回
+过滤后的 props。下一步接邀请与通知那批管理端写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

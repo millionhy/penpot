@@ -21,7 +21,8 @@ use transit::{Map, Value};
 use uuid::Uuid;
 
 use super::{authentication_required, not_found, params_validation};
-use crate::commands::auth::{AuthProfile, ProfileStore};
+use crate::commands::auth::{filter_props, AuthProfile, ProfileStore};
+use crate::commands::profile::{validate_props, ProfileSettingsStore, DEFAULT_PROPS_MAX_SIZE};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -80,6 +81,8 @@ pub trait ManagementStore: Send + Sync {
 pub struct ManagementCommands {
     profiles: Arc<dyn ProfileStore>,
     store: Arc<dyn ManagementStore>,
+    settings: Option<Arc<dyn ProfileSettingsStore>>,
+    props_max_size: usize,
     public_uri: String,
     flags: FlagSet,
 }
@@ -95,11 +98,27 @@ impl ManagementCommands {
         Self {
             profiles,
             store,
+            settings: None,
+            props_max_size: DEFAULT_PROPS_MAX_SIZE,
             public_uri: public_uri.into(),
             flags,
         }
     }
 
+    /// Enable `update-profile-props`, which shares the settings store and
+    /// size cap of the main namespace.
+    #[must_use]
+    pub fn with_profile_settings(
+        mut self,
+        settings: Arc<dyn ProfileSettingsStore>,
+        props_max_size: usize,
+    ) -> Self {
+        self.settings = Some(settings);
+        self.props_max_size = props_max_size;
+        self
+    }
+
+    #[allow(clippy::too_many_lines, reason = "explicit command wiring")]
     pub fn register(&self, registry: &mut Registry) {
         let profiles = Arc::clone(&self.profiles);
         let public_uri = self.public_uri.clone();
@@ -204,6 +223,19 @@ impl ManagementCommands {
                 ParamKind::Str,
             )])),
         );
+
+        if let Some(settings) = self.settings.clone() {
+            let props_max_size = self.props_max_size;
+            registry.register(
+                Command::new("update-profile-props", move |ctx| {
+                    update_profile_props(Arc::clone(&settings), props_max_size, ctx)
+                })
+                .params(ParamSchema::new([ParamSpec::required(
+                    "props",
+                    ParamKind::Any,
+                )])),
+            );
+        }
     }
 }
 
@@ -289,6 +321,21 @@ fn update_profile_theme(store: Arc<dyn ManagementStore>, ctx: CommandContext) ->
         }
         store.update_theme(profile_id, theme).await?;
         Ok(CommandResult::empty())
+    })
+}
+
+fn update_profile_props(
+    settings: Arc<dyn ProfileSettingsStore>,
+    props_max_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let patch = validate_props(ctx.param("props").ok_or_else(params_validation)?)?;
+        let props = settings
+            .merge_profile_props(profile_id, patch, props_max_size)
+            .await?;
+        Ok(CommandResult::ok(filter_props(&props)))
     })
 }
 

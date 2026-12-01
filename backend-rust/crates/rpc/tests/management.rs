@@ -1,4 +1,4 @@
-//! Management API reads through the real router (M122).
+//! Management API commands through the real router (M122-M125).
 //!
 //! The management route only answers requests that carry a shared key, and
 //! the commands are registered by the server only when `admin-console` is
@@ -18,6 +18,10 @@ use rpc::commands::auth::{
 };
 use rpc::commands::management::{
     ManagedProfile, ManagementCommands, ManagementStore, MemberTeamCount, TeamSummary,
+};
+use rpc::commands::profile::{
+    merge_profile_props, OwnedTeamParticipants, PasswordChange, PasswordChangedMail,
+    ProfileSettingsStore, SubscriptionEditor,
 };
 use rpc::errors::Cause;
 use rpc::{
@@ -116,12 +120,19 @@ const OTHER_PROFILE: Uuid = Uuid::from_u128(11);
 
 struct Store {
     calls: Mutex<Vec<String>>,
+    /// Current profile props, including a namespaced key the response
+    /// must filter out.
+    props: Mutex<Value>,
 }
 
 impl Store {
     fn new() -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
+            props: Mutex::new(Value::map([(
+                Value::kw("plugin/secret"),
+                Value::str("keep-out"),
+            )])),
         }
     }
 
@@ -187,6 +198,78 @@ impl ManagementStore for Store {
     }
 }
 
+#[async_trait::async_trait]
+impl ProfileSettingsStore for Store {
+    async fn update_profile(
+        &self,
+        _profile_id: Uuid,
+        _fullname: &str,
+        _lang: Option<String>,
+        _theme: Option<String>,
+    ) -> Result<AuthProfile, Cause> {
+        unimplemented!("not used by the management tests")
+    }
+
+    async fn merge_profile_props(
+        &self,
+        profile_id: Uuid,
+        patch: Value,
+        max_size: usize,
+    ) -> Result<Value, Cause> {
+        assert_eq!(profile_id, PROFILE);
+        let mut props = self.props.lock().expect("props");
+        let merged = merge_profile_props(&props, &patch, max_size)?;
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("props:{max_size}"));
+        *props = merged.clone();
+        Ok(merged)
+    }
+
+    async fn change_password(
+        &self,
+        _profile_id: Uuid,
+        _old_password: Option<&str>,
+        _new_password: &str,
+        _current_auth_session: Option<Uuid>,
+        _mail: PasswordChangedMail<'_>,
+        _queue: &str,
+        _now_ms: i64,
+    ) -> Result<PasswordChange, Cause> {
+        unimplemented!("not used by the management tests")
+    }
+
+    async fn set_profile_photo(
+        &self,
+        _profile_id: Uuid,
+        _photo_id: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        unimplemented!("not used by the management tests")
+    }
+
+    async fn owned_teams(&self, _profile_id: Uuid) -> Result<Vec<OwnedTeamParticipants>, Cause> {
+        unimplemented!("not used by the management tests")
+    }
+
+    async fn subscription_editors(
+        &self,
+        _profile_id: Uuid,
+    ) -> Result<Vec<SubscriptionEditor>, Cause> {
+        unimplemented!("not used by the management tests")
+    }
+
+    async fn delete_profile(
+        &self,
+        _profile_id: Uuid,
+        _deleted_at_ms: i64,
+        _now_ms: i64,
+        _queue: &str,
+    ) -> Result<(), Cause> {
+        unimplemented!("not used by the management tests")
+    }
+}
+
 fn app(air_gapped: bool) -> (Router, Arc<Store>) {
     app_with_shared_key(Some(SHARED_KEY), air_gapped)
 }
@@ -211,6 +294,7 @@ fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> (Router, A
         "http://penpot.example",
         flags(air_gapped),
     )
+    .with_profile_settings(store.clone(), 4096)
     .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -636,6 +720,83 @@ async fn update_profile_theme_rejects_an_unknown_value() {
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_profile_props_merges_and_returns_the_filtered_map() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "update-profile-props",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(Value::map([(
+                Value::kw("props"),
+                Value::map([
+                    (Value::kw("renderer"), Value::str("wasm")),
+                    (Value::kw("v2-info-shown"), Value::Bool(true)),
+                ]),
+            )])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("renderer").and_then(Value::as_keyword),
+        Some("wasm")
+    );
+    assert_eq!(body.get_kw("v2-info-shown"), Some(&Value::Bool(true)));
+    assert!(body.get_kw("plugin/secret").is_none());
+    assert_eq!(store.calls(), vec!["props:4096".to_owned()]);
+}
+
+#[tokio::test]
+async fn update_profile_props_rejects_unknown_or_namespaced_keys() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    for props in [
+        Value::map([(Value::kw("renderer"), Value::str("gpu"))]),
+        Value::map([(Value::kw("plugin/secret"), Value::str("nope"))]),
+    ] {
+        let response = send(
+            &router,
+            request(
+                Method::POST,
+                "update-profile-props",
+                Some(SHARED_KEY),
+                Some(&cookie),
+                Some(Value::map([(Value::kw("props"), props)])),
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_profile_props_requires_a_session() {
+    let (router, _store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "update-profile-props",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([(Value::kw("props"), Value::map([]))])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body(response).await), Some("authentication-required"));
 }
 
 struct MissingProfiles;
