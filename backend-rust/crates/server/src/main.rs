@@ -667,6 +667,7 @@ fn register_nitrate_commands(
         Arc::new(PgTeamStore::new(database.clone())),
         default_organization_team_features(config),
     )
+    .with_invitations(Arc::new(PgTeamStore::new(database.clone())))
     .register(registry);
 }
 

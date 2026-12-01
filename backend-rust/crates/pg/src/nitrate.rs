@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use errors::Cause;
-use rpc::commands::nitrate::{NitrateOrganizationStore, NitrateProfileStore, SsoSessionStore};
+use rpc::commands::nitrate::{
+    NitrateInvitationStore, NitrateOrganizationStore, NitrateProfileStore, OrganizationInvitation,
+    SsoSessionStore,
+};
 use rpc::commands::teams::TeamStore;
 use sqlx::Row;
 use transit::Value;
@@ -141,6 +144,92 @@ impl NitrateOrganizationStore for crate::PgTeamStore {
         .execute(self.database().pool())
         .await
         .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+}
+
+/// `sql:get-organization-invitations` of `app.rpc.nitrate.organization-helper`.
+const SQL_ORGANIZATION_INVITATIONS: &str = "SELECT DISTINCT ON (email_to) \
+        ti.id, \
+        ti.org_id AS organization_id, \
+        ti.email_to AS email, \
+        (EXTRACT(EPOCH FROM ti.created_at) * 1000)::bigint AS sent_at_ms, \
+        p.fullname AS name, \
+        p.id AS profile_id, \
+        p.photo_id \
+   FROM team_invitation AS ti \
+   LEFT JOIN profile AS p \
+     ON p.email = ti.email_to \
+    AND p.deleted_at IS NULL \
+  WHERE ti.valid_until >= now() \
+    AND (ti.org_id = $1 OR ti.team_id = ANY($2)) \
+  ORDER BY ti.email_to, ti.valid_until DESC, ti.created_at DESC";
+
+/// `sql:delete-organization-invitations`.
+const SQL_DELETE_ORGANIZATION_INVITATIONS: &str = "DELETE FROM team_invitation AS ti \
+  WHERE ti.email_to = $1 \
+    AND (ti.org_id = $2 OR ti.team_id = ANY($3))";
+
+/// `sql:delete-all-organization-invitations`.
+const SQL_DELETE_ALL_ORGANIZATION_INVITATIONS: &str = "DELETE FROM team_invitation AS ti \
+  WHERE ti.org_id = $1 \
+     OR ti.team_id = ANY($2)";
+
+#[async_trait]
+impl NitrateInvitationStore for crate::PgTeamStore {
+    async fn organization_invitations(
+        &self,
+        organization_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<OrganizationInvitation>, Cause> {
+        let rows = sqlx::query(SQL_ORGANIZATION_INVITATIONS)
+            .bind(organization_id)
+            .bind(team_ids)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OrganizationInvitation {
+                    id: row.try_get("id").map_err(db::map_sqlx)?,
+                    organization_id: row.try_get("organization_id").map_err(db::map_sqlx)?,
+                    email: row.try_get("email").map_err(db::map_sqlx)?,
+                    sent_at_ms: row.try_get("sent_at_ms").map_err(db::map_sqlx)?,
+                    name: row.try_get("name").map_err(db::map_sqlx)?,
+                    profile_id: row.try_get("profile_id").map_err(db::map_sqlx)?,
+                    photo_id: row.try_get("photo_id").map_err(db::map_sqlx)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn delete_organization_invitations(
+        &self,
+        organization_id: Uuid,
+        email: &str,
+        team_ids: &[Uuid],
+    ) -> Result<(), Cause> {
+        sqlx::query(SQL_DELETE_ORGANIZATION_INVITATIONS)
+            .bind(email)
+            .bind(organization_id)
+            .bind(team_ids)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn delete_all_organization_invitations(
+        &self,
+        organization_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<(), Cause> {
+        sqlx::query(SQL_DELETE_ALL_ORGANIZATION_INVITATIONS)
+            .bind(organization_id)
+            .bind(team_ids)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
         Ok(())
     }
 }

@@ -10,11 +10,11 @@ use base64::Engine as _;
 use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
-    NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateOrganizationStore,
-    NitrateProfileStore, NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery,
-    OrganizationMembership, OrganizationPermissions, OrganizationSso, OrganizationSummary,
-    OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning,
-    TeamOrganization,
+    NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateInvitationStore,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamMemberRow, NitrateTeamRow,
+    NitrateTeamStore, OidcDiscovery, OrganizationInvitation, OrganizationMembership,
+    OrganizationPermissions, OrganizationSso, OrganizationSummary, OrganizationTeam,
+    OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning, TeamOrganization,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
@@ -2209,6 +2209,229 @@ async fn remove_from_organization_summary_requires_a_session_and_the_flag() {
     )
     .await;
     assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+}
+
+#[derive(Default)]
+struct InvitationStore {
+    rows: Vec<OrganizationInvitation>,
+    deleted: Mutex<Vec<(Uuid, String, Vec<Uuid>)>>,
+    deleted_all: Mutex<Vec<(Uuid, Vec<Uuid>)>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateInvitationStore for InvitationStore {
+    async fn organization_invitations(
+        &self,
+        _organization_id: Uuid,
+        _team_ids: &[Uuid],
+    ) -> Result<Vec<OrganizationInvitation>, Cause> {
+        Ok(self.rows.clone())
+    }
+
+    async fn delete_organization_invitations(
+        &self,
+        organization_id: Uuid,
+        email: &str,
+        team_ids: &[Uuid],
+    ) -> Result<(), Cause> {
+        self.deleted.lock().expect("deleted").push((
+            organization_id,
+            email.to_owned(),
+            team_ids.to_vec(),
+        ));
+        Ok(())
+    }
+
+    async fn delete_all_organization_invitations(
+        &self,
+        organization_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<(), Cause> {
+        self.deleted_all
+            .lock()
+            .expect("deleted all")
+            .push((organization_id, team_ids.to_vec()));
+        Ok(())
+    }
+}
+
+fn invitation_router(client: Arc<Client>, store: Arc<InvitationStore>) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles::default()),
+        Arc::new(LeaveTeams::default()),
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_invitations(store)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn summary_client() -> Arc<Client> {
+    Arc::new(Client {
+        summary: Some(leave_summary()),
+        ..Client::default()
+    })
+}
+
+fn organization_params() -> Value {
+    Value::map([(Value::kw("organization-id"), Value::Uuid(ORGANIZATION))])
+}
+
+#[tokio::test]
+async fn organization_invitations_return_the_profile_and_photo() {
+    let profile_id = Uuid::from_u128(0x22);
+    let photo_id = Uuid::from_u128(0x23);
+    let store = Arc::new(InvitationStore {
+        rows: vec![OrganizationInvitation {
+            id: Uuid::from_u128(0x21),
+            organization_id: Some(ORGANIZATION),
+            email: "invitee@example.com".to_owned(),
+            sent_at_ms: 1_796_083_200_000,
+            name: Some("Invitee".to_owned()),
+            profile_id: Some(profile_id),
+            photo_id: Some(photo_id),
+        }],
+        ..InvitationStore::default()
+    });
+    let router = invitation_router(summary_client(), store);
+    let response = send(
+        &router,
+        post_params(
+            "get-organization-invitations",
+            Some(PROFILE),
+            organization_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    let rows = data.items().expect("invitation rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].get_kw("email").and_then(Value::as_str),
+        Some("invitee@example.com")
+    );
+    assert_eq!(
+        rows[0].get_kw("sent-at"),
+        Some(&Value::Instant(1_796_083_200_000))
+    );
+    assert_eq!(rows[0].get_kw("profile-id"), Some(&Value::Uuid(profile_id)));
+    assert_eq!(
+        rows[0].get_kw("photo-url").and_then(Value::as_str),
+        Some(format!("http://penpot.example/assets/by-id/{photo_id}").as_str())
+    );
+}
+
+#[tokio::test]
+async fn organization_invitations_omit_the_photo_url_without_a_photo() {
+    let store = Arc::new(InvitationStore {
+        rows: vec![OrganizationInvitation {
+            id: Uuid::from_u128(0x21),
+            organization_id: None,
+            email: "invitee@example.com".to_owned(),
+            sent_at_ms: 1_796_083_200_000,
+            name: None,
+            profile_id: None,
+            photo_id: None,
+        }],
+        ..InvitationStore::default()
+    });
+    let router = invitation_router(summary_client(), store);
+    let response = send(
+        &router,
+        post_params(
+            "get-organization-invitations",
+            Some(PROFILE),
+            organization_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    let rows = data.items().expect("invitation rows");
+    assert!(rows[0].get_kw("photo-url").is_none());
+    assert_eq!(rows[0].get_kw("name"), Some(&Value::Nil));
+}
+
+#[tokio::test]
+async fn delete_organization_invitations_cleans_the_email() {
+    let store = Arc::new(InvitationStore::default());
+    let router = invitation_router(summary_client(), Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params(
+            "delete-organization-invitations",
+            Some(PROFILE),
+            Value::map([
+                (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+                (
+                    Value::kw("email"),
+                    Value::str("MAILTO:<Invitee@Example.com>"),
+                ),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let deleted = store.deleted.lock().expect("deleted");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].0, ORGANIZATION);
+    assert_eq!(deleted[0].1, "invitee@example.com");
+    assert_eq!(deleted[0].2.len(), 5, "the organization summary team ids");
+}
+
+#[tokio::test]
+async fn delete_all_organization_invitations_is_public() {
+    let store = Arc::new(InvitationStore::default());
+    let router = invitation_router(summary_client(), Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params(
+            "delete-all-organization-invitations",
+            None,
+            organization_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let deleted_all = store.deleted_all.lock().expect("deleted all");
+    assert_eq!(deleted_all.len(), 1);
+    assert_eq!(deleted_all[0].0, ORGANIZATION);
+    assert_eq!(deleted_all[0].1.len(), 5);
+}
+
+#[tokio::test]
+async fn organization_invitation_commands_require_a_session() {
+    let router = invitation_router(summary_client(), Arc::new(InvitationStore::default()));
+    let list = send(
+        &router,
+        post_params("get-organization-invitations", None, organization_params()),
+    )
+    .await;
+    assert_eq!(list.status(), StatusCode::UNAUTHORIZED);
+
+    let delete = send(
+        &router,
+        post_params(
+            "delete-organization-invitations",
+            None,
+            Value::map([
+                (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+                (Value::kw("email"), Value::str("invitee@example.com")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(delete.status(), StatusCode::UNAUTHORIZED);
 }
 
 struct MovingTeams {

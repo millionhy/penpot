@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.227 本轮（2026-12-01，第二百二十六批：backend-rust M129 管理端组织邀请）
+
+- 目标：补 `get-organization-invitations`、
+  `delete-organization-invitations` 与
+  `delete-all-organization-invitations` 三条组织邀请命令。
+- 范围：三条都先用 `noh/get-organization-team-ids`，从 Nitrate 组织摘要
+  取团队 id；Nitrate 未配置时读回空集，与 `nitrate/call` 回 nil 一致。
+- 列表：需会话，`organization-id` 必须是 uuid。`sql:get-organization-invitations`
+  在组织行与摘要团队里筛 `valid_until >= now()`，按 `valid_until`、
+  `created_at` 倒序对每个邮箱取一条，左连 `profile` 补 `name` 与
+  `profile-id`；有 `photo_id` 才回 `photo-url`
+  （`<public-uri>/assets/by-id/<id>`），回一条值列表。
+- 删除：`delete-organization-invitations` 需会话，`email` 过
+  `clean_email` 后按组织行或摘要团队删除；`delete-all-organization-invitations`
+  公开，删组织与团队的全部邀请。两条都回 204。
+- 公共件：新增 `NitrateInvitationStore` 与 `OrganizationInvitation`，
+  `PgTeamStore` 用三条 SQL 实现。`created_at` 在 SQL 里转成 epoch
+  毫秒（`sent_at_ms`），避免 PG 侧解码 chrono。
+- 装配：`NitrateCommands::with_invitations`，server 复用 `PgTeamStore`；
+  命令只在 `admin-console` 打开时注册。
+- 测试：rpc nitrate 87 条（新增列表带 profile 与照片、无照片省略
+  `photo-url` 且 `name` 为 nil、删除前清洗邮箱并带上摘要团队 id、
+  公开 delete-all、列表与删除未登录回 401）；workspace 1242 passed +
+  80 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：未跑 live PG；`DISTINCT ON` 只按邮箱去重，跨组织共用的
+  邮箱仍取最新一条。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.226 本轮（2026-12-01，第二百二十五批：backend-rust M128 管理端非成员邀请）
 
 - 目标：补成对的 `exists-organization-team-invitations-for-non-members`

@@ -405,6 +405,47 @@ pub trait NitrateTeamStore: Send + Sync {
     ) -> Result<(), Cause>;
 }
 
+/// One `sql:get-organization-invitations` row, `photo-id` resolved by the
+/// command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizationInvitation {
+    pub id: Uuid,
+    pub organization_id: Option<Uuid>,
+    pub email: String,
+    pub sent_at_ms: i64,
+    pub name: Option<String>,
+    pub profile_id: Option<Uuid>,
+    pub photo_id: Option<Uuid>,
+}
+
+/// Organization invitation reads and deletes of
+/// `app.rpc.management.nitrate`.
+#[async_trait]
+pub trait NitrateInvitationStore: Send + Sync {
+    /// `sql:get-organization-invitations`: at most one valid invitation per
+    /// email across the organization row and its teams.
+    async fn organization_invitations(
+        &self,
+        organization_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<OrganizationInvitation>, Cause>;
+
+    /// `sql:delete-organization-invitations`.
+    async fn delete_organization_invitations(
+        &self,
+        organization_id: Uuid,
+        email: &str,
+        team_ids: &[Uuid],
+    ) -> Result<(), Cause>;
+
+    /// `sql:delete-all-organization-invitations`.
+    async fn delete_all_organization_invitations(
+        &self,
+        organization_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<(), Cause>;
+}
+
 /// Registers `get-subscription-warning`.
 pub struct NitrateCommands {
     /// `admin-console` flag.
@@ -432,6 +473,9 @@ pub struct NitrateCommands {
     organizations: Option<Arc<dyn NitrateOrganizationStore>>,
     /// `teams/create-default-organization-team`'s feature set.
     default_team_features: Vec<String>,
+    /// Organization invitation reads and deletes; absent in the read-only
+    /// test routers.
+    invitations: Option<Arc<dyn NitrateInvitationStore>>,
 }
 
 impl NitrateCommands {
@@ -459,6 +503,7 @@ impl NitrateCommands {
             token: None,
             organizations: None,
             default_team_features: Vec::new(),
+            invitations: None,
         }
     }
 
@@ -491,6 +536,14 @@ impl NitrateCommands {
     ) -> Self {
         self.organizations = Some(organizations);
         self.default_team_features = default_team_features;
+        self
+    }
+
+    /// Wire the organization invitation reads and deletes of
+    /// `get-organization-invitations` and the two delete commands.
+    #[must_use]
+    pub fn with_invitations(mut self, invitations: Arc<dyn NitrateInvitationStore>) -> Self {
+        self.invitations = Some(invitations);
         self
     }
 
@@ -634,6 +687,56 @@ impl NitrateCommands {
                     ParamSpec::required("default-team-id", ParamKind::Uuid),
                 ])),
             );
+        }
+
+        if enabled {
+            if let Some(invitations) = self.invitations.clone() {
+                let client = self.client.clone();
+                let public_uri = self.public_uri.clone();
+                let store = Arc::clone(&invitations);
+                registry.register(
+                    Command::new("get-organization-invitations", move |ctx| {
+                        get_organization_invitations(
+                            client.clone(),
+                            Arc::clone(&store),
+                            public_uri.clone(),
+                            ctx,
+                        )
+                    })
+                    .params(ParamSchema::new([ParamSpec::required(
+                        "organization-id",
+                        ParamKind::Uuid,
+                    )])),
+                );
+
+                let client = self.client.clone();
+                let store = Arc::clone(&invitations);
+                registry.register(
+                    Command::new("delete-organization-invitations", move |ctx| {
+                        delete_organization_invitations(client.clone(), Arc::clone(&store), ctx)
+                    })
+                    .params(ParamSchema::new([
+                        ParamSpec::required("organization-id", ParamKind::Uuid),
+                        ParamSpec::required("email", ParamKind::Email),
+                    ])),
+                );
+
+                let client = self.client.clone();
+                registry.register(
+                    Command::new("delete-all-organization-invitations", move |ctx| {
+                        delete_all_organization_invitations(
+                            client.clone(),
+                            Arc::clone(&invitations),
+                            ctx,
+                        )
+                    })
+                    .public()
+                    .params(ParamSchema::new([ParamSpec::required(
+                        "organization-id",
+                        ParamKind::Uuid,
+                    )])),
+                );
+            }
         }
 
         let client = self.client.clone();
@@ -1429,6 +1532,111 @@ fn get_remove_from_organization_summary(
                 count_value(plan.detach_team_ids.len()),
             ),
         ])))
+    })
+}
+
+/// `noh/get-organization-team-ids`: team ids from the Nitrate summary;
+/// an unconfigured client reads as an empty set, like `nitrate/call`
+/// returning nil.
+async fn organization_team_ids(
+    client: Option<&Arc<dyn NitrateClient>>,
+    organization_id: Uuid,
+) -> Result<Vec<Uuid>, Cause> {
+    let Some(client) = client else {
+        return Ok(Vec::new());
+    };
+    Ok(client
+        .organization_summary(organization_id)
+        .await?
+        .map(|summary| summary.teams.into_iter().map(|team| team.id).collect())
+        .unwrap_or_default())
+}
+
+/// `get-organization-invitations`: valid invitations of the organization
+/// and its teams, at most one per email.
+fn get_organization_invitations(
+    client: Option<Arc<dyn NitrateClient>>,
+    invitations: Arc<dyn NitrateInvitationStore>,
+    public_uri: String,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let team_ids = organization_team_ids(client.as_ref(), organization_id).await?;
+        let rows = invitations
+            .organization_invitations(organization_id, &team_ids)
+            .await?;
+        let entries: Vec<Value> = rows
+            .into_iter()
+            .map(|row| {
+                let mut fields = vec![
+                    (Value::kw("id"), Value::Uuid(row.id)),
+                    (
+                        Value::kw("organization-id"),
+                        row.organization_id.map_or(Value::Nil, Value::Uuid),
+                    ),
+                    (Value::kw("email"), Value::str(row.email)),
+                    (Value::kw("sent-at"), Value::Instant(row.sent_at_ms)),
+                    (Value::kw("name"), row.name.map_or(Value::Nil, Value::str)),
+                    (
+                        Value::kw("profile-id"),
+                        row.profile_id.map_or(Value::Nil, Value::Uuid),
+                    ),
+                ];
+                if let Some(photo_id) = row.photo_id {
+                    fields.push((
+                        Value::kw("photo-url"),
+                        Value::str(public_asset_uri(&public_uri, &photo_id.to_string())),
+                    ));
+                }
+                Value::map(fields)
+            })
+            .collect();
+        Ok(CommandResult::ok(Value::List(entries)))
+    })
+}
+
+/// `delete-organization-invitations`: drop one email's organization and
+/// team invitations.
+fn delete_organization_invitations(
+    client: Option<Arc<dyn NitrateClient>>,
+    invitations: Arc<dyn NitrateInvitationStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(email) = ctx.param("email").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        let email = crate::commands::auth::clean_email(email);
+        let team_ids = organization_team_ids(client.as_ref(), organization_id).await?;
+        invitations
+            .delete_organization_invitations(organization_id, &email, &team_ids)
+            .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// `delete-all-organization-invitations`: drop every pending invitation of
+/// the organization before it is deleted.
+fn delete_all_organization_invitations(
+    client: Option<Arc<dyn NitrateClient>>,
+    invitations: Arc<dyn NitrateInvitationStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let team_ids = organization_team_ids(client.as_ref(), organization_id).await?;
+        invitations
+            .delete_all_organization_invitations(organization_id, &team_ids)
+            .await?;
+        Ok(CommandResult::empty())
     })
 }
 
