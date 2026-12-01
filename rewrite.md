@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.252 本轮（2026-12-01，第二百五十一批：backend-rust M154 导入预检）
+
+- 目标：导入侧第四步。在写库前把 manifest、文件文档、媒体、缩略图与
+  存储对象核对一遍，形成 `ImportPlan`。
+- 文件：每个 manifest file 必须有 `files/<id>.json`；计划同时带出该
+  文件的页面、颜色、组件、字体排版、tokens、tokens-status 与
+  plugin-data 路径。
+- 媒体与缩略图：解析 `files/<id>/media/<id>.json` 的
+  `id`/`mediaId`/`thumbnailId`，与索引路径不一致就跳过（对齐 Clojure
+  的静默跳过）；缩略图文档校验 page/frame/tag 与路径一致后带出
+  `mediaId`。
+- 存储对象：媒体与缩略图引用的 id 去重排序后逐个要求
+  `objects/<id>.json`，按 `contentType` 用 `mtype_extension` 拼出
+  `objects/<id><ext>`，缺失即报错；metadata 的 `size` 必须等于二进制
+  长度，`id` 必须与路径一致。
+- 测试：7 条（完整计划、对象去重、缺 manifest/文件文档、缺对象
+  metadata/二进制、大小不符、路径与文档不一致时跳过、坏 JSON）；
+  `cargo test -p binfile` 52 passed；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：features 未对编译期支持表；对象 hash 未验；除媒体/缩略图
+  必需字段外不做完整 schema 解码，留给导入器。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.251 本轮（2026-12-01，第二百五十批：backend-rust M153 manifest 解码）
 
 - 目标：导入侧第三步。`import-files` 先读 `manifest.json` 并校验

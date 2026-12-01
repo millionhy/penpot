@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.251 为 M153 manifest 解码；§7.250 为 M152 归档索引 |
+| 最新记录 | §7.252 为 M154 导入预检；§7.251 为 M153 manifest 解码 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -213,6 +213,7 @@
 | 阶段 B（M151） | **M151 ✅（2026-12-01）**：binfile ZIP 读取器。`crates/binfile::archive` 解析 EOCD、central directory 与 local header，支持 stored 与 deflate，校验 CRC-32、解压后大小与名称一致性；拒绝 ZIP64、加密、未知压缩、重复名与路径穿越（绝对路径、盘符、反斜杠、`.`/`..`）。限额默认 100MiB/单条二进制、20MiB/单条 JSON、200MiB/JSON 累计、500,000 条。binfile 33 条单测；fmt/clippy 全绿；记录见 `rewrite.md` §7.249。已知偏差：ZIP64 未做；目录条目被拒；整包读入内存；索引与导入器未接 |
 | 阶段 B（M152） | **M152 ✅（2026-12-01）**：v3 归档索引。`crates/binfile::index` 按 `v3.clj/index-entry-name` 单遍分类 objects、tokens、tokens-status、thumbnails、pages、shapes 与 media/colors/components/typographies；`.json` 后缀字面匹配，未知路径忽略。`ArchiveIndex` 用 `Uuid` 作 file/page 键，BTreeMap 保序，重复 tokens 文档保留向量。binfile 38 条单测；fmt/clippy 全绿；记录见 `rewrite.md` §7.250。已知偏差：大小写不归一；索引只存路径；导入器未接 |
 | 阶段 B（M153） | **M153 ✅（2026-12-01）**：manifest 解码。`crates/binfile::manifest` 解 `version`/`type`/`referer`/`generatedBy`/`files`/`relations`/`externalLibraries`，camelCase 与 kebab-case 都收，未知键忽略；`validate_for_import` 只放行 `penpot/export-files` 与 version 1。binfile 45 条单测；fmt/clippy 全绿；记录见 `rewrite.md` §7.251。已知偏差：features 未对表；重复 file id 不报错 |
+| 阶段 B（M154） | **M154 ✅（2026-12-01）**：导入预检。`crates/binfile::import` 从归档生成 `ImportPlan`：校验 manifest 与每个 `files/<id>.json`，带出页面、颜色、组件、字体排版、tokens、tokens-status、plugin-data；解析媒体与缩略图文档，路径不一致时跳过；媒体引用去重后要求 `objects/<id>.json` 与按 contentType 拼出的二进制，metadata 的 id 与 size 必须匹配。binfile 52 条单测；fmt/clippy 全绿；记录见 `rewrite.md` §7.252。已知偏差：features 未对表；对象 hash 未验；完整 schema 解码未做 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

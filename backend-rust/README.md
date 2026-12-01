@@ -533,6 +533,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   referer、generatedBy、files、relations 与 externalLibraries，
   camelCase/kebab-case 都收；`validate_for_import` 只放行
   `penpot/export-files` 与 version 1。单测 7 条。
+- M154 已有：导入预检。`crates/binfile::import` 生成 `ImportPlan`：
+  校验每个 manifest 文件文档，带出页面与库对象路径；解析媒体与缩略图
+  文档，媒体引用的存储对象去重后要求 metadata 与二进制齐全，且 size
+  与内容长度一致。单测 7 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
