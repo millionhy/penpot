@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use chrono::DateTime;
 use errors::Cause;
 use httpclient::{HttpRequest, HttpResponse, Transport, TransportError};
@@ -20,11 +21,11 @@ use serde_json::Value as Json;
 use transit::Value;
 use uuid::Uuid;
 
-use crate::params::ParamSchema;
+use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
-use super::authentication_required;
+use super::{authentication_required, cause, params_validation};
 
 /// `(with-retries 3)` counts three total attempts.
 const ATTEMPTS: usize = 3;
@@ -59,6 +60,21 @@ pub struct OwnedOrganizationSummary {
     pub logo_id: Option<Uuid>,
 }
 
+/// `schema:identity` of `api/identity`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NitrateIdentity {
+    pub nitrate_id: String,
+    pub public_key: String,
+}
+
+/// The one profile field the activation-code commands read.
+#[async_trait]
+pub trait NitrateProfileStore: Send + Sync {
+    /// `(db/get cfg :profile {:id profile-id})`'s email; `None` when the row
+    /// is missing or soft-deleted.
+    async fn profile_email(&self, profile_id: Uuid) -> Result<Option<String>, Cause>;
+}
+
 /// One call to the admin console.
 #[async_trait]
 pub trait NitrateClient: Send + Sync {
@@ -76,6 +92,18 @@ pub trait NitrateClient: Send + Sync {
         &self,
         profile_id: Uuid,
     ) -> Result<Option<Vec<OwnedOrganizationSummary>>, Cause>;
+
+    /// `api/identity`; `None` when the payload breaks the schema.
+    async fn identity(&self) -> Result<Option<NitrateIdentity>, Cause>;
+
+    /// POST `api/activation-codes/redeem`. `Ok(None)` when the answer has no
+    /// usable body; `Ok(Some(cancel_at))` carries the optional cancel instant.
+    async fn redeem_activation_code(
+        &self,
+        code: &str,
+        profile_id: Uuid,
+        email: Option<&str>,
+    ) -> Result<Option<Option<i64>>, Cause>;
 }
 
 /// Registers `get-subscription-warning`.
@@ -84,6 +112,7 @@ pub struct NitrateCommands {
     enabled: bool,
     /// `None` while configured but without a URI or shared key.
     client: Option<Arc<dyn NitrateClient>>,
+    profiles: Arc<dyn NitrateProfileStore>,
     /// `public-uri`, prepended to the `custom-photo` of an owned
     /// organization.
     public_uri: String,
@@ -94,11 +123,13 @@ impl NitrateCommands {
     pub fn new(
         enabled: bool,
         client: Option<Arc<dyn NitrateClient>>,
+        profiles: Arc<dyn NitrateProfileStore>,
         public_uri: impl Into<String>,
     ) -> Self {
         Self {
             enabled,
             client,
+            profiles,
             public_uri: public_uri.into(),
         }
     }
@@ -128,6 +159,27 @@ impl NitrateCommands {
                 owned_organizations_summary(enabled, client.clone(), public_uri.clone(), ctx)
             })
             .params(ParamSchema::new([])),
+        );
+
+        let client = self.client.clone();
+        let profiles = Arc::clone(&self.profiles);
+        registry.register(
+            Command::new("get-nitrate-activation-code-request", move |ctx| {
+                activation_code_request(enabled, client.clone(), Arc::clone(&profiles), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
+
+        let client = self.client.clone();
+        let profiles = Arc::clone(&self.profiles);
+        registry.register(
+            Command::new("redeem-nitrate-activation-code", move |ctx| {
+                redeem_activation_code(enabled, client.clone(), Arc::clone(&profiles), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "activation-code",
+                ParamKind::Str,
+            )])),
         );
     }
 }
@@ -247,6 +299,125 @@ fn public_asset_uri(public_uri: &str, id: &str) -> String {
     format!("{base}/assets/by-id/{id}")
 }
 
+/// File name of `get-nitrate-activation-code-request`.
+const ACTIVATION_CODE_REQUEST_FILENAME: &str = "penpot-activation-code-request.txt";
+
+fn activation_code_request(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    profiles: Arc<dyn NitrateProfileStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let email = profiles.profile_email(profile_id).await?;
+        // `nitrate/call` answers nil while the flag is off, and the command
+        // turns that into the identity error.
+        if !enabled {
+            return Err(identity_unavailable());
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        let Some(identity) = client.identity().await? else {
+            return Err(identity_unavailable());
+        };
+        let document = serde_json::json!({
+            "nitrateId": identity.nitrate_id,
+            "publicKey": identity.public_key,
+            "email": email,
+            "iat": now_seconds(),
+        });
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(document.to_string().as_bytes());
+        Ok(CommandResult::text(encoded)
+            .with_header("content-type", "text/plain")
+            .with_header(
+                "content-disposition",
+                format!("attachment; filename=\"{ACTIVATION_CODE_REQUEST_FILENAME}\""),
+            ))
+    })
+}
+
+fn redeem_activation_code(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    profiles: Arc<dyn NitrateProfileStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(code) = ctx.param("activation-code").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        let code = code.to_owned();
+        let email = profiles.profile_email(profile_id).await?;
+        if !enabled {
+            return Err(invalid_activation_code());
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        let result = client
+            .redeem_activation_code(&code, profile_id, email.as_deref())
+            .await
+            .map_err(map_redeem_error)?;
+        let Some(cancel_at) = result else {
+            return Err(invalid_activation_code());
+        };
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("cancel-at"),
+            cancel_at.map_or(Value::Nil, Value::Instant),
+        )])))
+    })
+}
+
+fn identity_unavailable() -> Cause {
+    cause(
+        "validation",
+        "nitrate-identity-unavailable",
+        Some("Unable to retrieve nitrate identity"),
+    )
+}
+
+fn invalid_activation_code() -> Cause {
+    cause(
+        "validation",
+        "invalid-activation-code",
+        Some("The activation code is invalid, expired or fully redeemed"),
+    )
+}
+
+/// `redeem-nitrate-activation-code`'s catch block: a 410 is expired, a 409
+/// used, and every other 4xx invalid.
+fn map_redeem_error(error: Cause) -> Cause {
+    let Some(data) = error.data() else {
+        return error;
+    };
+    if data.get_kw("type").and_then(Value::as_keyword) != Some("nitrate-http-error") {
+        return error;
+    }
+    let code = match data.get_kw("status") {
+        Some(Value::Integer(410)) => "expired-activation-code",
+        Some(Value::Integer(409)) => "used-activation-code",
+        _ => "invalid-activation-code",
+    };
+    cause("validation", code, None)
+}
+
+fn now_seconds() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
 fn warning_value(warning: &SubscriptionWarning) -> Value {
     let mut entries = Vec::new();
     if let Some(kind) = &warning.kind {
@@ -319,6 +490,43 @@ impl NitrateClient for NitrateHttpClient {
             .await?;
         Ok(body.and_then(|body| parse_owned_organizations(&body)))
     }
+
+    async fn identity(&self) -> Result<Option<NitrateIdentity>, Cause> {
+        let body = self.fetch("api/identity", None).await?;
+        Ok(body.and_then(|body| parse_identity(&body)))
+    }
+
+    async fn redeem_activation_code(
+        &self,
+        code: &str,
+        profile_id: Uuid,
+        email: Option<&str>,
+    ) -> Result<Option<Option<i64>>, Cause> {
+        let document = serde_json::json!({
+            "code": code,
+            "penpotId": profile_id.to_string(),
+            "email": email,
+        });
+        let uri = join_uri(&self.base_uri, "api/activation-codes/redeem");
+        let response = self
+            .request("POST", &uri, Some(profile_id), document.to_string())
+            .await?;
+        let status = response.status;
+        if status >= 500 {
+            tracing::error!(%uri, status, body = %response.body, "nitrate server error");
+            return Err(unavailable(&uri, Some(status)));
+        }
+        if status >= 400 {
+            if status != 404 {
+                tracing::error!(%uri, status, body = %response.body, "nitrate request error");
+            }
+            return Err(nitrate_http_error(&uri, status));
+        }
+        if status == 204 {
+            return Ok(None);
+        }
+        Ok(parse_redeem(&response.body))
+    }
 }
 
 impl NitrateHttpClient {
@@ -326,9 +534,22 @@ impl NitrateHttpClient {
     /// failures, `None` for 4xx and 204, and the body of a 2xx answer.
     async fn fetch(&self, path: &str, profile_id: Option<Uuid>) -> Result<Option<String>, Cause> {
         let uri = join_uri(&self.base_uri, path);
+        let response = self.request("GET", &uri, profile_id, String::new()).await?;
+        interpret(&uri, response)
+    }
+
+    /// One request with `(with-retries 3)`; any received answer is returned,
+    /// and only transport exhaustion becomes `nitrate-unavailable`.
+    async fn request(
+        &self,
+        method: &str,
+        uri: &str,
+        profile_id: Option<Uuid>,
+        body: String,
+    ) -> Result<HttpResponse, Cause> {
         let request = HttpRequest {
-            method: "GET".to_owned(),
-            uri: uri.clone(),
+            method: method.to_owned(),
+            uri: uri.to_owned(),
             headers: vec![
                 ("content-type".to_owned(), "application/json".to_owned()),
                 ("accept".to_owned(), "application/json".to_owned()),
@@ -338,13 +559,13 @@ impl NitrateHttpClient {
                     profile_id.map_or_else(String::new, |id| id.to_string()),
                 ),
             ],
-            body: String::new(),
+            body,
             timeout: TIMEOUT,
         };
         let mut last: Option<TransportError> = None;
         for attempt in 1..=ATTEMPTS {
             match self.transport.send(request.clone()).await {
-                Ok(response) => return interpret(&uri, response),
+                Ok(response) => return Ok(response),
                 Err(error) if attempt < ATTEMPTS => {
                     tracing::warn!(%error, attempt, "nitrate request failed, retrying");
                     last = Some(error);
@@ -360,8 +581,20 @@ impl NitrateHttpClient {
             cause = last.map_or_else(String::new, |error| error.to_string()),
             "nitrate is unreachable"
         );
-        Err(unavailable(uri.as_str(), None))
+        Err(unavailable(uri, None))
     }
+}
+
+/// `:nitrate-http-error` with its status, which the redeem command maps.
+fn nitrate_http_error(uri: &str, status: u16) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("nitrate-http-error")),
+        (Value::kw("status"), Value::Integer(i64::from(status))),
+        (
+            Value::kw("hint"),
+            Value::str(format!("nitrate HTTP {status} at {uri}")),
+        ),
+    ]))
 }
 
 fn join_uri(base: &str, path: &str) -> String {
@@ -491,6 +724,39 @@ fn parse_organization(value: &Json) -> Option<OwnedOrganizationSummary> {
         avatar_bg_url,
         logo_id,
     })
+}
+
+fn parse_identity(body: &str) -> Option<NitrateIdentity> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    let nitrate_id = map
+        .get("nitrate-id")
+        .or_else(|| map.get("nitrateId"))
+        .and_then(Json::as_str)?
+        .to_owned();
+    let public_key = map
+        .get("public-key")
+        .or_else(|| map.get("publicKey"))
+        .and_then(Json::as_str)?
+        .to_owned();
+    Some(NitrateIdentity {
+        nitrate_id,
+        public_key,
+    })
+}
+
+/// `[:map [:cancel-at [:maybe timestamp]]]`: the key is required, `null` is
+/// allowed.
+fn parse_redeem(body: &str) -> Option<Option<i64>> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    match map.get("cancel-at").or_else(|| map.get("cancelAt")) {
+        None => None,
+        Some(Json::Null) => Some(None),
+        Some(value) => Some(Some(parse_instant(value)?)),
+    }
 }
 
 /// `Some(None)` when the key is absent or null, `Some(Some(days))` for an
@@ -800,5 +1066,23 @@ mod tests {
             transport.requests()[0].uri,
             format!("http://nitrate.test/api/users/{profile_id}/owned-organizations-summary")
         );
+    }
+
+    #[test]
+    fn parses_identity_and_redeem() {
+        let identity =
+            parse_identity(r#"{"nitrate-id":"n","public-key":"k","extra":1}"#).expect("identity");
+        assert_eq!(identity.nitrate_id, "n");
+        assert_eq!(identity.public_key, "k");
+        assert_eq!(parse_identity(r#"{"nitrate-id":"n"}"#), None);
+        assert_eq!(parse_identity("[]"), None);
+
+        assert_eq!(parse_redeem(r#"{"cancel-at":null}"#), Some(None));
+        assert_eq!(
+            parse_redeem(r#"{"cancel-at":"2026-12-06T12:00:00Z"}"#),
+            Some(Some(1_796_558_400_000))
+        );
+        assert_eq!(parse_redeem("{}"), None);
+        assert_eq!(parse_redeem(r#"{"cancel-at":"soon"}"#), None);
     }
 }

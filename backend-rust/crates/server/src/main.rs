@@ -33,10 +33,10 @@ use httpclient::{ReqwestTransport, SsrfPolicy};
 use pg::{
     PgAccessTokenSettingsStore, PgAccessTokenStore, PgAuditStore, PgCommentStore, PgDashboardStore,
     PgDemoProfiles, PgEmailChangeStore, PgErrorReportStore, PgFeedbackMailQueue, PgFileCreateStore,
-    PgFileStore, PgFontStore, PgInvitationStore, PgPluginRegistryStore, PgProfileSettingsStore,
-    PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore, PgSessionCreator,
-    PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore, PgVerifyTokenStore,
-    PgWebhookSettingsStore,
+    PgFileStore, PgFontStore, PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore,
+    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore,
+    PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore,
+    PgVerifyTokenStore, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -231,7 +231,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
-    register_nitrate_commands(&mut registry, &config);
+    register_nitrate_commands(&mut registry, &database, &config);
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -572,7 +572,7 @@ fn register_demo_commands(registry: &mut Registry, database: &Database, config: 
     .register(registry);
 }
 
-fn register_nitrate_commands(registry: &mut Registry, config: &Config) {
+fn register_nitrate_commands(registry: &mut Registry, database: &Database, config: &Config) {
     let enabled = config.flags().contains("admin-console");
     let client = match (
         config.admin_console_uri(),
@@ -585,7 +585,13 @@ fn register_nitrate_commands(registry: &mut Registry, config: &Config) {
         )) as Arc<dyn NitrateClient>),
         _ => None,
     };
-    NitrateCommands::new(enabled, client, config.public_uri()).register(registry);
+    NitrateCommands::new(
+        enabled,
+        client,
+        Arc::new(PgNitrateProfiles::new(database.clone())),
+        config.public_uri(),
+    )
+    .register(registry);
 }
 
 fn email_change_options(config: &Config) -> EmailChangeOptions {
@@ -1014,6 +1020,8 @@ fn print_routes() {
     println!("  GET  /api/main/methods/get-subscription-warning");
     println!("  GET  /api/main/methods/get-nitrate-connectivity");
     println!("  GET  /api/main/methods/get-owned-organizations-summary");
+    println!("  GET  /api/main/methods/get-nitrate-activation-code-request");
+    println!("  POST /api/main/methods/redeem-nitrate-activation-code");
     println!("  POST /api/main/methods/add-profile-plugin");
     println!("  POST /api/main/methods/remove-profile-plugin");
     println!("  POST /api/main/methods/update-font");

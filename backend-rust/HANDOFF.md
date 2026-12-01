@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.208 为 M110 Nitrate 只读探针；§7.207 为 M109 订阅到期提醒 |
+| 最新记录 | §7.209 为 M111 激活码请求与兑换；§7.208 为 M110 Nitrate 只读探针 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -169,6 +169,8 @@
 | 阶段 B（M109） | **M109 ✅（2026-12-01）**：`get-subscription-warning`。会话鉴权、无参数；`admin-console` 关闭回 `null`，打开但缺 URI/共享密钥回 `nitrate-not-configured`。`NitrateHttpClient` 发 `GET <admin-console-uri>/api/subscription-warning/<profile-id>`，带 `x-shared-key`/`x-profile-id`；传输失败共 3 次后回 `nitrate-unavailable`，5xx 立即回 `nitrate-unavailable`（带 `status`），4xx/204/schema 不符回 `null`。结果 `{type?, days-from-expiry?, days-until-expiry?, expiration-date?}`，到期时间接受 ISO 与毫秒整数。rpc 6 条路由 + 命令内 7 条单测；workspace 1092 passed + 72 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.207。已知偏差：非法 JSON 回 `null`、显式 null 字段按缺省、缺共享密钥按未配置、SSRF 检查关闭；未跑真实 Nitrate |
 
 | 阶段 B（M110） | **M110 ✅（2026-12-01）**：`get-nitrate-connectivity` 与 `get-owned-organizations-summary`。flag 关闭分别回 `null`/`[]`；打开时复用 `NitrateHttpClient` 的 `fetch`（3 次传输重试、4xx/204 空、5xx `nitrate-unavailable`）。连通性要求 `licenses` 布尔；组织列表要求 id/name/slug/team-count/member-count，可选 avatar-bg-url 与 logo-id，有 logo 时补 `custom-photo = <public-uri>/assets/by-id/<logo-id>`，坏数据回 `[]`。rpc 路由共 11 条 + 命令内 13 条单测；workspace 1103 passed + 72 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.208。已知偏差：可选字段显式 null 按缺省、非法 JSON 回空、组织列表无分页；未跑真实 Nitrate |
+
+| 阶段 B（M111） | **M111 ✅（2026-12-01）**：`get-nitrate-activation-code-request` 与 `redeem-nitrate-activation-code`。前者读 profile 邮箱与 `api/identity`，把 `{nitrateId, publicKey, email, iat}` 编成标准 base64，以 `text/plain` 附件返回；flag 关闭或缺 identity 回 `nitrate-identity-unavailable`。后者 POST `api/activation-codes/redeem`，410/409/其它 4xx 映射成 `expired-/used-/invalid-activation-code`，成功回 `{cancel-at: instant|null}`。`response` 新增 `CommandBody::Text`/`CommandResult::text`，pg 新增 `PgNitrateProfiles`。rpc 路由 17 条 + 命令内 14 条单测 + response 1 条；workspace 1111 passed + 72 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.209。已知偏差：映射错误不带 `:cause`、缺行 profile 发 `email: null`、JSON 键序不保证；未跑真实 Nitrate |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

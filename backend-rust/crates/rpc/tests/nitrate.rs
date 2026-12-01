@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, Response, StatusCode};
 use axum::Router;
+use base64::Engine as _;
 use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
-    NitrateClient, NitrateCommands, NitrateConnectivity, OwnedOrganizationSummary,
-    SubscriptionWarning,
+    NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateProfileStore,
+    OwnedOrganizationSummary, SubscriptionWarning,
 };
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
 use tower::ServiceExt;
@@ -45,6 +46,8 @@ struct Client {
     warning: Option<SubscriptionWarning>,
     connectivity: Option<NitrateConnectivity>,
     organizations: Option<Vec<OwnedOrganizationSummary>>,
+    identity: Option<NitrateIdentity>,
+    redeem: Option<Option<i64>>,
     error: Option<Cause>,
 }
 
@@ -98,6 +101,34 @@ impl NitrateClient for Client {
         }
         Ok(self.organizations.clone())
     }
+
+    async fn identity(&self) -> Result<Option<NitrateIdentity>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.identity.clone())
+    }
+
+    async fn redeem_activation_code(
+        &self,
+        _code: &str,
+        _profile_id: Uuid,
+        _email: Option<&str>,
+    ) -> Result<Option<Option<i64>>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.redeem.clone())
+    }
+}
+
+struct Profiles(Option<String>);
+
+#[async_trait::async_trait]
+impl NitrateProfileStore for Profiles {
+    async fn profile_email(&self, _profile_id: Uuid) -> Result<Option<String>, Cause> {
+        Ok(self.0.clone())
+    }
 }
 
 fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
@@ -105,6 +136,7 @@ fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
     NitrateCommands::new(
         enabled,
         client.map(|client| client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles(Some("user@example.com".to_owned()))),
         "http://penpot.test/",
     )
     .register(&mut registry);
@@ -116,6 +148,10 @@ fn post(profile: Option<Uuid>) -> Request<Body> {
 }
 
 fn post_to(command: &str, profile: Option<Uuid>) -> Request<Body> {
+    post_params(command, profile, Value::map([]))
+}
+
+fn post_params(command: &str, profile: Option<Uuid>, params: Value) -> Request<Body> {
     let mut request = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/main/methods/{command}"))
@@ -124,7 +160,7 @@ fn post_to(command: &str, profile: Option<Uuid>) -> Request<Body> {
         request = request.header("x-test-profile", profile.to_string());
     }
     request
-        .body(Body::from(transit::encode(&Value::map([]))))
+        .body(Body::from(transit::encode(&params)))
         .expect("request")
 }
 
@@ -141,6 +177,16 @@ async fn body(response: Response<Body>) -> Value {
         .to_bytes();
     let text = std::str::from_utf8(&bytes).expect("utf-8");
     transit::decode(text).unwrap_or_else(|error| panic!("bad transit `{text}`: {error}"))
+}
+
+async fn text_body(response: Response<Body>) -> String {
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    String::from_utf8(bytes.to_vec()).expect("utf-8")
 }
 
 fn kind(value: &Value) -> Option<&str> {
@@ -302,4 +348,183 @@ async fn unusable_owned_organizations_answer_an_empty_vector() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await, Value::Array(Vec::new()));
+}
+
+#[tokio::test]
+async fn activation_code_request_encodes_the_identity_document() {
+    let client = Arc::new(Client {
+        identity: Some(NitrateIdentity {
+            nitrate_id: "nitrate-1".to_owned(),
+            public_key: "public-key".to_owned(),
+        }),
+        ..Client::default()
+    });
+    let router = app(true, Some(client));
+    let response = send(
+        &router,
+        post_to("get-nitrate-activation-code-request", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/plain"
+    );
+    assert!(response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("penpot-activation-code-request.txt"));
+
+    let encoded = text_body(response).await;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .expect("base64");
+    let document: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(document["nitrateId"], "nitrate-1");
+    assert_eq!(document["publicKey"], "public-key");
+    assert_eq!(document["email"], "user@example.com");
+    assert!(document["iat"].is_i64());
+}
+
+#[tokio::test]
+async fn activation_code_request_needs_an_identity() {
+    let router = app(true, Some(Arc::new(Client::default())));
+    let response = send(
+        &router,
+        post_to("get-nitrate-activation-code-request", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        kind(&body(response).await),
+        Some("validation"),
+        "identity error is a validation error"
+    );
+
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_to("get-nitrate-activation-code-request", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+fn http_error(status: u16) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("nitrate-http-error")),
+        (Value::kw("status"), Value::Integer(i64::from(status))),
+    ]))
+}
+
+#[tokio::test]
+async fn redeem_maps_the_activation_errors() {
+    for (status, expected) in [
+        (410, "expired-activation-code"),
+        (409, "used-activation-code"),
+        (400, "invalid-activation-code"),
+    ] {
+        let client = Arc::new(Client {
+            error: Some(http_error(status)),
+            ..Client::default()
+        });
+        let router = app(true, Some(client));
+        let response = send(
+            &router,
+            post_params(
+                "redeem-nitrate-activation-code",
+                Some(PROFILE),
+                Value::map([(Value::kw("activation-code"), Value::str("code"))]),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let data = body(response).await;
+        assert_eq!(
+            data.get_kw("code").and_then(Value::as_keyword),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn redeem_answers_the_cancel_date() {
+    let client = Arc::new(Client {
+        redeem: Some(Some(1_796_558_400_000)),
+        ..Client::default()
+    });
+    let router = app(true, Some(client));
+    let response = send(
+        &router,
+        post_params(
+            "redeem-nitrate-activation-code",
+            Some(PROFILE),
+            Value::map([(Value::kw("activation-code"), Value::str("code"))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await.get_kw("cancel-at"),
+        Some(&Value::Instant(1_796_558_400_000))
+    );
+
+    let client = Arc::new(Client {
+        redeem: Some(None),
+        ..Client::default()
+    });
+    let router = app(true, Some(client));
+    let response = send(
+        &router,
+        post_params(
+            "redeem-nitrate-activation-code",
+            Some(PROFILE),
+            Value::map([(Value::kw("activation-code"), Value::str("code"))]),
+        ),
+    )
+    .await;
+    assert_eq!(body(response).await.get_kw("cancel-at"), Some(&Value::Nil));
+}
+
+#[tokio::test]
+async fn redeem_without_a_body_is_invalid() {
+    let router = app(true, Some(Arc::new(Client::default())));
+    let response = send(
+        &router,
+        post_params(
+            "redeem-nitrate-activation-code",
+            Some(PROFILE),
+            Value::map([(Value::kw("activation-code"), Value::str("code"))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("invalid-activation-code")
+    );
+}
+
+#[tokio::test]
+async fn redeem_requires_the_activation_code() {
+    let router = app(true, Some(Arc::new(Client::default())));
+    let response = send(
+        &router,
+        post_to("redeem-nitrate-activation-code", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("params-validation")
+    );
 }

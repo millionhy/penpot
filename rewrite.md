@@ -6031,6 +6031,39 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.209 本轮（2026-12-01，第二百零八批：backend-rust M111 激活码请求与兑换）
+
+- 目标：补 Nitrate 激活码两条命令：
+  `get-nitrate-activation-code-request` 与
+  `redeem-nitrate-activation-code`。
+- `get-nitrate-activation-code-request`：会话鉴权、无参数；先读当前
+  profile 的邮箱，flag 关闭时按 Clojure 的 nil 分支回
+  `validation/nitrate-identity-unavailable`；打开时 `GET api/identity`
+  （要求 `nitrate-id`/`public-key`），拼
+  `{nitrateId, publicKey, email, iat}`（`iat` 为秒），标准 base64 后回
+  `text/plain`，并带 `content-disposition: attachment` 与文件名
+  `penpot-activation-code-request.txt`。
+- `redeem-nitrate-activation-code`：会话鉴权，`activation-code` 必填
+  字符串；读邮箱后 `POST api/activation-codes/redeem`，体为
+  `{code, penpotId, email}`。5xx 回 `nitrate-unavailable`；4xx 映射为
+  `nitrate-http-error`（带 `status`），命令再把 410 转
+  `expired-activation-code`、409 转 `used-activation-code`、其它转
+  `invalid-activation-code`；空体或 flag 关闭同样回
+  `invalid-activation-code`。成功回 `{cancel-at: instant|null}`。
+- 公共件：`response` 新增 `CommandBody::Text` 与 `CommandResult::text`，
+  用于原样输出附件文本；pg 新增 `PgNitrateProfiles`，按
+  `(db/get cfg :profile {:id id})` 的口径读未删除行的邮箱。
+- 测试：rpc 路由 17 条（新增请求文档解码、缺 identity、三种兑换错误、
+  cancel 日期、空体、缺参数）+ 命令内 14 条单测（identity/redeem
+  解析）+ response 1 条文本体单测；workspace 1111 passed + 72
+  ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：映射后的校验错误不带 `:cause`；缺行 profile 按
+  `email: null` 发送（与 Clojure 相同）；JSON 键序不保证与 Clojure
+  一致；未跑真实 Nitrate。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.208 本轮（2026-12-01，第二百零七批：backend-rust M110 Nitrate 只读探针）
 
 - 目标：把两个不碰数据库的 Nitrate 只读命令接上：

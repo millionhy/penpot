@@ -27,6 +27,8 @@ pub enum CommandBody {
     /// No body; `handle-response` maps this to 204.
     None,
     Transit(Value),
+    /// A raw text body, such as a downloadable attachment.
+    Text(String),
     /// A fixed batch of frames. Live streaming arrives with the msgbus (M7).
     Sse(Vec<SseEvent>),
 }
@@ -56,6 +58,16 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             body: CommandBody::None,
+        }
+    }
+
+    /// A plain-text body; callers set the content type and disposition.
+    #[must_use]
+    pub fn text(body: impl Into<String>) -> Self {
+        Self {
+            status: None,
+            headers: Vec::new(),
+            body: CommandBody::Text(body.into()),
         }
     }
 
@@ -112,6 +124,9 @@ pub fn encode(result: &CommandResult, verbose: bool) -> Response {
                 .header(header::CONTENT_TYPE, "application/transit+json")
                 .body(axum::body::Body::from(body))
         }
+        CommandBody::Text(text) => Response::builder()
+            .status(status)
+            .body(axum::body::Body::from(text.clone())),
         CommandBody::Sse(events) => Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, "text/event-stream;charset=UTF-8")
@@ -200,6 +215,20 @@ mod tests {
         let response = encode(&result, false);
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(response.headers().get("x-test").unwrap(), "yes");
+    }
+
+    #[tokio::test]
+    async fn text_bodies_stay_raw() {
+        let result = CommandResult::text("aGVsbG8=")
+            .with_header("content-type", "text/plain")
+            .with_header("content-disposition", "attachment");
+        let response = encode(&result, false);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "text/plain"
+        );
+        assert_eq!(body_text(response).await, "aGVsbG8=");
     }
 
     #[tokio::test]

@@ -1519,7 +1519,11 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 同一客户端的 `get-nitrate-connectivity` 与
 `get-owned-organizations-summary`：前者回 `{licenses}` 或 `null`，
 后者回组织列表并在有 `logo-id` 时拼 `custom-photo`，不可用时回
-`[]`。下一步
+`[]`。M111 补了 `get-nitrate-activation-code-request`（读
+`api/identity`，把身份与邮箱编码成 base64 文本附件）和
+`redeem-nitrate-activation-code`（POST 兑换接口，410/409/其它 4xx
+分别映射为过期/已用/无效）；`response` 新增原样文本体，
+`PgNitrateProfiles` 提供邮箱读取。下一步
 转向 `update-file` 与 binfile 依赖；`clone-template` 仍依赖
 binfile。
 

@@ -288,6 +288,15 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `licenses` 必须是布尔值；后者要求 id/name/slug/两个计数，可选
   `avatar-bg-url` 与 `logo-id`，有 logo 时补
   `custom-photo = {public-uri}/assets/by-id/<logo-id>`，坏数据回 `[]`。
+- M111 已有：`get-nitrate-activation-code-request` 与
+  `redeem-nitrate-activation-code`。前者读 profile 邮箱与
+  `api/identity`，把 `{nitrateId, publicKey, email, iat}` 编成标准
+  base64 后以 `text/plain` 附件返回（文件名
+  `penpot-activation-code-request.txt`）；flag 关闭或缺 identity 回
+  `nitrate-identity-unavailable`。后者 POST
+  `api/activation-codes/redeem`，把 410/409/其它 4xx 映射成
+  `expired-/used-/invalid-activation-code`，成功回
+  `{cancel-at: instant|null}`。`CommandResult::text` 负责原样文本体。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
