@@ -71,6 +71,8 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
         "set-plugin-data" => set_plugin_data(data, change),
         "del-page" => del_page(data, change),
         "mov-page" => mov_page(data, change),
+        "add-obj" => add_obj(data, change),
+        "del-obj" => del_obj(data, change),
         "add-color" => add_color(data, change, timestamp_ms),
         "mod-color" => mod_color(data, change, timestamp_ms),
         "del-color" => del_entry(data, "colors", change),
@@ -381,6 +383,177 @@ fn mov_page(data: &mut Value, change: &Value) -> Result<(), Cause> {
         insert_at_index(items, index, Value::Uuid(id));
     });
     Ok(())
+}
+
+/// `ctst/add-shape`: insert the shape into the page or component object map,
+/// then append its id to the parent's `:shapes`.
+fn add_obj(data: &mut Value, change: &Value) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let Some(shape) = required(change, "obj")?.clone().into_map() else {
+        return Err(invalid_change(":obj must be a map"));
+    };
+    let frame_id = change.get_kw("frame-id").and_then(Value::as_uuid);
+    let parent_id = change
+        .get_kw("parent-id")
+        .and_then(Value::as_uuid)
+        .or(frame_id);
+    let index = change.get_kw("index").and_then(Value::as_i64);
+    let ignore_touched = is_true(change.get_kw("ignore-touched"));
+
+    with_container(data, change, |container| {
+        let Some(Value::Map(mut objects)) = take(container, "objects") else {
+            return;
+        };
+        let parent = resolve_object_id(&objects, parent_id);
+        let frame = resolve_object_id(&objects, frame_id);
+        let mut shape = shape;
+        shape.insert(kw("frame-id"), Value::Uuid(frame));
+        shape.insert(kw("parent-id"), Value::Uuid(parent));
+        shape.insert(kw("id"), Value::Uuid(id));
+        objects.insert(Value::Uuid(id), Value::Map(shape));
+        add_to_parent_shapes(&mut objects, parent, id, index, ignore_touched);
+        container.insert(kw("objects"), Value::Map(objects));
+    });
+    Ok(())
+}
+
+/// `ctst/delete-shape`: drop the shape and every descendant, then remove the
+/// id from the parent's `:shapes`.
+fn del_obj(data: &mut Value, change: &Value) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let ignore_touched = is_true(change.get_kw("ignore-touched"));
+    with_container(data, change, |container| {
+        let Some(Value::Map(mut objects)) = take(container, "objects") else {
+            return;
+        };
+        let Some(target) = objects.get(&Value::Uuid(id)).cloned() else {
+            container.insert(kw("objects"), Value::Map(objects));
+            return;
+        };
+        let parent = target
+            .get_kw("parent-id")
+            .and_then(Value::as_uuid)
+            .or_else(|| target.get_kw("frame-id").and_then(Value::as_uuid));
+        let mut removed = vec![id];
+        collect_descendants(&objects, id, &mut removed);
+        for shape in removed {
+            objects.remove(&Value::Uuid(shape));
+        }
+        if let Some(parent) = parent {
+            remove_from_parent_shapes(&mut objects, parent, id, ignore_touched);
+        }
+        container.insert(kw("objects"), Value::Map(objects));
+    });
+    Ok(())
+}
+
+/// `(if page-id ... (d/update-in-when data [:components component-id] ...))`.
+fn with_container(data: &mut Value, change: &Value, apply: impl FnOnce(&mut Map)) {
+    if let Some(page) = change.get_kw("page-id").and_then(Value::as_uuid) {
+        with_page(data, page, apply);
+    } else if let Some(component) = change.get_kw("component-id").and_then(Value::as_uuid) {
+        with_existing_map(data, "components", |components| {
+            let Some(mut entry) = components.remove(&Value::Uuid(component)) else {
+                return;
+            };
+            if let Value::Map(map) = &mut entry {
+                apply(map);
+            }
+            components.insert(Value::Uuid(component), entry);
+        });
+    }
+}
+
+/// `ctst/add-shape` resolves `:parent-id` and `:frame-id` against the object
+/// map and falls back to `uuid/zero`.
+fn resolve_object_id(objects: &Map, id: Option<Uuid>) -> Uuid {
+    id.filter(|id| objects.get(&Value::Uuid(*id)).is_some())
+        .unwrap_or(ROOT_ID)
+}
+
+fn add_to_parent_shapes(
+    objects: &mut Map,
+    parent: Uuid,
+    id: Uuid,
+    index: Option<i64>,
+    ignore_touched: bool,
+) {
+    let Some(mut entry) = objects.remove(&Value::Uuid(parent)) else {
+        return;
+    };
+    let Value::Map(map) = &mut entry else {
+        objects.insert(Value::Uuid(parent), entry);
+        return;
+    };
+    let mut shapes = match map.remove(&kw("shapes")) {
+        Some(Value::List(items) | Value::Array(items)) => items,
+        Some(Value::Nil) | None => Vec::new(),
+        Some(other) => {
+            map.insert(kw("shapes"), other);
+            objects.insert(Value::Uuid(parent), entry);
+            return;
+        }
+    };
+    if !shapes.contains(&Value::Uuid(id)) {
+        match index {
+            Some(index) => insert_at_index(&mut shapes, index, Value::Uuid(id)),
+            None => shapes.push(Value::Uuid(id)),
+        }
+    }
+    // `d/vec-without-nils`
+    shapes.retain(|item| !item.is_nil());
+    map.insert(kw("shapes"), Value::List(shapes));
+    if map.get_kw("shape-ref").is_some() && !ignore_touched {
+        map.remove(&kw("remote-synced"));
+    }
+    objects.insert(Value::Uuid(parent), entry);
+}
+
+fn remove_from_parent_shapes(objects: &mut Map, parent: Uuid, id: Uuid, ignore_touched: bool) {
+    let Some(mut entry) = objects.remove(&Value::Uuid(parent)) else {
+        return;
+    };
+    let Value::Map(map) = &mut entry else {
+        objects.insert(Value::Uuid(parent), entry);
+        return;
+    };
+    match map.remove(&kw("shapes")) {
+        Some(Value::List(items) | Value::Array(items)) => {
+            let kept: Vec<Value> = items
+                .into_iter()
+                .filter(|item| item.as_uuid() != Some(id))
+                .collect();
+            map.insert(kw("shapes"), Value::List(kept));
+        }
+        Some(other) => {
+            map.insert(kw("shapes"), other);
+        }
+        None => {}
+    }
+    if map.get_kw("shape-ref").is_some() && !ignore_touched {
+        map.remove(&kw("remote-synced"));
+    }
+    objects.insert(Value::Uuid(parent), entry);
+}
+
+/// `cfh/get-children-ids`: every descendant, guarded against cycles.
+fn collect_descendants(objects: &Map, id: Uuid, out: &mut Vec<Uuid>) {
+    let Some(shape) = objects.get(&Value::Uuid(id)) else {
+        return;
+    };
+    let Some(items) = shape.get_kw("shapes").and_then(Value::items) else {
+        return;
+    };
+    for item in items {
+        let Some(child) = item.as_uuid() else {
+            continue;
+        };
+        if child == id || out.contains(&child) {
+            continue;
+        }
+        out.push(child);
+        collect_descendants(objects, child, out);
+    }
 }
 
 /// `d/insert-at-index`: split the original sequence at `index`, drop every
@@ -740,6 +913,10 @@ fn kw(name: &str) -> Value {
     Value::kw(name.to_owned())
 }
 
+fn is_true(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Bool(true)))
+}
+
 fn invalid_change(hint: &str) -> Cause {
     Cause::error(Value::map([
         (kw("type"), kw("validation")),
@@ -787,6 +964,9 @@ mod tests {
     const THREAD: Uuid = Uuid::from_u128(0x7777);
     const COLOR: Uuid = Uuid::from_u128(0xcccc);
     const TYPO: Uuid = Uuid::from_u128(0x7770);
+    const RECT: Uuid = Uuid::from_u128(0xaaaa);
+    const GROUP: Uuid = Uuid::from_u128(0xbbbb);
+    const COMPONENT: Uuid = Uuid::from_u128(0xdddd);
     const AT: i64 = 1_700_000_000_000;
 
     fn base_data() -> Value {
@@ -807,6 +987,7 @@ mod tests {
             (kw("colors"), Value::map([])),
             (kw("media"), Value::map([])),
             (kw("typographies"), Value::map([])),
+            (kw("components"), Value::map([])),
         ])
     }
 
@@ -814,7 +995,42 @@ mod tests {
         Value::map([
             (kw("id"), Value::Uuid(id)),
             (kw("name"), Value::str("Page")),
+            (
+                kw("objects"),
+                Value::map([(Value::Uuid(ROOT_ID), root_shape())]),
+            ),
         ])
+    }
+
+    fn root_shape() -> Value {
+        Value::map([
+            (kw("id"), Value::Uuid(ROOT_ID)),
+            (kw("type"), kw("frame")),
+            (kw("parent-id"), Value::Uuid(ROOT_ID)),
+            (kw("frame-id"), Value::Uuid(ROOT_ID)),
+            (kw("shapes"), Value::List(Vec::new())),
+        ])
+    }
+
+    fn objects(data: &Value, page: Uuid) -> Map {
+        let page = page_map(data, page);
+        let Some(Value::Map(objects)) = page.get_kw("objects") else {
+            panic!("objects");
+        };
+        objects.clone()
+    }
+
+    fn shapes_of(objects: &Map, id: Uuid) -> Vec<Uuid> {
+        let Some(shape) = objects.get(&Value::Uuid(id)) else {
+            panic!("shape {id}");
+        };
+        shape
+            .get_kw("shapes")
+            .and_then(Value::items)
+            .expect("shapes")
+            .into_iter()
+            .filter_map(Value::as_uuid)
+            .collect()
     }
 
     fn page_map(data: &Value, id: Uuid) -> Map {
@@ -1286,13 +1502,197 @@ mod tests {
     #[test]
     fn unknown_change_types_are_rejected() {
         let mut data = base_data();
-        let result =
-            process_changes_at(&mut data, &[Value::map([(kw("type"), kw("add-obj"))])], AT);
+        let result = process_changes_at(
+            &mut data,
+            &[Value::map([(kw("type"), kw("mov-objects"))])],
+            AT,
+        );
         let cause = result.expect_err("unknown change");
         let data = cause.data().expect("ex-data");
         assert_eq!(
             data.get_kw("code").and_then(Value::as_keyword),
             Some("invalid-change")
         );
+    }
+
+    fn rect(id: Uuid) -> Value {
+        Value::map([
+            (kw("id"), Value::Uuid(id)),
+            (kw("type"), kw("rect")),
+            (kw("name"), Value::str("Rect")),
+        ])
+    }
+
+    fn add_obj_change(id: Uuid, page: Uuid, shape: Value) -> Value {
+        Value::map([
+            (kw("type"), kw("add-obj")),
+            (kw("id"), Value::Uuid(id)),
+            (kw("page-id"), Value::Uuid(page)),
+            (kw("frame-id"), Value::Uuid(ROOT_ID)),
+            (kw("obj"), shape),
+        ])
+    }
+
+    fn set_objects(data: &mut Value, page: Uuid, objs: Map) {
+        with_page(data, page, |entry| {
+            entry.insert(kw("objects"), Value::Map(objs.clone()));
+        });
+    }
+
+    #[test]
+    fn add_obj_fills_parent_and_frame_and_stays_idempotent() {
+        let mut data = base_data();
+        let change = add_obj_change(RECT, P1, rect(RECT));
+        apply(&mut data, change.clone());
+        let objs = objects(&data, P1);
+        assert_eq!(shapes_of(&objs, ROOT_ID), vec![RECT]);
+        let Some(shape) = objs.get(&Value::Uuid(RECT)) else {
+            panic!("shape");
+        };
+        assert_eq!(
+            shape.get_kw("parent-id").and_then(Value::as_uuid),
+            Some(ROOT_ID)
+        );
+        assert_eq!(
+            shape.get_kw("frame-id").and_then(Value::as_uuid),
+            Some(ROOT_ID)
+        );
+        assert_eq!(shape.get_kw("id").and_then(Value::as_uuid), Some(RECT));
+
+        apply(&mut data, change);
+        assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![RECT]);
+    }
+
+    #[test]
+    fn add_obj_honours_index_and_unknown_parents_fall_back_to_root() {
+        let mut data = base_data();
+        apply(&mut data, add_obj_change(RECT, P1, rect(RECT)));
+        let mut first = add_obj_change(GROUP, P1, rect(GROUP));
+        if let Value::Map(map) = &mut first {
+            map.insert(kw("index"), Value::Integer(0));
+        }
+        apply(&mut data, first);
+        assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![GROUP, RECT]);
+
+        let mut orphan = add_obj_change(TYPO, P1, rect(TYPO));
+        if let Value::Map(map) = &mut orphan {
+            map.insert(kw("frame-id"), Value::Uuid(Uuid::from_u128(0xdead)));
+            map.insert(kw("parent-id"), Value::Uuid(Uuid::from_u128(0xbeef)));
+        }
+        apply(&mut data, orphan);
+        let objs = objects(&data, P1);
+        assert_eq!(shapes_of(&objs, ROOT_ID), vec![GROUP, RECT, TYPO]);
+        let Some(shape) = objs.get(&Value::Uuid(TYPO)) else {
+            panic!("orphan");
+        };
+        assert_eq!(
+            shape.get_kw("parent-id").and_then(Value::as_uuid),
+            Some(ROOT_ID)
+        );
+        assert_eq!(
+            shape.get_kw("frame-id").and_then(Value::as_uuid),
+            Some(ROOT_ID)
+        );
+    }
+
+    #[test]
+    fn add_obj_can_target_a_component() {
+        let mut data = base_data();
+        set_root(
+            &mut data,
+            "components",
+            Value::map([(
+                Value::Uuid(COMPONENT),
+                Value::map([
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("name"), Value::str("Button")),
+                    (
+                        kw("objects"),
+                        Value::map([(Value::Uuid(ROOT_ID), root_shape())]),
+                    ),
+                ]),
+            )]),
+        );
+        let mut change = add_obj_change(RECT, P1, rect(RECT));
+        if let Value::Map(map) = &mut change {
+            map.remove(&kw("page-id"));
+            map.insert(kw("component-id"), Value::Uuid(COMPONENT));
+        }
+        apply(&mut data, change);
+        let Some(Value::Map(components)) = data.get_kw("components") else {
+            panic!("components");
+        };
+        let Some(Value::Map(component)) = components.get(&Value::Uuid(COMPONENT)) else {
+            panic!("component");
+        };
+        let Some(Value::Map(objs)) = component.get_kw("objects") else {
+            panic!("component objects");
+        };
+        assert_eq!(shapes_of(objs, ROOT_ID), vec![RECT]);
+    }
+
+    #[test]
+    fn del_obj_removes_the_subtree_and_clears_the_copy_parent() {
+        let mut data = base_data();
+        let mut objs = Map::new();
+        objs.insert(
+            Value::Uuid(ROOT_ID),
+            Value::map([
+                (kw("id"), Value::Uuid(ROOT_ID)),
+                (kw("type"), kw("frame")),
+                (kw("shape-ref"), Value::Uuid(GROUP)),
+                (kw("remote-synced"), Value::Bool(true)),
+                (kw("shapes"), Value::List(vec![Value::Uuid(GROUP)])),
+            ]),
+        );
+        objs.insert(
+            Value::Uuid(GROUP),
+            Value::map([
+                (kw("id"), Value::Uuid(GROUP)),
+                (kw("type"), kw("group")),
+                (kw("parent-id"), Value::Uuid(ROOT_ID)),
+                (kw("shapes"), Value::List(vec![Value::Uuid(RECT)])),
+            ]),
+        );
+        objs.insert(
+            Value::Uuid(RECT),
+            Value::map([
+                (kw("id"), Value::Uuid(RECT)),
+                (kw("type"), kw("rect")),
+                (kw("parent-id"), Value::Uuid(GROUP)),
+            ]),
+        );
+        set_objects(&mut data, P1, objs);
+
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("del-obj")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("id"), Value::Uuid(GROUP)),
+            ]),
+        );
+        let objs = objects(&data, P1);
+        assert!(objs.get(&Value::Uuid(GROUP)).is_none());
+        assert!(objs.get(&Value::Uuid(RECT)).is_none());
+        assert_eq!(shapes_of(&objs, ROOT_ID), Vec::<Uuid>::new());
+        let Some(root) = objs.get(&Value::Uuid(ROOT_ID)) else {
+            panic!("root");
+        };
+        assert!(root.get_kw("remote-synced").is_none());
+    }
+
+    #[test]
+    fn del_obj_ignores_unknown_ids() {
+        let mut data = base_data();
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("del-obj")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("id"), Value::Uuid(Uuid::from_u128(0xfeed))),
+            ]),
+        );
+        assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), Vec::<Uuid>::new());
     }
 }

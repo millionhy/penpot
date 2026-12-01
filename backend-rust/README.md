@@ -596,6 +596,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   与 `create-file` 共用 `changes::make_empty_page`，config 补
   `NO_TEAM_INHERITABLE_FEATURES`。changes 13 条测试。已知偏差：shape 族
   尚未移植，未与 Clojure 做字节 diff。
+- M169 已有：`:add-obj` 与 `:del-obj`。页面或组件容器路由、
+  `ctst/add-shape` 的父子与 frame 回退 root、index 插入、重复 id 幂等、
+  copy 父级清 `remote-synced`；删除走 `ctst/delete-shape` 递归去子孙并
+  清理父级 `:shapes`。changes 18 条测试。已知偏差：`:mod-obj`、
+  `:mov-objects`、`:reg-objects`、`:reorder-children`、`:fix-obj`
+  仍未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

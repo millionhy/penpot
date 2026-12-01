@@ -1709,7 +1709,10 @@ M168 开始 `update-file` 的变更处理器：新 `crates/changes` 落页面与
 plugin-data、color/media/typography），未移植类型回
 `validation/invalid-change`；`add-page` 的空页与 `create-file` 共用
 `changes::make_empty_page`，config 补 `NO_TEAM_INHERITABLE_FEATURES`。
-下一步补 shape 族（`add-obj`/`mod-obj` 等），再落 PG 存储与命令注册。
+M169 补 shape 族前两条：`:add-obj` 复刻 `ctst/add-shape`（父/画板
+回退 root、index 插入、重复 id 幂等、copy 父级清 `remote-synced`），
+`:del-obj` 复刻 `ctst/delete-shape`（递归删子孙、清父级引用）。
+下一步补 `:mod-obj` 的 operations，再落 `:mov-objects` 等、PG 存储与命令注册。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.266 为 M168 页面变更处理器；§7.265 为 M167 clone-template |
+| 最新记录 | §7.267 为 M169 图形增删；§7.266 为 M168 页面变更处理器 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -236,6 +236,8 @@
 | 阶段 B（M167） | **M167 ✅（2026-12-01）**：`clone-template`。新增 `commands/clone_template` 与 `TemplateSource`；先查项目编辑权限，未知项目回 `object-not-found`，未知模板回 `template-not-found`，v1 回 `unsupported-version`。M166 的归档流水线抽成 `binfile_import::run_import` 供两条命令共用。server 的 `BuiltinTemplateSource` 先读 `builtin-templates/<id>`，缺文件再按 onboarding 的 `:file-uri` 下载；整包上限取 `binfile-import-max-binary-entry-size`。`audit-log` 打开时逐文件写 `create-file`。rpc binfile 19 条（新增 4 条）、workspace 1434 passed + 82 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.265。已知偏差：v1 未移植、审计 context 只带 request-id、无 telemetry 镜像行 |
 
 | 阶段 B（M168） | **M168 ✅（2026-12-02）**：页面变更处理器。新增 `crates/changes`（`process_changes` / `process_changes_at`），覆盖 comment-thread-position、guide/flow/default-grid、page 增删改移、plugin-data 与 color/media/typography 集合；未移植类型回 `validation/invalid-change`。`add-page` 空页与 `create-file` 共用 `changes::make_empty_page`；`mov-page` 复刻 `d/insert-at-index` 的 split-at 语义；`set-plugin-data` 保留空 namespace；颜色/字体写 `:modified-at`。config 补 `NO_TEAM_INHERITABLE_FEATURES`。changes 13 条新测试；记录见 `rewrite.md` §7.266。已知偏差：shape 族仍回 `invalid-change`，未与 Clojure 做字节 diff |
+
+| 阶段 B（M169） | **M169 ✅（2026-12-02）**：`:add-obj` 与 `:del-obj`。容器按 page-id / component-id 路由；`ctst/add-shape` 的 parent/frame 回退 root、index 插入、重复 id 幂等、copy 父级清 `remote-synced`；`ctst/delete-shape` 递归删子孙并清理父级 `:shapes`，未知 id 静默。changes 18 条（新增 5 条）；记录见 `rewrite.md` §7.267。已知偏差：`:mod-obj` 等其余 shape 变更未移植 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

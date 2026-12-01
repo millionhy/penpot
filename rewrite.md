@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.267 本轮（2026-12-02，第二百六十六批：backend-rust M169 图形增删）
+
+- 目标：接上 shape 族的前两条：`:add-obj` 与 `:del-obj`。
+- 容器路由：有 `page-id` 走 `pages-index`，否则按 `component-id` 走
+  `components`；两者都缺按 `d/update-in-when` 静默。
+- `:add-obj`：复刻 `ctst/add-shape`。`parent-id` 缺省取 `frame-id`；
+  两者都要在 objects 里存在，否则回 `uuid/zero`；写入前补
+  `:id`/`:parent-id`/`:frame-id`；父级 `:shapes` 已有该 id 时不重复、
+  有 `:index` 走 split-at 插入、否则 append，随后去掉 nil；父级带
+  `:shape-ref` 且未 `ignore-touched` 时删 `:remote-synced`。
+- `:del-obj`：复刻 `ctst/delete-shape`。递归收集子孙（防环）、整体
+  从 objects 删除，再按 `cfh/get-children-ids` 的规则从父级 `:shapes`
+  去掉该 id；同样按 `:shape-ref` + `ignore-touched` 处理
+  `:remote-synced`；未知 id 是静默 no-op。
+- 测试：changes 18 条（新增 5 条：父子与幂等、index 与失配回退、
+  组件容器、子树删除与 copy 父级、未知 id）；workspace 1452 passed +
+  82 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：`:mod-obj`、`:mov-objects`、`:reg-objects`、
+  `:reorder-children`、`:fix-obj` 仍未移植，按 `invalid-change` 拒绝。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.266 本轮（2026-12-02，第二百六十五批：backend-rust M168 页面变更处理器）
 
 - 目标：为 `update-file` 落 `app.common.files.changes` 的页面与集合族。
