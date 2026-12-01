@@ -1549,7 +1549,11 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 新增 `TeamCreationStore` 窄接口。M118 补了
 `remove-team-from-organization`：要求 owner 且非默认团队，校验组织成员
 资格与 `move-teams` 策略，再调用 Nitrate 的 `remove-team`，成功回 204。
-下一步转向 `leave-organization` 的完整离开流程；
+M119 补了 `leave-organization` 的完整离开流程：校验组织 owner、删除集合
+与转移/退出集合的精确匹配及转移目标，随后删除无文件团队、离开共享团队、
+按需给默认团队加组织名前缀并清 `is_default`，最后 POST
+`api/organizations/<org>/remove-user`；删除团队同时镜像到 Nitrate。
+下一步转向 `check-nitrate-sso` 与剩余管理端命令；
 `check-nitrate-sso` 需要 OIDC 发现与会话 SSO 状态，留到之后；`update-file`
 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile 约束。
 

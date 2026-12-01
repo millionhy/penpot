@@ -248,6 +248,54 @@ impl PgTeamStore {
             can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
         }))
     }
+
+    /// `teams/delete-team` minus the permission checks the caller already
+    /// made. `allow_default` admits an organization-scoped default team.
+    async fn soft_delete_team(
+        &self,
+        team_id: Uuid,
+        allow_default: bool,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(
+            "SELECT is_default FROM team \
+              WHERE id = $1 \
+                AND deleted_at IS NULL \
+                FOR UPDATE",
+        )
+        .bind(team_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Err(not_found());
+        };
+        let is_default: bool = row.try_get("is_default").map_err(db::map_sqlx)?;
+        if is_default && !allow_default {
+            return Err(non_deletable_team());
+        }
+
+        sqlx::query(
+            "UPDATE team \
+                SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
+              WHERE id = $1",
+        )
+        .bind(team_id)
+        .bind(deleted_at_ms)
+        .execute(&mut *tx)
+        .await
+        .map_err(db::map_sqlx)?;
+
+        task::enqueue_delete_object(&mut tx, "team", team_id, deleted_at_ms, now_ms, queue)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -548,42 +596,8 @@ impl TeamStore for PgTeamStore {
         now_ms: i64,
         queue: &str,
     ) -> Result<(), Cause> {
-        let mut tx = self.database.begin().await?;
-        let row = sqlx::query(
-            "SELECT is_default FROM team \
-              WHERE id = $1 \
-                AND deleted_at IS NULL \
-                FOR UPDATE",
-        )
-        .bind(team_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db::map_sqlx)?;
-        let Some(row) = row else {
-            return Err(not_found());
-        };
-        let is_default: bool = row.try_get("is_default").map_err(db::map_sqlx)?;
-        if is_default {
-            return Err(non_deletable_team());
-        }
-
-        sqlx::query(
-            "UPDATE team \
-                SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
-              WHERE id = $1",
-        )
-        .bind(team_id)
-        .bind(deleted_at_ms)
-        .execute(&mut *tx)
-        .await
-        .map_err(db::map_sqlx)?;
-
-        task::enqueue_delete_object(&mut tx, "team", team_id, deleted_at_ms, now_ms, queue)
+        self.soft_delete_team(team_id, false, deleted_at_ms, now_ms, queue)
             .await
-            .map_err(db::map_sqlx)?;
-
-        tx.commit().await.map_err(db::map_sqlx)?;
-        Ok(())
     }
 
     async fn team_member(
@@ -887,6 +901,46 @@ impl NitrateTeamStore for PgTeamStore {
         .map_err(db::map_sqlx)?;
         row.map(|row| row.try_get("is_default").map_err(db::map_sqlx))
             .transpose()
+    }
+
+    async fn leave_team(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        <Self as TeamStore>::leave_team(self, team_id, profile_id, reassign_to).await
+    }
+
+    async fn delete_team(
+        &self,
+        team_id: Uuid,
+        allow_default: bool,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        self.soft_delete_team(team_id, allow_default, deleted_at_ms, now_ms, queue)
+            .await
+    }
+
+    async fn prefix_team_name_and_unset_default(
+        &self,
+        team_id: Uuid,
+        prefix: &str,
+    ) -> Result<(), Cause> {
+        sqlx::query(
+            "UPDATE team \
+                SET name = $2 || name, \
+                    is_default = FALSE \
+              WHERE id = $1",
+        )
+        .bind(team_id)
+        .bind(prefix)
+        .execute(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        Ok(())
     }
 }
 

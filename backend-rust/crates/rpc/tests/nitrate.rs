@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 const PROFILE: Uuid = Uuid::from_u128(7);
 
+type RemovedProfile = (Uuid, Uuid, Option<Uuid>, Option<String>);
+
 struct Resolver;
 
 #[async_trait::async_trait]
@@ -48,6 +50,8 @@ impl SessionResolver for Resolver {
 struct Client {
     calls: Mutex<Vec<Uuid>>,
     removed_teams: Mutex<Vec<(Uuid, Uuid)>>,
+    removed_profiles: Mutex<Vec<RemovedProfile>>,
+    deleted_teams: Mutex<Vec<Uuid>>,
     warning: Option<SubscriptionWarning>,
     connectivity: Option<NitrateConnectivity>,
     organizations: Option<Vec<OwnedOrganizationSummary>>,
@@ -206,6 +210,39 @@ impl NitrateClient for Client {
             .push((organization_id, team_id));
         Ok(())
     }
+
+    async fn remove_profile_from_organization(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+        user_who_delete_member: Option<Uuid>,
+        deleted_by_role: Option<&str>,
+    ) -> Result<(), Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.removed_profiles
+            .lock()
+            .expect("removed profiles")
+            .push((
+                profile_id,
+                organization_id,
+                user_who_delete_member,
+                deleted_by_role.map(str::to_owned),
+            ));
+        Ok(())
+    }
+
+    async fn delete_team(&self, team_id: Uuid) -> Result<(), Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.deleted_teams
+            .lock()
+            .expect("deleted teams")
+            .push(team_id);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -276,6 +313,34 @@ impl NitrateTeamStore for Teams {
     async fn team_is_default(&self, _team_id: Uuid) -> Result<Option<bool>, Cause> {
         Ok(None)
     }
+
+    async fn leave_team(
+        &self,
+        _team_id: Uuid,
+        _profile_id: Uuid,
+        _reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        Ok(())
+    }
+
+    async fn delete_team(
+        &self,
+        _team_id: Uuid,
+        _allow_default: bool,
+        _deleted_at_ms: i64,
+        _now_ms: i64,
+        _queue: &str,
+    ) -> Result<(), Cause> {
+        Ok(())
+    }
+
+    async fn prefix_team_name_and_unset_default(
+        &self,
+        _team_id: Uuid,
+        _prefix: &str,
+    ) -> Result<(), Cause> {
+        Ok(())
+    }
 }
 
 /// Wraps [`Teams`] with the pending invitation emails of one team.
@@ -326,6 +391,40 @@ impl NitrateTeamStore for InvitingTeams {
     async fn team_is_default(&self, team_id: Uuid) -> Result<Option<bool>, Cause> {
         self.inner.team_is_default(team_id).await
     }
+
+    async fn leave_team(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        self.inner
+            .leave_team(team_id, profile_id, reassign_to)
+            .await
+    }
+
+    async fn delete_team(
+        &self,
+        team_id: Uuid,
+        allow_default: bool,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        self.inner
+            .delete_team(team_id, allow_default, deleted_at_ms, now_ms, queue)
+            .await
+    }
+
+    async fn prefix_team_name_and_unset_default(
+        &self,
+        team_id: Uuid,
+        prefix: &str,
+    ) -> Result<(), Cause> {
+        self.inner
+            .prefix_team_name_and_unset_default(team_id, prefix)
+            .await
+    }
 }
 
 fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
@@ -360,6 +459,8 @@ fn app_full(
         profiles,
         teams,
         "http://penpot.test/",
+        "test:default",
+        std::time::Duration::ZERO,
     )
     .register(&mut registry);
     build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
@@ -1582,6 +1683,9 @@ struct LeaveTeams {
     rows: Vec<NitrateTeamRow>,
     file_counts: HashMap<Uuid, i64>,
     members: Vec<NitrateTeamMemberRow>,
+    deleted: Mutex<Vec<(Uuid, bool)>>,
+    left: Mutex<Vec<(Uuid, Option<Uuid>)>>,
+    prefixed: Mutex<Vec<(Uuid, String)>>,
 }
 
 #[async_trait::async_trait]
@@ -1623,6 +1727,46 @@ impl NitrateTeamStore for LeaveTeams {
 
     async fn team_is_default(&self, _team_id: Uuid) -> Result<Option<bool>, Cause> {
         Ok(None)
+    }
+
+    async fn leave_team(
+        &self,
+        team_id: Uuid,
+        _profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        self.left
+            .lock()
+            .expect("left teams")
+            .push((team_id, reassign_to));
+        Ok(())
+    }
+
+    async fn delete_team(
+        &self,
+        team_id: Uuid,
+        allow_default: bool,
+        _deleted_at_ms: i64,
+        _now_ms: i64,
+        _queue: &str,
+    ) -> Result<(), Cause> {
+        self.deleted
+            .lock()
+            .expect("deleted teams")
+            .push((team_id, allow_default));
+        Ok(())
+    }
+
+    async fn prefix_team_name_and_unset_default(
+        &self,
+        team_id: Uuid,
+        prefix: &str,
+    ) -> Result<(), Cause> {
+        self.prefixed
+            .lock()
+            .expect("prefixed teams")
+            .push((team_id, prefix.to_owned()));
+        Ok(())
     }
 }
 
@@ -1682,6 +1826,7 @@ fn leave_router(
                 is_admin: false,
             },
         ],
+        ..LeaveTeams::default()
     });
     app_full(true, Some(client), Arc::new(Profiles::default()), teams)
 }
@@ -1897,6 +2042,34 @@ impl NitrateTeamStore for MovingTeams {
 
     async fn team_is_default(&self, _team_id: Uuid) -> Result<Option<bool>, Cause> {
         Ok(self.is_default)
+    }
+
+    async fn leave_team(
+        &self,
+        _team_id: Uuid,
+        _profile_id: Uuid,
+        _reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        Ok(())
+    }
+
+    async fn delete_team(
+        &self,
+        _team_id: Uuid,
+        _allow_default: bool,
+        _deleted_at_ms: i64,
+        _now_ms: i64,
+        _queue: &str,
+    ) -> Result<(), Cause> {
+        Ok(())
+    }
+
+    async fn prefix_team_name_and_unset_default(
+        &self,
+        _team_id: Uuid,
+        _prefix: &str,
+    ) -> Result<(), Cause> {
+        Ok(())
     }
 }
 
@@ -2116,5 +2289,311 @@ async fn remove_team_from_organization_is_unavailable_when_the_flag_is_off() {
             .get_kw("code")
             .and_then(Value::as_keyword),
         Some("organization-does-not-exist")
+    );
+}
+
+fn leave_action_params(
+    teams_to_delete: Vec<Uuid>,
+    teams_to_leave: Vec<(Uuid, Option<Uuid>)>,
+) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(ORGANIZATION)),
+        (Value::kw("name"), Value::str("Acme Org!")),
+        (Value::kw("default-team-id"), Value::Uuid(DEFAULT_TEAM)),
+        (
+            Value::kw("teams-to-delete"),
+            Value::Array(teams_to_delete.into_iter().map(Value::Uuid).collect()),
+        ),
+        (
+            Value::kw("teams-to-leave"),
+            Value::Array(
+                teams_to_leave
+                    .into_iter()
+                    .map(|(id, reassign_to)| {
+                        let mut entries = vec![(Value::kw("id"), Value::Uuid(id))];
+                        if let Some(target) = reassign_to {
+                            entries.push((Value::kw("reassign-to"), Value::Uuid(target)));
+                        }
+                        Value::map(entries)
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+fn leave_action_store(
+    rows: Vec<NitrateTeamRow>,
+    file_counts: HashMap<Uuid, i64>,
+) -> Arc<LeaveTeams> {
+    Arc::new(LeaveTeams {
+        rows,
+        file_counts,
+        ..LeaveTeams::default()
+    })
+}
+
+fn leave_action_router(client: Arc<Client>, teams: Arc<LeaveTeams>) -> Router {
+    app_full(true, Some(client), Arc::new(Profiles::default()), teams)
+}
+
+#[tokio::test]
+async fn leave_organization_deletes_leaves_and_removes_the_profile() {
+    let client = leave_client(None);
+    let mut rows = leave_rows();
+    rows[2].member_ids = vec![Uuid::from_u128(0x11)];
+    let teams = leave_action_store(rows, HashMap::new());
+    let router = leave_action_router(Arc::clone(&client), Arc::clone(&teams));
+    let response = send(
+        &router,
+        post_params(
+            "leave-organization",
+            Some(PROFILE),
+            leave_action_params(
+                vec![SOLO_TEAM],
+                vec![
+                    (SHARED_TEAM, Some(Uuid::from_u128(0x11))),
+                    (EXIT_TEAM, None),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        teams.deleted.lock().expect("deleted").clone(),
+        vec![(SOLO_TEAM, false), (DEFAULT_TEAM, true)]
+    );
+    assert!(teams.prefixed.lock().expect("prefixed").is_empty());
+    assert_eq!(
+        teams.left.lock().expect("left").clone(),
+        vec![
+            (SHARED_TEAM, Some(Uuid::from_u128(0x11))),
+            (EXIT_TEAM, None),
+        ]
+    );
+    assert_eq!(
+        client
+            .deleted_teams
+            .lock()
+            .expect("nitrate deleted")
+            .clone(),
+        vec![SOLO_TEAM, DEFAULT_TEAM]
+    );
+    assert!(client
+        .removed_teams
+        .lock()
+        .expect("nitrate removed")
+        .is_empty());
+    assert_eq!(
+        client
+            .removed_profiles
+            .lock()
+            .expect("nitrate profiles")
+            .clone(),
+        vec![(
+            PROFILE,
+            ORGANIZATION,
+            Some(PROFILE),
+            Some("organization-member".to_owned()),
+        )]
+    );
+}
+
+#[tokio::test]
+async fn leave_organization_keeps_a_default_team_with_files() {
+    let client = leave_client(None);
+    let mut rows = leave_rows();
+    rows.retain(|row| row.id != SOLO_TEAM);
+    if let Some(row) = rows.iter_mut().find(|row| row.id == SHARED_TEAM) {
+        row.member_ids = vec![Uuid::from_u128(0x11)];
+    }
+    let teams = leave_action_store(rows, HashMap::from([(DEFAULT_TEAM, 1)]));
+    let router = leave_action_router(Arc::clone(&client), Arc::clone(&teams));
+    let response = send(
+        &router,
+        post_params(
+            "leave-organization",
+            Some(PROFILE),
+            leave_action_params(
+                Vec::new(),
+                vec![
+                    (SHARED_TEAM, Some(Uuid::from_u128(0x11))),
+                    (EXIT_TEAM, None),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        teams.prefixed.lock().expect("prefixed").clone(),
+        vec![(DEFAULT_TEAM, "[Acme Org] ".to_owned())]
+    );
+    assert!(teams.deleted.lock().expect("deleted").is_empty());
+    assert!(client
+        .deleted_teams
+        .lock()
+        .expect("nitrate deleted")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn leave_organization_detaches_a_kept_team() {
+    let client = leave_client(None);
+    let mut rows = leave_rows();
+    rows[2].member_ids = vec![Uuid::from_u128(0x11)];
+    let teams = leave_action_store(rows, HashMap::from([(SOLO_TEAM, 2)]));
+    let router = leave_action_router(Arc::clone(&client), Arc::clone(&teams));
+    let response = send(
+        &router,
+        post_params(
+            "leave-organization",
+            Some(PROFILE),
+            leave_action_params(
+                vec![SOLO_TEAM],
+                vec![
+                    (SHARED_TEAM, Some(Uuid::from_u128(0x11))),
+                    (EXIT_TEAM, None),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        client
+            .removed_teams
+            .lock()
+            .expect("nitrate removed")
+            .clone(),
+        vec![(ORGANIZATION, SOLO_TEAM)]
+    );
+    assert_eq!(
+        teams.deleted.lock().expect("deleted").clone(),
+        vec![(DEFAULT_TEAM, true)]
+    );
+}
+
+#[tokio::test]
+async fn leave_organization_rejects_the_organization_owner() {
+    let mut summary = leave_summary();
+    summary.owner_id = PROFILE;
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        summary: Some(summary),
+        ..Client::default()
+    });
+    let mut rows = leave_rows();
+    rows[2].member_ids = vec![Uuid::from_u128(0x11)];
+    let teams = leave_action_store(rows, HashMap::new());
+    let router = leave_action_router(Arc::clone(&client), Arc::clone(&teams));
+    let response = send(
+        &router,
+        post_params(
+            "leave-organization",
+            Some(PROFILE),
+            leave_action_params(
+                vec![SOLO_TEAM],
+                vec![
+                    (SHARED_TEAM, Some(Uuid::from_u128(0x11))),
+                    (EXIT_TEAM, None),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("organization-owner-cannot-leave")
+    );
+    assert!(teams.deleted.lock().expect("deleted").is_empty());
+}
+
+#[tokio::test]
+async fn leave_organization_rejects_a_mismatched_delete_set() {
+    let client = leave_client(None);
+    let mut rows = leave_rows();
+    rows[2].member_ids = vec![Uuid::from_u128(0x11)];
+    let teams = leave_action_store(rows, HashMap::new());
+    let router = leave_action_router(Arc::clone(&client), Arc::clone(&teams));
+    let response = send(
+        &router,
+        post_params(
+            "leave-organization",
+            Some(PROFILE),
+            leave_action_params(
+                Vec::new(),
+                vec![
+                    (SHARED_TEAM, Some(Uuid::from_u128(0x11))),
+                    (EXIT_TEAM, None),
+                ],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-valid-teams")
+    );
+    assert!(teams.left.lock().expect("left").is_empty());
+}
+
+#[tokio::test]
+async fn leave_organization_rejects_a_bad_reassignment() {
+    let client = leave_client(None);
+    let mut rows = leave_rows();
+    rows[2].member_ids = vec![Uuid::from_u128(0x11)];
+    let teams = leave_action_store(rows, HashMap::new());
+    let router = leave_action_router(Arc::clone(&client), Arc::clone(&teams));
+    let response = send(
+        &router,
+        post_params(
+            "leave-organization",
+            Some(PROFILE),
+            leave_action_params(
+                vec![SOLO_TEAM],
+                vec![(SHARED_TEAM, Some(PROFILE)), (EXIT_TEAM, None)],
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-valid-teams")
+    );
+}
+
+#[tokio::test]
+async fn leave_organization_is_not_valid_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_params(
+            "leave-organization",
+            Some(PROFILE),
+            leave_action_params(vec![SOLO_TEAM], vec![(EXIT_TEAM, None)]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-valid-teams")
     );
 }

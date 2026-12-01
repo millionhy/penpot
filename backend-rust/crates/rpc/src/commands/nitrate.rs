@@ -28,6 +28,7 @@ use crate::response::CommandResult;
 
 use super::projects::RoleFlags;
 use super::{authentication_required, cause, params_validation};
+use crate::auth::Clock;
 
 /// `(with-retries 3)` counts three total attempts.
 const ATTEMPTS: usize = 3;
@@ -221,6 +222,18 @@ pub trait NitrateClient: Send + Sync {
         organization_id: Uuid,
         team_id: Uuid,
     ) -> Result<(), Cause>;
+
+    /// POST `api/organizations/<org>/remove-user`.
+    async fn remove_profile_from_organization(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+        user_who_delete_member: Option<Uuid>,
+        deleted_by_role: Option<&str>,
+    ) -> Result<(), Cause>;
+
+    /// DELETE `api/teams/<id>`, the Nitrate mirror of `teams/delete-team`.
+    async fn delete_team(&self, team_id: Uuid) -> Result<(), Cause>;
 }
 
 /// The team reads `all-organization-members-in-team` needs. Kept apart from
@@ -258,6 +271,32 @@ pub trait NitrateTeamStore: Send + Sync {
 
     /// `teams/get-team-info`'s `is-default`; `None` when the team is gone.
     async fn team_is_default(&self, team_id: Uuid) -> Result<Option<bool>, Cause>;
+
+    /// `teams/leave-team` for teams this flow already vetted.
+    async fn leave_team(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause>;
+
+    /// `teams/delete-team`: soft delete and enqueue `delete-object`.
+    /// `allow_default` admits an organization-scoped default team.
+    async fn delete_team(
+        &self,
+        team_id: Uuid,
+        allow_default: bool,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause>;
+
+    /// `sql:prefix-team-name-and-unset-default`.
+    async fn prefix_team_name_and_unset_default(
+        &self,
+        team_id: Uuid,
+        prefix: &str,
+    ) -> Result<(), Cause>;
 }
 
 /// Registers `get-subscription-warning`.
@@ -271,6 +310,11 @@ pub struct NitrateCommands {
     /// `public-uri`, prepended to the `custom-photo` of an owned
     /// organization.
     public_uri: String,
+    /// `delete-object` queue of each soft-deleted team.
+    queue: String,
+    /// `deletion-delay` in milliseconds.
+    deletion_delay_ms: i64,
+    clock: Clock,
 }
 
 impl NitrateCommands {
@@ -281,6 +325,8 @@ impl NitrateCommands {
         profiles: Arc<dyn NitrateProfileStore>,
         teams: Arc<dyn NitrateTeamStore>,
         public_uri: impl Into<String>,
+        queue: impl Into<String>,
+        deletion_delay: Duration,
     ) -> Self {
         Self {
             enabled,
@@ -288,7 +334,16 @@ impl NitrateCommands {
             profiles,
             teams,
             public_uri: public_uri.into(),
+            queue: queue.into(),
+            deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
+            clock: Arc::new(system_now_ms),
         }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     #[allow(
@@ -423,6 +478,32 @@ impl NitrateCommands {
                 ParamSpec::required("team-id", ParamKind::Uuid),
                 ParamSpec::required("organization-id", ParamKind::Uuid),
                 ParamSpec::required("organization-name", ParamKind::Str),
+            ])),
+        );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        let queue = self.queue.clone();
+        let deletion_delay_ms = self.deletion_delay_ms;
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("leave-organization", move |ctx| {
+                leave_organization(
+                    enabled,
+                    client.clone(),
+                    Arc::clone(&teams),
+                    &queue,
+                    deletion_delay_ms,
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::required("name", ParamKind::Str),
+                ParamSpec::required("default-team-id", ParamKind::Uuid),
+                ParamSpec::required("teams-to-delete", ParamKind::Vec(Box::new(ParamKind::Uuid))),
+                ParamSpec::required("teams-to-leave", ParamKind::Vec(Box::new(ParamKind::Any))),
             ])),
         );
     }
@@ -949,6 +1030,7 @@ fn calculate_valid_teams(teams: &[NitrateTeamRow], default_team_id: Uuid) -> Val
 struct LeavePlan {
     deletable_team_ids: Vec<Uuid>,
     detach_team_ids: Vec<Uuid>,
+    keep_default_team: bool,
 }
 
 /// `build-leave-organization-plan`: only teams without live files can be
@@ -976,6 +1058,7 @@ fn build_leave_plan(
     LeavePlan {
         deletable_team_ids,
         detach_team_ids,
+        keep_default_team: has_files(default_team_id),
     }
 }
 
@@ -1187,6 +1270,238 @@ fn remove_team_from_organization(
     })
 }
 
+/// One item of `leave-organization`'s `teams-to-leave`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LeaveTeam {
+    id: Uuid,
+    reassign_to: Option<Uuid>,
+}
+
+fn parse_leave_teams(value: &Value) -> Option<Vec<LeaveTeam>> {
+    value
+        .items()?
+        .iter()
+        .map(|item| {
+            let id = item.get_kw("id").and_then(Value::as_uuid)?;
+            let reassign_to = match item.get_kw("reassign-to") {
+                None | Some(Value::Nil) => None,
+                Some(value) => Some(value.as_uuid()?),
+            };
+            Some(LeaveTeam { id, reassign_to })
+        })
+        .collect()
+}
+
+fn organization_owner_cannot_leave() -> Cause {
+    cause("validation", "organization-owner-cannot-leave", None)
+}
+
+/// `assert-valid-teams`: the requested delete set and leave set must match
+/// the computed ones, and a reassignment must target another team member.
+fn valid_leave_request(
+    valid: &ValidTeams,
+    teams: &[NitrateTeamRow],
+    profile_id: Uuid,
+    teams_to_delete: &[Uuid],
+    teams_to_leave: &[LeaveTeam],
+) -> bool {
+    if valid.default_team.is_none() {
+        return false;
+    }
+    let valid_delete: HashSet<Uuid> = valid.to_delete_ids.iter().copied().collect();
+    let requested_delete: HashSet<Uuid> = teams_to_delete.iter().copied().collect();
+    if valid_delete != requested_delete {
+        return false;
+    }
+    let transfer: HashSet<Uuid> = valid.to_transfer.iter().map(|team| team.id).collect();
+    let exit: HashSet<Uuid> = valid.to_exit.iter().map(|team| team.id).collect();
+    let valid_leave: HashSet<Uuid> = transfer.union(&exit).copied().collect();
+    let requested_leave: HashSet<Uuid> = teams_to_leave.iter().map(|team| team.id).collect();
+    if valid_leave != requested_leave {
+        return false;
+    }
+    teams_to_leave.iter().all(|team| match team.reassign_to {
+        Some(target) => {
+            transfer.contains(&team.id)
+                && target != profile_id
+                && teams
+                    .iter()
+                    .find(|row| row.id == team.id)
+                    .is_some_and(|row| row.member_ids.contains(&target))
+        }
+        None => exit.contains(&team.id),
+    })
+}
+
+/// `d/sanitize-string`: trim, keep ASCII word characters, whitespace, `-`,
+/// `_` and parentheses, collapse whitespace, then trim again.
+fn sanitize_string(value: &str) -> String {
+    let kept: String = value
+        .trim()
+        .chars()
+        .filter(|ch| {
+            ch.is_ascii_alphanumeric()
+                || *ch == '_'
+                || ch.is_whitespace()
+                || *ch == '-'
+                || *ch == '('
+                || *ch == ')'
+        })
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `leave-organization`: delete empty owned teams, leave the shared ones,
+/// keep a default team with files under an organization prefix, then remove
+/// the profile from the organization in Nitrate.
+struct LeaveParams {
+    organization_id: Uuid,
+    organization_name: String,
+    default_team_id: Uuid,
+    teams_to_delete: Vec<Uuid>,
+    teams_to_leave: Vec<LeaveTeam>,
+}
+
+fn parse_leave_params(ctx: &crate::context::CommandContext) -> Result<LeaveParams, Cause> {
+    let organization_id = ctx
+        .param("id")
+        .and_then(Value::as_uuid)
+        .ok_or_else(params_validation)?;
+    let organization_name = ctx
+        .param("name")
+        .and_then(Value::as_str)
+        .ok_or_else(params_validation)?
+        .to_owned();
+    let default_team_id = ctx
+        .param("default-team-id")
+        .and_then(Value::as_uuid)
+        .ok_or_else(params_validation)?;
+    let teams_to_delete = ctx
+        .param("teams-to-delete")
+        .and_then(Value::items)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_uuid())
+                .collect::<Vec<Uuid>>()
+        })
+        .ok_or_else(params_validation)?;
+    let teams_to_leave = ctx
+        .param("teams-to-leave")
+        .and_then(parse_leave_teams)
+        .ok_or_else(params_validation)?;
+    Ok(LeaveParams {
+        organization_id,
+        organization_name,
+        default_team_id,
+        teams_to_delete,
+        teams_to_leave,
+    })
+}
+
+fn leave_organization(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    queue: &str,
+    deletion_delay_ms: i64,
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    let queue = queue.to_owned();
+    Box::pin(async move {
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let LeaveParams {
+            organization_id,
+            organization_name,
+            default_team_id,
+            teams_to_delete,
+            teams_to_leave,
+        } = parse_leave_params(&ctx)?;
+        if !enabled {
+            // `nitrate/call` returns nil with the flag off, so the summary
+            // never yields a valid default team.
+            return Err(not_valid_teams());
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+
+        let summary = client.organization_summary(organization_id).await?;
+        let organization_team_ids: Vec<Uuid> = summary
+            .as_ref()
+            .map(|summary| summary.teams.iter().map(|team| team.id).collect())
+            .unwrap_or_default();
+        let organization_teams = teams
+            .organization_teams_for_profile(profile_id, &organization_team_ids)
+            .await?;
+        let valid = calculate_valid_teams(&organization_teams, default_team_id);
+        if summary
+            .as_ref()
+            .is_some_and(|summary| summary.owner_id == profile_id)
+        {
+            return Err(organization_owner_cannot_leave());
+        }
+        if !valid_leave_request(
+            &valid,
+            &organization_teams,
+            profile_id,
+            &teams_to_delete,
+            &teams_to_leave,
+        ) {
+            return Err(not_valid_teams());
+        }
+
+        assert_membership(client.as_ref(), profile_id, organization_id).await?;
+
+        let mut plan_input = teams_to_delete.clone();
+        plan_input.push(default_team_id);
+        let file_counts = teams.team_file_counts(&plan_input).await?;
+        let plan = build_leave_plan(&file_counts, default_team_id, &teams_to_delete);
+
+        let now_ms = clock();
+        let deleted_at_ms = now_ms.saturating_add(deletion_delay_ms);
+        for team_id in &plan.deletable_team_ids {
+            teams
+                .delete_team(*team_id, false, deleted_at_ms, now_ms, &queue)
+                .await?;
+            client.delete_team(*team_id).await?;
+        }
+        for team in &teams_to_leave {
+            teams
+                .leave_team(team.id, profile_id, team.reassign_to)
+                .await?;
+        }
+        if plan.keep_default_team {
+            let prefix = format!("[{}] ", sanitize_string(&organization_name));
+            teams
+                .prefix_team_name_and_unset_default(default_team_id, &prefix)
+                .await?;
+        } else {
+            teams
+                .delete_team(default_team_id, true, deleted_at_ms, now_ms, &queue)
+                .await?;
+            client.delete_team(default_team_id).await?;
+        }
+        for team_id in &plan.detach_team_ids {
+            client
+                .remove_team_from_organization(organization_id, *team_id)
+                .await?;
+        }
+        client
+            .remove_profile_from_organization(
+                profile_id,
+                organization_id,
+                Some(profile_id),
+                Some("organization-member"),
+            )
+            .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
 fn invalid_activation_code() -> Cause {
     cause(
         "validation",
@@ -1218,6 +1533,15 @@ fn now_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| {
             i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+fn system_now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
         })
 }
 
@@ -1400,6 +1724,36 @@ impl NitrateClient for NitrateHttpClient {
         )
         .await
     }
+
+    async fn remove_profile_from_organization(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+        user_who_delete_member: Option<Uuid>,
+        deleted_by_role: Option<&str>,
+    ) -> Result<(), Cause> {
+        let mut document = serde_json::Map::new();
+        document.insert("userId".to_owned(), Json::String(profile_id.to_string()));
+        if let Some(actor) = user_who_delete_member {
+            document.insert(
+                "userWhoDeleteMember".to_owned(),
+                Json::String(actor.to_string()),
+            );
+        }
+        if let Some(role) = deleted_by_role {
+            document.insert("deletedByRole".to_owned(), Json::String(role.to_owned()));
+        }
+        self.post(
+            &format!("api/organizations/{organization_id}/remove-user"),
+            None,
+            Json::Object(document).to_string(),
+        )
+        .await
+    }
+
+    async fn delete_team(&self, team_id: Uuid) -> Result<(), Cause> {
+        self.delete(&format!("api/teams/{team_id}")).await
+    }
 }
 
 impl NitrateHttpClient {
@@ -1416,6 +1770,14 @@ impl NitrateHttpClient {
     async fn post(&self, path: &str, profile_id: Option<Uuid>, body: String) -> Result<(), Cause> {
         let uri = join_uri(&self.base_uri, path);
         let response = self.request("POST", &uri, profile_id, body).await?;
+        interpret(&uri, response)?;
+        Ok(())
+    }
+
+    /// DELETE with the mutable calls' schema of `nil`.
+    async fn delete(&self, path: &str) -> Result<(), Cause> {
+        let uri = join_uri(&self.base_uri, path);
+        let response = self.request("DELETE", &uri, None, String::new()).await?;
         interpret(&uri, response)?;
         Ok(())
     }
@@ -2391,6 +2753,162 @@ mod tests {
         assert!(requests[0]
             .headers
             .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    #[tokio::test]
+    async fn remove_profile_uses_the_clojure_path() {
+        let profile_id = Uuid::from_u128(0x0a);
+        let organization_id = Uuid::from_u128(0x0b);
+        let transport = FakeTransport::new(vec![response(204, "")]);
+        client(Arc::clone(&transport))
+            .remove_profile_from_organization(
+                profile_id,
+                organization_id,
+                Some(profile_id),
+                Some("organization-member"),
+            )
+            .await
+            .expect("remove profile");
+        let requests = transport.requests();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/remove-user")
+        );
+        let body: Json = serde_json::from_str(&requests[0].body).expect("json");
+        assert_eq!(body["userId"], Json::String(profile_id.to_string()));
+        assert_eq!(
+            body["userWhoDeleteMember"],
+            Json::String(profile_id.to_string())
+        );
+        assert_eq!(
+            body["deletedByRole"],
+            Json::String("organization-member".to_owned())
+        );
+        assert!(requests[0]
+            .headers
+            .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    #[tokio::test]
+    async fn delete_team_uses_the_clojure_path() {
+        let team_id = Uuid::from_u128(0x0b);
+        let transport = FakeTransport::new(vec![response(204, "")]);
+        client(Arc::clone(&transport))
+            .delete_team(team_id)
+            .await
+            .expect("delete team");
+        let requests = transport.requests();
+        assert_eq!(requests[0].method, "DELETE");
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/teams/{team_id}")
+        );
+        assert!(requests[0]
+            .headers
+            .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    #[test]
+    fn sanitizes_the_organization_prefix() {
+        assert_eq!(sanitize_string("  Acme   Org!  "), "Acme Org");
+        assert_eq!(sanitize_string("A&B (C) _x-y_"), "AB (C) _x-y_");
+        assert_eq!(sanitize_string(""), "");
+    }
+
+    #[test]
+    fn validates_the_requested_leave_sets() {
+        let teams = vec![
+            NitrateTeamRow {
+                id: Uuid::from_u128(1),
+                name: "Default".to_owned(),
+                is_owner: true,
+                member_count: 3,
+                member_ids: vec![Uuid::from_u128(9)],
+            },
+            NitrateTeamRow {
+                id: Uuid::from_u128(2),
+                name: "Solo".to_owned(),
+                is_owner: true,
+                member_count: 1,
+                member_ids: vec![Uuid::from_u128(9)],
+            },
+            NitrateTeamRow {
+                id: Uuid::from_u128(3),
+                name: "Shared".to_owned(),
+                is_owner: true,
+                member_count: 2,
+                member_ids: vec![Uuid::from_u128(9), Uuid::from_u128(10)],
+            },
+            NitrateTeamRow {
+                id: Uuid::from_u128(4),
+                name: "Exit".to_owned(),
+                is_owner: false,
+                member_count: 2,
+                member_ids: vec![Uuid::from_u128(9), Uuid::from_u128(11)],
+            },
+        ];
+        let valid = calculate_valid_teams(&teams, Uuid::from_u128(1));
+        let caller = Uuid::from_u128(9);
+        let ok = vec![
+            LeaveTeam {
+                id: Uuid::from_u128(3),
+                reassign_to: Some(Uuid::from_u128(10)),
+            },
+            LeaveTeam {
+                id: Uuid::from_u128(4),
+                reassign_to: None,
+            },
+        ];
+        assert!(valid_leave_request(
+            &valid,
+            &teams,
+            caller,
+            &[Uuid::from_u128(2)],
+            &ok,
+        ));
+        let self_reassign = vec![
+            LeaveTeam {
+                id: Uuid::from_u128(3),
+                reassign_to: Some(caller),
+            },
+            LeaveTeam {
+                id: Uuid::from_u128(4),
+                reassign_to: None,
+            },
+        ];
+        assert!(!valid_leave_request(
+            &valid,
+            &teams,
+            caller,
+            &[Uuid::from_u128(2)],
+            &self_reassign,
+        ));
+        let stranger_reassign = vec![
+            LeaveTeam {
+                id: Uuid::from_u128(3),
+                reassign_to: Some(Uuid::from_u128(12)),
+            },
+            LeaveTeam {
+                id: Uuid::from_u128(4),
+                reassign_to: None,
+            },
+        ];
+        assert!(!valid_leave_request(
+            &valid,
+            &teams,
+            caller,
+            &[Uuid::from_u128(2)],
+            &stranger_reassign,
+        ));
+        assert!(!valid_leave_request(&valid, &teams, caller, &[], &ok,));
+        assert!(!valid_leave_request(
+            &valid,
+            &teams,
+            caller,
+            &[Uuid::from_u128(2)],
+            &ok[..1],
+        ));
     }
 
     fn team_row(id: u128, is_owner: bool, member_count: i64) -> NitrateTeamRow {

@@ -6031,6 +6031,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.217 本轮（2026-12-01，第二百一十六批：backend-rust M119 离开组织）
+
+- 目标：补 `leave-organization`，完成成员离开组织的整条写入流程。
+- 参数：`id`、`name`、`default-team-id`、`teams-to-delete`（uuid 向量）与
+  `teams-to-leave`（`{id, reassign-to?}` 向量）；逐项校验后不合规回
+  `params-validation`。
+- 行为：flag 关闭回 `not-valid-teams`（`nitrate/call` 的 nil 摘要）。打开时
+  先读组织摘要与 `sql:get-member-teams-info`，复算可删/可转/可退集合；
+  组织 owner 回 `organization-owner-cannot-leave`，其余不匹配回
+  `not-valid-teams`。校验要求删除集合与请求完全一致、转移加退出集合同样
+  一致，转移的 `reassign-to` 必须是该团队成员且不是请求者，退出项不得带
+  `reassign-to`。随后 `assert-membership`，按文件数生成计划：无文件团队
+  软删并入队 `delete-object`，有文件的自有团队脱离组织，默认团队有文件时
+  改名成 `"[<清洗后的组织名>] "` 前缀并清 `is_default`，无文件则删除。
+  每个删除同时调 Nitrate `DELETE api/teams/<id>`；最后 POST
+  `api/organizations/<org>/remove-user`，体为
+  `{userId, userWhoDeleteMember, deletedByRole: "organization-member"}`，
+  成功回 204。
+- 公共件：`NitrateClient` 增 `remove_profile_from_organization` 与
+  `delete_team`；`NitrateTeamStore` 增 `leave_team`、可放行默认团队的
+  `delete_team` 与 `prefix_team_name_and_unset_default`；`PgTeamStore`
+  抽出 `soft_delete_team` 供两条删除路径共用；`NitrateCommands` 增
+  `queue`/`deletion-delay`/`clock`，服务器注入 `{tenant}:default`。
+- 测试：rpc 路由 7 条 + 命令内 4 条（HTTP 两条、清洗与校验各一条）；
+  workspace 1172 passed + 76 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：Clojure 整条命令一个事务，Rust 的删除、离开、改名各自事务，
+  中途失败会留下部分结果；未发 broadcast；未跑真实 Nitrate 与 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.216 本轮（2026-12-01，第二百一十五批：backend-rust M118 团队移出组织）
 
 - 目标：补 `remove-team-from-organization`，把自有团队从组织里移出。
