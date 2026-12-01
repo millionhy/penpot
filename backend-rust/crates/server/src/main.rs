@@ -41,6 +41,7 @@ use pg::{
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
 use rpc::commands::auth::{AuthCommands, LoginLockout, LogoutCommands};
+use rpc::commands::binfile::{BinfileCommands, BinfileStorage};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::demo::{DemoCommands, DemoOptions};
@@ -119,6 +120,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let font_assets: Arc<dyn FontAssetStore> = storage_blobs.clone();
     let logo_store: Arc<dyn OrganizationLogoStore> = storage_blobs.clone();
     let tempfile_store: Arc<dyn TempfileStore> = storage_blobs.clone();
+    let binfile_storage: Arc<dyn BinfileStorage> = storage_blobs.clone();
     let media_store: Arc<dyn FileMediaStore> = storage_blobs;
 
     let token = Token::new(secret)?;
@@ -240,6 +242,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Arc::clone(&projects),
         deletion_delay,
         blob_store,
+        binfile_storage,
         media_store,
         font_assets,
         Arc::clone(&bus),
@@ -932,6 +935,7 @@ fn register_file_commands(
     projects: Arc<dyn rpc::commands::projects::ProjectStore>,
     deletion_delay: std::time::Duration,
     blob_store: Arc<dyn FileBlobStore>,
+    binfile_storage: Arc<dyn BinfileStorage>,
     media_store: Arc<dyn FileMediaStore>,
     font_assets: Arc<dyn FontAssetStore>,
     bus: Arc<dyn ws::RedisBus>,
@@ -978,6 +982,18 @@ fn register_file_commands(
     LibraryCommands::new(library_store, projects)
         .with_blob_store(Arc::clone(&blob_store))
         .register(registry);
+    let binfile_source: Arc<dyn rpc::commands::binfile::BinfileSource> =
+        Arc::new(rpc::commands::binfile::FileBinfileSource::new(
+            store.clone(),
+            Some(Arc::clone(&blob_store)),
+        ));
+    BinfileCommands {
+        source: binfile_source,
+        storage: Arc::clone(&binfile_storage),
+        public_uri: config.public_uri().to_owned(),
+        version: registration_options(config).version,
+    }
+    .register(registry);
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
         .with_blob_store(blob_store)
@@ -1067,6 +1083,27 @@ impl TempfileStore for StorageFileBlobs {
         let metadata = StorageMetadata::new(Bucket::Tempfile, content_type)
             .with_hash(hash)
             .with_profile_id(profile_id);
+        let params = PutParams::new(content, metadata)
+            .touched_at(Some(touched_at))
+            .deduplicate(false);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
+    }
+}
+
+#[async_trait::async_trait]
+impl BinfileStorage for StorageFileBlobs {
+    async fn put_export(&self, content: Vec<u8>, touched_at_ms: i64) -> Result<Uuid, String> {
+        let touched_at = DateTime::<Utc>::from_timestamp_millis(touched_at_ms)
+            .ok_or_else(|| format!("invalid export touched-at {touched_at_ms}"))?;
+        let content = Content::bytes(content);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::Tempfile, "application/zip").with_hash(hash);
         let params = PutParams::new(content, metadata)
             .touched_at(Some(touched_at))
             .deduplicate(false);

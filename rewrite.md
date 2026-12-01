@@ -6031,6 +6031,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.246 本轮（2026-12-01，第二百四十五批：backend-rust M148 export-binfile 命令）
+
+- 目标：把 M147 的布局接进 RPC 注册表与 server 存储层。
+- 命令：`export-binfile` 参数 `file-id`，可选 `type`、
+  `include-libraries` 与 `embed-assets`；`type` 优先，旧布尔分别映射到
+  `include-libraries` 与 `merge-libraries`，缺省 `detach-libraries`。
+- 流程：先验登录与读权限（无权限回 `object-not-found`），再 realize
+  文件数据，按 v3 布局生成条目与 `manifest.json`，用 stored ZIP 写入
+  `tempfile` 桶（`application/zip`、不去重、touch 一小时后），最后回
+  SSE `end` 帧，值为 `{public-uri}/assets/by-id/<id>`。
+- 边界：当前只放行 `detach-libraries`；其它类型回
+  `restriction/export-type-not-implemented`；文件引用媒体时回
+  `restriction/media-export-not-implemented`，等下一批补原始对象。
+- 接线：`rpc` 依赖 `binfile`；server 给 `StorageFileBlobs` 实现
+  `BinfileStorage`，并在 `SnapshotCommands` 取走 blob store 之前注册
+  命令；`public-uri` 去尾部斜杠后拼接。
+- 测试：`rpc/tests/binfile.rs` 4 条（成功 SSE 与 ZIP、无读权限 404、
+  两种库类型拒绝、媒体拒绝）；rpc + binfile 790 passed；workspace
+  1335 passed + 81 ignored；fmt 与 clippy（all targets，`-D warnings`）
+  通过。
+- 已知偏差：媒体、缩略图、`objects/`、`tokens-status`、DTCG tokens 与
+  三种库模式未做；tokens-lib 仍按原样写。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.245 本轮（2026-12-01，第二百四十四批：backend-rust M147 binfile 导出布局）
 
 - 目标：给 `crates/binfile` 加 `layout`，产出 v3 归档的 JSON 条目与

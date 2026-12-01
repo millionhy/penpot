@@ -6,6 +6,7 @@ use transit::Value;
 pub mod access_token;
 pub mod audit;
 pub mod auth;
+pub mod binfile;
 pub mod comments;
 pub mod dashboard;
 pub mod demo;

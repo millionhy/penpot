@@ -506,6 +506,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `objects` 补 `index`）、图形（补 `page-id`）、组件、颜色、字体排版与
   tokens 条目，以及 `manifest.json`；detach 去掉指向别的文件的颜色、
   组件与文本引用并删 `:libraries`。布局 6 条 + 编码 9 条单测。
+- M148 已有：`export-binfile`。校验登录与读权限后 realize 文件数据，
+  按 v3 布局生成条目与 `manifest.json`，把 stored ZIP 写进 `tempfile`
+  桶（`application/zip`、不去重、一小时有效），回 SSE `end` 帧给出
+  `/assets/by-id/<id>`。当前只放行 `detach-libraries`，引用媒体的文件
+  暂拒。新路由 4 条测试。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -1666,6 +1666,10 @@ M147 补了 `crates/binfile` 的 `layout`：按 v3 路径产出文件、页面�
 组件、颜色、字体排版与 tokens 条目，`manifest.json` 带文件表、关系与外部
 库；detach 去掉指向别的文件的颜色、组件与文本引用并删 `:libraries`。
 下一步把它接进 RPC，并补媒体、缩略图与存储对象。
+M148 把导出接到 RPC：`export-binfile` 先验登录与读权限，再 realize
+文件数据，按 v3 布局生成条目与 `manifest.json`，把 stored ZIP 写进
+`tempfile` 桶并回 SSE `end`。命令只放行 `detach-libraries`，引用媒体的
+文件暂拒。下一步补媒体、缩略图与存储对象，再转向导入。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
