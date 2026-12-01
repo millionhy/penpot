@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.278 为 M182（订阅保留期）；§7.277 为 M181（storage 写后端） |
+| 最新记录 | §7.279 为 M183（迁移登记）；§7.278 为 M182（订阅保留期） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -264,6 +264,8 @@
 | 阶段 B（M181） | **M181 ✅（2026-12-02）**：`update-file` 的 storage 写后端。`rpc::file_update::FileDataWriter` 上传编码后的主 blob；`PgFileUpdateStore` 按 `file-data-backend` 选 `Db`/`Storage`，storage 行写 `backend = 'storage'`、`data = NULL` 与 `storage-ref-id`，db 行清旧引用。config 接该键（默认 `db`），server 用 `StorageFileBlobs` 写 `file-data` 桶。pg `file_update` 6 条测试；workspace 1517 passed + 82 ignored；记录见 `rewrite.md` §7.277。已知偏差：真实对象存储未跑、上传在事务外可能留下待 GC 对象、`legacy-db` 写仍按 `db` 行、快照仍写 `db` |
 
 | 阶段 B（M182） | **M182 ✅（2026-12-02）**：自动快照的团队订阅保留期。锁文件时按团队 owner 的 `profile.props['~:subscription']` 取 `type`/`status`；`unlimited` 写 30 天，`enterprise`/`nitrate` 写 90 天，`canceled`/`unpaid` 或未知类型回全局 `deletion-delay`。pg `file_update` 8 条测试；workspace 1519 passed + 82 ignored；记录见 `rewrite.md` §7.278。已知偏差：相关子查询未跑真实 PG，缺 owner 时回全局值 |
+
+| 阶段 B（M183） | **M183 ✅（2026-12-02）**：新建文件的迁移登记。`AVAILABLE_MIGRATIONS` 抄录 v67 的 86 个名字，`NewFile` 与 create-file 应答共用；PG 在插文件行后批量写 `file_migration` 并忽略冲突。新增 CLJC 源码对齐测试；workspace 1520 passed + 82 ignored；记录见 `rewrite.md` §7.279。已知偏差：迁移变换本身仍未移植、快照应答的 `migrations` 仍为空集、插入未跑真实 PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

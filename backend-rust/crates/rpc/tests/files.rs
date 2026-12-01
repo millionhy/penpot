@@ -14,7 +14,9 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::dashboard::ProjectRow;
-use rpc::commands::file_create::{CreateFileCommands, FileCreateStore, NewFile};
+use rpc::commands::file_create::{
+    CreateFileCommands, FileCreateStore, NewFile, AVAILABLE_MIGRATIONS,
+};
 use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileCopy,
     FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts,
@@ -4279,6 +4281,14 @@ async fn create_file_answers_with_the_default_page_and_owner() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let file = body(response).await;
+    let migrations = file
+        .get_kw("migrations")
+        .and_then(Value::items)
+        .expect("migrations");
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+    assert!(migrations
+        .iter()
+        .any(|name| name.as_str() == Some("0030-remove-stroke-per-side-attr")));
     let id = file.get_kw("id").and_then(Value::as_uuid).expect("id");
     let pages = file
         .get_kw("data")

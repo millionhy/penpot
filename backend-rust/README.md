@@ -686,6 +686,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `canceled`/`unpaid` 或未知类型回全局 `deletion-delay`。
   pg `file_update` 8 条测试；workspace 1519 passed + 82
   ignored。已知偏差：相关子查询未跑真实 PG，缺 owner 时回全局值。
+- M183 已有：新建文件的迁移登记。`AVAILABLE_MIGRATIONS` 抄录 v67
+  的 86 个名字，`NewFile` 与 create-file 应答共用；PG 在插文件行后
+  批量写 `file_migration`，冲突忽略。新增 CLJC 源码对齐测试；
+  workspace 1520 passed + 82 ignored。已知偏差：迁移变换本身仍未
+  移植，快照应答的 `migrations` 仍为空集，插入未跑真实 PG。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

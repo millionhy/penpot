@@ -1784,6 +1784,12 @@ M182 补自动快照的团队订阅保留期：锁文件时查团队 owner 的
 workspace 1519 passed + 82 ignored。已知偏差：相关子查询未跑
 真实 PG，缺 owner 时回全局值。下一步补文件迁移、完整校验与
 审计/webhook/climit。
+M183 补新建文件的迁移登记：`AVAILABLE_MIGRATIONS` 抄录 v67 的
+86 个名字，`NewFile` 与应答共用；PG 批量写 `file_migration`
+并忽略冲突。新增 CLJC 源码对齐测试；workspace 1520 passed +
+82 ignored。已知偏差：迁移变换本身仍未移植、快照应答仍为空集、
+插入未跑真实 PG。下一步补迁移变换、完整校验与
+审计/webhook/climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

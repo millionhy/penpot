@@ -34,6 +34,96 @@ pub const FILE_NAME_MAX: usize = 250;
 /// `app.common.files.defaults/version`.
 pub const FILE_VERSION: i64 = 67;
 
+/// `app.common.files.migrations/available-migrations`.
+pub const AVAILABLE_MIGRATIONS: &[&str] = &[
+    "legacy-2",
+    "legacy-3",
+    "legacy-5",
+    "legacy-6",
+    "legacy-7",
+    "legacy-8",
+    "legacy-9",
+    "legacy-10",
+    "legacy-11",
+    "legacy-12",
+    "legacy-13",
+    "legacy-14",
+    "legacy-16",
+    "legacy-17",
+    "legacy-18",
+    "legacy-19",
+    "legacy-25",
+    "legacy-26",
+    "legacy-27",
+    "legacy-28",
+    "legacy-29",
+    "legacy-31",
+    "legacy-32",
+    "legacy-33",
+    "legacy-34",
+    "legacy-36",
+    "legacy-37",
+    "legacy-38",
+    "legacy-39",
+    "legacy-40",
+    "legacy-41",
+    "legacy-42",
+    "legacy-43",
+    "legacy-44",
+    "legacy-45",
+    "legacy-46",
+    "legacy-47",
+    "legacy-48",
+    "legacy-49",
+    "legacy-50",
+    "legacy-51",
+    "legacy-52",
+    "legacy-53",
+    "legacy-54",
+    "legacy-55",
+    "legacy-56",
+    "legacy-57",
+    "legacy-59",
+    "legacy-62",
+    "legacy-65",
+    "legacy-66",
+    "legacy-67",
+    "0001-remove-tokens-from-groups",
+    "0002-normalize-bool-content-v2",
+    "0002-clean-shape-interactions",
+    "0003-fix-root-shape",
+    "0003-convert-path-content-v2",
+    "0005-deprecate-image-type",
+    "0006-fix-old-texts-fills",
+    "0008-fix-library-colors-v4",
+    "0009-clean-library-colors",
+    "0009-add-partial-text-touched-flags",
+    "0010-fix-swap-slots-pointing-non-existent-shapes",
+    "0011-fix-invalid-text-touched-flags",
+    "0012-fix-position-data",
+    "0013-fix-component-path",
+    "0013-clear-invalid-strokes-and-fills",
+    "0014-fix-tokens-lib-duplicate-ids",
+    "0014-clear-components-nil-objects",
+    "0015-fix-text-attrs-blank-strings",
+    "0015-clean-shadow-color",
+    "0016-copy-fills-from-position-data-to-text-node",
+    "0017-fix-layout-flex-dir",
+    "0018-remove-unneeded-objects-from-components",
+    "0019-fix-missing-swap-slots",
+    "0020-sync-component-id-with-near-main",
+    "0021-fix-shape-svg-attrs",
+    "0022-normalize-component-root-and-resync",
+    "0023-repair-token-themes-with-inexistent-sets",
+    "0024b-fix-stroke-cap-placement",
+    "0025-repair-empty-text-content",
+    "0026-fix-svg-raw-shapes-uuids",
+    "0027-separate-tokens-status",
+    "0028-normalize-constrained-values",
+    "0029-move-background-blur-out-of-blur",
+    "0030-remove-stroke-per-side-attr",
+];
+
 /// `app.common.types.file/BASE-FONT-SIZE`.
 const BASE_FONT_SIZE: &str = "16px";
 
@@ -47,6 +137,7 @@ pub struct NewFile {
     pub name: String,
     pub is_shared: bool,
     pub features: Vec<String>,
+    pub migrations: Vec<String>,
     pub created_at_ms: i64,
     /// The encoded v4 `file_data` main blob.
     pub data: Vec<u8>,
@@ -167,6 +258,10 @@ fn create_file(
         })?;
         let now_ms = (clock)();
         let features: Vec<String> = features.into_iter().collect();
+        let migrations: Vec<String> = AVAILABLE_MIGRATIONS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
         let file = NewFile {
             id: file_id,
             page_id,
@@ -175,6 +270,7 @@ fn create_file(
             name: name.clone(),
             is_shared,
             features: features.clone(),
+            migrations: migrations.clone(),
             created_at_ms: now_ms,
             data: blob,
         };
@@ -192,7 +288,10 @@ fn create_file(
             (Value::kw("revn"), Value::Integer(0)),
             (Value::kw("vern"), Value::Integer(0)),
             (Value::kw("version"), Value::Integer(FILE_VERSION)),
-            (Value::kw("migrations"), Value::Set(transit::Set::default())),
+            (
+                Value::kw("migrations"),
+                Value::Set(migrations.into_iter().map(Value::str).collect()),
+            ),
             (Value::kw("modified-at"), Value::Instant(now_ms)),
             (Value::kw("is-shared"), Value::Bool(is_shared)),
             (Value::kw("project-id"), Value::Uuid(project_id)),
@@ -239,4 +338,39 @@ fn system_now_ms() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::AVAILABLE_MIGRATIONS;
+
+    #[test]
+    fn available_migrations_match_the_clojure_source() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("common/src/app/common/files/migrations.cljc");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let mut lines = text.lines();
+        lines
+            .find(|line| line.starts_with("(def available-migrations"))
+            .expect("available-migrations");
+
+        let mut names = Vec::new();
+        for line in lines {
+            if line.trim_start().starts_with("})") {
+                break;
+            }
+            names.extend(line.split('"').skip(1).step_by(2).map(str::to_owned));
+        }
+        let expected: Vec<String> = AVAILABLE_MIGRATIONS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        assert_eq!(names, expected);
+    }
 }

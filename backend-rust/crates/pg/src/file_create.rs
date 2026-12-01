@@ -37,6 +37,11 @@ const SQL_INSERT_FILE_DATA: &str = "INSERT INTO file_data \
          to_timestamp($3::bigint::double precision / 1000.0), \
          to_timestamp($3::bigint::double precision / 1000.0))";
 
+/// `fmigr/upsert-migrations!` for a freshly created file.
+const SQL_INSERT_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) \
+ SELECT $1, unnest($2::text[]) \
+ ON CONFLICT DO NOTHING";
+
 /// `create-file-role!` with the `:owner` flags.
 const SQL_INSERT_OWNER: &str = "INSERT INTO file_profile_rel \
         (file_id, profile_id, is_owner, is_admin, can_edit, \
@@ -96,6 +101,12 @@ impl FileCreateStore for PgFileCreateStore {
             .bind(file.is_shared)
             .bind(&file.features)
             .bind(file.created_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_INSERT_MIGRATIONS)
+            .bind(file.id)
+            .bind(&file.migrations)
             .execute(&mut *tx)
             .await
             .map_err(db::map_sqlx)?;
