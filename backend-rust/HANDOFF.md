@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.291 为 M195（文本、tokens 与形状迁移）；§7.290 为 M194（文本树与几何迁移） |
+| 最新记录 | §7.292 为 M196（附件、touched 与旧文本填充迁移）；§7.291 为 M195（文本、tokens 与形状迁移） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -274,6 +274,8 @@
 | 阶段 B（M194） | **M194 ✅（2026-12-02）**：文本树与几何迁移。`legacy-38` 把字符串渐变类型转关键字（含文本 content 与 position-data），`legacy-41` 从 selrect 回填缺失几何并跳过 path/bool，`0021-fix-shape-svg-attrs` 转 React prop 名并登记 `fdata/shape-data-type`，`0028` 钳制约束值并按 UTF-16 截断变体属性。`MigrationOutcome` 带 `features`，PG 并入自动快照、`file_change` 与 `file.features`。`file_migrations` 38 条 + pg `file_update` 10 条通过；记录见 `rewrite.md` §7.290。已实现 27/86 条迁移，已知偏差：svg 属性白名单过滤未做 |
 
 | 阶段 B（M195） | **M195 ✅（2026-12-02）**：文本、tokens 与形状迁移。新增 `legacy-26`（补单位矩阵）、`legacy-32`（svg 属性转换与 feature）、`0011`（补 `:content-group` touched 标记）、`0025`（修复四层文本树）、`0026`（svg-raw 子 id 转 UUID）、`0023`（去掉主题里不存在的 token set 名）。`file_migrations` 44 条通过；记录见 `rewrite.md` §7.291。已实现 33/86 条迁移，已知偏差：主题缺少 `:sets` 时不补空集 |
+
+| 阶段 B（M196） | **M196 ✅（2026-12-02）**：附件、touched 与旧文本填充迁移。新增 `legacy-53`（复用单位矩阵）、`legacy-59`（touched 字符串转关键字）、`legacy-65`（plugin-data 去 nil）、`legacy-66`（`rx` 复制到 r1–r4）、`legacy-67`（shadow 反转）、`0006`（旧文本扁平 fill 收进 `:fills`）。`file_migrations` 50 条通过；记录见 `rewrite.md` §7.292。已实现 39/86 条迁移，已知偏差：`0006` 在无填充时不补 nil `:fills` |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

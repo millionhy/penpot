@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.292 本轮（2026-12-02，第二百九十一批：backend-rust M196 附件、touched 与旧文本填充迁移）
+
+- 目标：继续补不依赖 libs 的小型清洗变换。
+- 新增 `legacy-53`（复用 `legacy-26` 的单位矩阵补齐）、
+  `legacy-59`（touched 集合里的字符串转关键字）、
+  `legacy-65`（plugin-data 去 nil，覆盖文件、页面、页面对象、
+  颜色、字体与组件）、`legacy-66`（`rx` 复制到 r1–r4）、
+  `legacy-67`（shadow 列表反转）、`0006-fix-old-texts-fills`
+  （文本节点的扁平 fill 键收进 `:fills`，引用字符串转 UUID）。
+- 新增 `transform_text_nodes`、`strip_plugin_data_nils` 与
+  `fix_old_text_node_fills` 等助手。
+- 测试：`file_migrations` 50 条通过；`rpc` 全量通过；fmt 与 clippy
+  （`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已实现 39/86 条迁移。
+- 已知偏差：`0006` 在无填充时不补 nil `:fills`；其余 47 条变换
+  未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.291 本轮（2026-12-02，第二百九十批：backend-rust M195 文本、tokens 与形状迁移）
 
 - 目标：补一批不依赖 libs 的清洗类变换，继续压缩剩余迁移。

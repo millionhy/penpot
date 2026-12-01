@@ -46,8 +46,14 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-41",
     "legacy-42",
     "legacy-52",
+    "legacy-53",
+    "legacy-59",
+    "legacy-65",
+    "legacy-66",
+    "legacy-67",
     "0002-normalize-bool-content-v2",
     "0005-deprecate-image-type",
+    "0006-fix-old-texts-fills",
     "0011-fix-invalid-text-touched-flags",
     "0013-fix-component-path",
     "0014-clear-components-nil-objects",
@@ -212,6 +218,17 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         "legacy-52" => update_pages(data, |page| {
             update_objects(page, |shape| Ok(rename_wrap_type(shape)))
         }),
+        "legacy-53" => update_containers(data, |shape| Ok(fix_nil_transforms(shape))),
+        "legacy-59" => update_containers(data, |shape| Ok(keywordize_touched(shape))),
+        "legacy-65" => {
+            strip_plugin_data_nils_everywhere(data);
+            Ok(())
+        }
+        "legacy-66" => update_containers(data, |shape| Ok(copy_radius_from_rx(shape))),
+        "legacy-67" => update_containers(data, |shape| Ok(reverse_shadows(shape))),
+        "0006-fix-old-texts-fills" => {
+            update_containers(data, |shape| Ok(migrate_old_text_fills(shape)))
+        }
         "0002-normalize-bool-content-v2" => {
             update_containers(data, |shape| Ok(normalize_bool_content(shape)))
         }
@@ -820,6 +837,213 @@ fn repair_theme_sets(sets: &Value, names: &std::collections::BTreeSet<String>) -
             filter_sequence(sets, keep).unwrap_or_else(|| sets.clone())
         }
         other => other.clone(),
+    }
+}
+
+/// legacy-59: touched groups were written as strings.
+fn keywordize_touched(shape: &Value) -> Value {
+    let Some(touched) = shape.get_kw("touched") else {
+        return shape.clone();
+    };
+    let updated = match touched {
+        Value::Set(set) => {
+            let mut out = Set::new();
+            for item in set.iter() {
+                out.insert(keywordize_touched_item(item));
+            }
+            Value::Set(out)
+        }
+        Value::OrderedSet(set) => {
+            let mut out = Set::new();
+            for item in set.iter() {
+                out.insert(keywordize_touched_item(item));
+            }
+            Value::OrderedSet(out)
+        }
+        Value::List(items) => Value::List(items.iter().map(keywordize_touched_item).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(keywordize_touched_item).collect()),
+        other => other.clone(),
+    };
+    let mut out = shape.clone();
+    set_key(&mut out, "touched", updated);
+    out
+}
+
+fn keywordize_touched_item(item: &Value) -> Value {
+    match item {
+        Value::Str(text) => Value::kw(text),
+        other => other.clone(),
+    }
+}
+
+/// legacy-65: plugin data kept nil values.
+fn strip_plugin_data_nils_everywhere(data: &mut Value) {
+    *data = strip_plugin_data_nils(data);
+    for key in ["pages-index", "colors", "typographies", "components"] {
+        let Some(containers) = data.get_kw(key).cloned() else {
+            continue;
+        };
+        if !containers.is_map() {
+            continue;
+        }
+        let updated = map_values_infallible(&containers, strip_plugin_data_nils);
+        set_key(data, key, updated);
+    }
+    let Some(pages) = data.get_kw("pages-index").cloned() else {
+        return;
+    };
+    if !pages.is_map() {
+        return;
+    }
+    let updated = map_values_infallible(&pages, |page| {
+        let page = strip_plugin_data_nils(page);
+        let Some(objects) = page.get_kw("objects").cloned() else {
+            return page;
+        };
+        let mut out = page.clone();
+        set_key(
+            &mut out,
+            "objects",
+            map_values_infallible(&objects, strip_plugin_data_nils),
+        );
+        out
+    });
+    set_key(data, "pages-index", updated);
+}
+
+fn strip_plugin_data_nils(value: &Value) -> Value {
+    let Some(plugin) = value.get_kw("plugin-data").cloned() else {
+        return value.clone();
+    };
+    let mut out = value.clone();
+    set_key(&mut out, "plugin-data", drop_nil_entries(&plugin));
+    out
+}
+
+/// legacy-66: `rx` predates the per-corner radii.
+fn copy_radius_from_rx(shape: &Value) -> Value {
+    let mut out = shape.clone();
+    let has_radius = truthy(shape.get_kw("rx"));
+    let has_r1 = truthy(shape.get_kw("r1"));
+    if !has_radius || has_r1 {
+        return out;
+    }
+    let rx = out.get_kw("rx").cloned().unwrap_or(Value::Nil);
+    for key in ["r1", "r2", "r3", "r4"] {
+        set_key(&mut out, key, rx.clone());
+    }
+    out
+}
+
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Nil | Value::Bool(false)) => false,
+        Some(_) => true,
+    }
+}
+
+/// legacy-67: the shadow list was stored bottom-up.
+fn reverse_shadows(shape: &Value) -> Value {
+    let Some(shadow) = shape.get_kw("shadow") else {
+        return shape.clone();
+    };
+    let updated = match shadow {
+        Value::List(items) => Value::List(items.iter().rev().cloned().collect()),
+        Value::Array(items) => Value::Array(items.iter().rev().cloned().collect()),
+        other => other.clone(),
+    };
+    let mut out = shape.clone();
+    set_key(&mut out, "shadow", updated);
+    out
+}
+
+/// 0006: old text nodes kept fill keys outside `:fills`.
+fn migrate_old_text_fills(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let Some(content) = shape.get_kw("content").cloned() else {
+        return shape.clone();
+    };
+    let mut fix = |node: &Value| fix_old_text_node_fills(node);
+    let updated = transform_text_nodes(&content, &mut fix);
+    let mut out = shape.clone();
+    set_key(&mut out, "content", updated);
+    out
+}
+
+fn transform_text_nodes(value: &Value, f: &mut impl FnMut(&Value) -> Value) -> Value {
+    match value {
+        Value::List(items) => Value::List(
+            items
+                .iter()
+                .map(|item| transform_text_nodes(item, f))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| transform_text_nodes(item, f))
+                .collect(),
+        ),
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            let mut out = Map::new();
+            for (key, item) in map.iter() {
+                out.insert(key.clone(), transform_text_nodes(item, f));
+            }
+            let rebuilt = rebuild_like(value, out);
+            let is_paragraph_set =
+                rebuilt.get_kw("type").and_then(Value::as_str) == Some("paragraph-set");
+            if is_paragraph_set {
+                rebuilt
+            } else {
+                f(&rebuilt)
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+const FILL_ATTRS: [&str; 6] = [
+    "fill-color-ref-file",
+    "fill-color-ref-id",
+    "fill-opacity",
+    "fill-color",
+    "fill-color-gradient",
+    "fill-image",
+];
+
+fn fix_old_text_node_fills(node: &Value) -> Value {
+    let mut out = node.clone();
+    let fills = node.get_kw("fills");
+    let empty_fills = fills.is_none_or(|fills| sequence_len(fills) == 0);
+    let flat_fill = ["fill-color", "fill-opacity", "fill-color-gradient"]
+        .iter()
+        .any(|key| node.get_kw(key).is_some());
+    if empty_fills && flat_fill {
+        let mut fill = Map::new();
+        for key in FILL_ATTRS {
+            if let Some(value) = node.get_kw(key) {
+                fill.insert(Value::kw(key), sanitize_fill_reference(key, value));
+            }
+        }
+        let fill = drop_nil_entries(&Value::Map(fill));
+        set_key(&mut out, "fills", Value::List(vec![fill]));
+    } else if let Some(fills) = fills {
+        set_key(&mut out, "fills", fills.clone());
+    }
+    for key in FILL_ATTRS {
+        remove_key(&mut out, key);
+    }
+    out
+}
+
+fn sanitize_fill_reference(key: &str, value: &Value) -> Value {
+    match (key, value) {
+        ("fill-color-ref-file" | "fill-color-ref-id", Value::Str(text)) => {
+            Uuid::parse_str(text).map_or(Value::Nil, Value::Uuid)
+        }
+        _ => value.clone(),
     }
 }
 
@@ -3090,5 +3314,203 @@ mod tests {
         };
         assert_eq!(sets.len(), 1);
         assert!(sets.contains(&Value::str("core")));
+    }
+
+    #[test]
+    fn legacy_53_shares_the_transform_repair() {
+        let mut data = single_shape(Value::map([(Value::kw("name"), Value::str("rect"))]));
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-53"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        assert_eq!(
+            shape_in(&data).get_kw("transform"),
+            Some(&identity_matrix())
+        );
+    }
+
+    #[test]
+    fn legacy_59_turns_touched_strings_into_keywords() {
+        let shape = Value::map([(
+            Value::kw("touched"),
+            Value::Set(Set::from_iter([
+                Value::str("content-group"),
+                Value::kw("text-content-text"),
+            ])),
+        )]);
+        let shape = keywordize_touched(&shape);
+        let Some(Value::Set(touched)) = shape.get_kw("touched") else {
+            panic!("touched")
+        };
+        assert!(touched.contains(&Value::kw("content-group")));
+        assert!(touched.contains(&Value::kw("text-content-text")));
+        assert_eq!(touched.len(), 2);
+    }
+
+    #[test]
+    fn legacy_65_strips_plugin_data_nils() {
+        let mut data = Value::map([
+            (
+                Value::kw("plugin-data"),
+                Value::map([
+                    (Value::kw("a"), Value::Integer(1)),
+                    (Value::kw("b"), Value::Nil),
+                ]),
+            ),
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(Uuid::nil()),
+                    Value::map([
+                        (
+                            Value::kw("plugin-data"),
+                            Value::map([(Value::kw("x"), Value::Nil)]),
+                        ),
+                        (
+                            Value::kw("objects"),
+                            Value::ObjectsMap(Map::from_iter([(
+                                Value::Uuid(Uuid::from_u128(7)),
+                                Value::map([(
+                                    Value::kw("plugin-data"),
+                                    Value::map([
+                                        (Value::kw("keep"), Value::Integer(2)),
+                                        (Value::kw("drop"), Value::Nil),
+                                    ]),
+                                )]),
+                            )])),
+                        ),
+                    ]),
+                )]),
+            ),
+        ]);
+        strip_plugin_data_nils_everywhere(&mut data);
+        let Some(plugin) = data.get_kw("plugin-data").and_then(Value::as_map) else {
+            panic!("plugin-data")
+        };
+        assert_eq!(plugin.len(), 1);
+        assert!(plugin.get_kw("b").is_none());
+        let page = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .expect("page");
+        assert!(page
+            .get_kw("plugin-data")
+            .and_then(Value::as_map)
+            .is_some_and(Map::is_empty));
+        let shape_plugin = page
+            .get_kw("objects")
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::from_u128(7))))
+            .and_then(|shape| shape.get_kw("plugin-data"))
+            .and_then(Value::as_map)
+            .expect("shape plugin-data");
+        assert_eq!(shape_plugin.len(), 1);
+        assert_eq!(shape_plugin.get_kw("keep"), Some(&Value::Integer(2)));
+    }
+
+    #[test]
+    fn legacy_66_copies_rx_into_the_corner_radii() {
+        let shape = Value::map([(Value::kw("rx"), Value::Double(4.5))]);
+        let shape = copy_radius_from_rx(&shape);
+        for key in ["r1", "r2", "r3", "r4"] {
+            assert_eq!(shape.get_kw(key), Some(&Value::Double(4.5)));
+        }
+
+        let zero = Value::map([
+            (Value::kw("rx"), Value::Double(4.5)),
+            (Value::kw("r1"), Value::Integer(0)),
+        ]);
+        assert_eq!(copy_radius_from_rx(&zero), zero);
+
+        let no_radius = Value::map([(Value::kw("r1"), Value::Nil)]);
+        assert_eq!(copy_radius_from_rx(&no_radius), no_radius);
+    }
+
+    #[test]
+    fn legacy_67_reverses_the_shadow_list() {
+        let shape = Value::map([(
+            Value::kw("shadow"),
+            Value::List(vec![Value::str("top"), Value::str("bottom")]),
+        )]);
+        let shape = reverse_shadows(&shape);
+        assert_eq!(
+            shape.get_kw("shadow"),
+            Some(&Value::List(vec![Value::str("bottom"), Value::str("top")]))
+        );
+    }
+
+    #[test]
+    fn old_text_fills_move_flat_keys_into_the_fill_list() {
+        let reference = Uuid::from_u128(9);
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("text")),
+            (
+                Value::kw("content"),
+                Value::map([
+                    (Value::kw("type"), Value::str("root")),
+                    (
+                        Value::kw("children"),
+                        Value::List(vec![Value::map([
+                            (Value::kw("type"), Value::str("paragraph-set")),
+                            (
+                                Value::kw("children"),
+                                Value::List(vec![Value::map([
+                                    (Value::kw("type"), Value::str("paragraph")),
+                                    (
+                                        Value::kw("children"),
+                                        Value::List(vec![Value::map([
+                                            (Value::kw("text"), Value::str("hi")),
+                                            (Value::kw("fill-color"), Value::str("#ffffff")),
+                                            (Value::kw("fill-opacity"), Value::Integer(1)),
+                                            (
+                                                Value::kw("fill-color-ref-id"),
+                                                Value::str(reference.to_string()),
+                                            ),
+                                        ])]),
+                                    ),
+                                ])]),
+                            ),
+                        ])]),
+                    ),
+                ]),
+            ),
+        ]);
+        let shape = migrate_old_text_fills(&shape);
+        let span = shape
+            .get_kw("content")
+            .and_then(|content| content.get_kw("children"))
+            .and_then(|sets| match sets {
+                Value::List(items) => items.first(),
+                _ => None,
+            })
+            .and_then(|set| set.get_kw("children"))
+            .and_then(|paragraphs| match paragraphs {
+                Value::List(items) => items.first(),
+                _ => None,
+            })
+            .and_then(|paragraph| paragraph.get_kw("children"))
+            .and_then(|spans| match spans {
+                Value::List(items) => items.first(),
+                _ => None,
+            })
+            .expect("span");
+        assert!(span.get_kw("fill-color").is_none());
+        assert!(span.get_kw("fill-opacity").is_none());
+        let Some(Value::List(fills)) = span.get_kw("fills") else {
+            panic!("fills")
+        };
+        assert_eq!(fills.len(), 1);
+        assert_eq!(
+            fills[0].get_kw("fill-color").and_then(Value::as_str),
+            Some("#ffffff")
+        );
+        assert_eq!(
+            fills[0]
+                .get_kw("fill-color-ref-id")
+                .and_then(Value::as_uuid),
+            Some(reference)
+        );
     }
 }

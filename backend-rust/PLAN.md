@@ -1881,7 +1881,14 @@ M195 补文本、tokens 与形状清洗：`legacy-26` 补单位矩阵，
 token set 名。`file_migrations` 44 条测试通过；fmt 与 clippy
 （`-p rpc -p pg --all-targets`）通过。已实现 33/86 条迁移。
 已知偏差：主题缺少 `:sets` 时不补空集，svg 属性白名单仍未做，
-其余 53 条变换未移植。下一步 M196：描边/填充清洗与阴影颜色。
+其余 53 条变换未移植。M196 补小型清洗：`legacy-53` 复用单位
+矩阵、`legacy-59` 把 touched 字符串转关键字、`legacy-65` 清
+plugin-data nil、`legacy-66` 把 `rx` 复制到四角、`legacy-67`
+反转 shadow、`0006` 把旧文本扁平 fill 收进 `:fills`。
+`file_migrations` 50 条测试通过；fmt 与 clippy
+（`-p rpc -p pg --all-targets`）通过。已实现 39/86 条迁移。
+已知偏差：`0006` 在无填充时不补 nil `:fills`，其余 47 条变换
+未移植。下一步 M197：描边/填充清洗与阴影颜色。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
