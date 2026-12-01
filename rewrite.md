@@ -6031,6 +6031,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.242 本轮（2026-12-01，第二百四十一批：backend-rust M144 LDAP 客户端）
+
+- 目标：新增 `crates/ldap`，为 `login-with-ldap` 打底。
+- 连接：明文、LDAPS（内置 TLS）与 `StartTLS` 三条路径，证书走系统
+  trust store；每次请求 10 秒超时，单条消息上限 1 MiB。
+- 协议：自写最小 BER 编解码，覆盖 bind、search、extended
+  （StartTLS）与 search 结果；先以服务账号 bind，再按邮箱检索
+  （sizeLimit 1），最后以条目 DN 与用户密码 bind。
+- 过滤：支持 RFC 4515 子集 `&`、`|`、`!`、`attr=value`、`attr=*`，
+  值按 RFC 4515 转义后再代入 `ldap-user-query`。
+- 测试：4 条（检索并绑定成功、密码被拒回 None、过滤转义与畸形
+  输入、端口不可达）；crate 测试全过，clippy 干净。
+- 已知偏差：RPC 命令与自动建号未接（下一批）；属性 option、
+  分页、referral 与 SASL 未做。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.241 本轮（2026-12-01，第二百四十批：backend-rust M143 字体变体创建）
 
 - 目标：补 `create-font-variant`。

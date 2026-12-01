@@ -1648,6 +1648,9 @@ binfile 导入导出、`update-file` 与字体变体创建。
 M143 补了 `create-font-variant`：逐个组装 `uploads` 里的上传会话，
 限四种字体 mtype 与默认 30 MiB，写入 `team-font-variant` 桶后插行。
 缺格式转换、配额与审计未接。下一步接 binfile 导入导出与 `update-file`。
+M144 补了 `crates/ldap`：明文/LDAPS/StartTLS 连接、BER 编解码、
+bind/search 与过滤子集，先服务账号 bind、检索、再按条目 DN 认证。
+下一步把 `login-with-ldap` 接到 `AuthCommands`，再回 binfile。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

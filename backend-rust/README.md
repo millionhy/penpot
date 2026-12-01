@@ -487,6 +487,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   30 MiB；文件写入 `team-font-variant` 桶后插行并回整行。缺格式
   转换与配额未接。rpc fonts 21 条；workspace 1306 passed + 81
   ignored。
+- M144 已有：`crates/ldap`。明文、LDAPS 与 StartTLS 三条连接路径，
+  自写 BER 覆盖 bind/search/extended，过滤支持 `&`、`|`、`!`、`=`、
+  `=*` 子集并按 RFC 4515 转义。先服务账号 bind、再检索、最后以条目
+  DN 与用户密码 bind。`login-with-ldap` 命令与自动建号尚未接线。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
