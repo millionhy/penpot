@@ -198,6 +198,40 @@ impl ManagementStore for Store {
             .push(format!("theme:{profile_id}:{theme}"));
         Ok(())
     }
+
+    async fn profile_emails(&self, ids: &[Uuid]) -> Result<Vec<String>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("emails:{}", ids.len()));
+        Ok(vec!["member@example.com".to_owned()])
+    }
+
+    async fn non_member_invitation_exists(
+        &self,
+        team_ids: &[Uuid],
+        emails: &[String],
+    ) -> Result<bool, Cause> {
+        self.calls.lock().expect("calls").push(format!(
+            "exists:{}:{}",
+            team_ids.len(),
+            emails.len()
+        ));
+        Ok(true)
+    }
+
+    async fn delete_non_member_invitations(
+        &self,
+        team_ids: &[Uuid],
+        emails: &[String],
+    ) -> Result<(), Cause> {
+        self.calls.lock().expect("calls").push(format!(
+            "delete-invitations:{}:{}",
+            team_ids.len(),
+            emails.len()
+        ));
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -708,6 +742,105 @@ async fn get_organization_member_team_counts_is_public() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get_kw("team-count"), Some(&Value::Integer(2)));
     assert_eq!(store.calls(), vec!["counts:1".to_owned()]);
+}
+
+fn invitation_params() -> Value {
+    Value::map([
+        (
+            Value::kw("team-ids"),
+            Value::List(vec![Value::Uuid(TEAM), Value::Uuid(OTHER_PROFILE)]),
+        ),
+        (
+            Value::kw("member-ids"),
+            Value::List(vec![Value::Uuid(PROFILE)]),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn exists_non_member_invitations_returns_the_boolean() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "exists-organization-team-invitations-for-non-members",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(invitation_params()),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(body.get_kw("exists"), Some(&Value::Bool(true)));
+    assert_eq!(
+        store.calls(),
+        vec!["emails:1".to_owned(), "exists:2:1".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn delete_non_member_invitations_returns_204() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "delete-organization-team-invitations-for-non-members",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(invitation_params()),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec!["emails:1".to_owned(), "delete-invitations:2:1".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn non_member_invitation_commands_require_uuid_vectors_and_a_session() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let bad = send(
+        &router,
+        request(
+            Method::POST,
+            "exists-organization-team-invitations-for-non-members",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(Value::map([
+                (Value::kw("team-ids"), Value::Uuid(TEAM)),
+                (
+                    Value::kw("member-ids"),
+                    Value::List(vec![Value::Uuid(PROFILE)]),
+                ),
+            ])),
+        ),
+    )
+    .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    let anonymous = send(
+        &router,
+        request(
+            Method::POST,
+            "exists-organization-team-invitations-for-non-members",
+            Some(SHARED_KEY),
+            None,
+            Some(invitation_params()),
+        ),
+    )
+    .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    assert!(store.calls().is_empty());
 }
 
 #[tokio::test]

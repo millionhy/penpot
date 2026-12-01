@@ -49,6 +49,18 @@ const SQL_ORGANIZATION_MEMBER_TEAM_COUNTS: &str =
         AND t.is_default IS FALSE \
    GROUP BY tpr.profile_id";
 
+const SQL_PROFILE_EMAILS: &str = "SELECT email FROM profile \
+  WHERE id = ANY($1) \
+    AND deleted_at IS NULL";
+
+const SQL_EXISTS_NON_MEMBER_INVITATIONS: &str = "SELECT EXISTS (SELECT 1 FROM team_invitation \
+                     WHERE team_id = ANY($1) \
+                       AND email_to <> ALL($2)) AS non_member";
+
+const SQL_DELETE_NON_MEMBER_INVITATIONS: &str = "DELETE FROM team_invitation \
+  WHERE team_id = ANY($1) \
+    AND email_to <> ALL($2)";
+
 #[async_trait]
 impl ManagementStore for PgProfileStore {
     async fn teams_summary(&self, ids: &[Uuid]) -> Result<Vec<TeamSummary>, Cause> {
@@ -136,6 +148,45 @@ impl ManagementStore for PgProfileStore {
                 ),
             ])));
         }
+        Ok(())
+    }
+
+    async fn profile_emails(&self, ids: &[Uuid]) -> Result<Vec<String>, Cause> {
+        let rows = sqlx::query(SQL_PROFILE_EMAILS)
+            .bind(ids)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| row.try_get("email").map_err(db::map_sqlx))
+            .collect()
+    }
+
+    async fn non_member_invitation_exists(
+        &self,
+        team_ids: &[Uuid],
+        emails: &[String],
+    ) -> Result<bool, Cause> {
+        let row = sqlx::query(SQL_EXISTS_NON_MEMBER_INVITATIONS)
+            .bind(team_ids)
+            .bind(emails)
+            .fetch_one(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.try_get("non_member").map_err(db::map_sqlx)
+    }
+
+    async fn delete_non_member_invitations(
+        &self,
+        team_ids: &[Uuid],
+        emails: &[String],
+    ) -> Result<(), Cause> {
+        sqlx::query(SQL_DELETE_NON_MEMBER_INVITATIONS)
+            .bind(team_ids)
+            .bind(emails)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
         Ok(())
     }
 }

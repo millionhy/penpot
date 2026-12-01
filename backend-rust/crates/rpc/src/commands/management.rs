@@ -1,4 +1,4 @@
-//! Management API commands (M122-M126).
+//! Management API commands (M122-M128).
 //!
 //! Ports the first read commands of `app.rpc.management.nitrate`:
 //! `authenticate`, `get-profile-by-id`, `get-profile-by-email` and
@@ -76,6 +76,23 @@ pub trait ManagementStore: Send + Sync {
 
     /// `update-profile-theme`: lock and replace one profile's theme.
     async fn update_theme(&self, profile_id: Uuid, theme: &str) -> Result<(), Cause>;
+
+    /// `sql:get-profile-emails-by-ids`.
+    async fn profile_emails(&self, ids: &[Uuid]) -> Result<Vec<String>, Cause>;
+
+    /// `sql:exists-non-member-organization-team-invitations`.
+    async fn non_member_invitation_exists(
+        &self,
+        team_ids: &[Uuid],
+        emails: &[String],
+    ) -> Result<bool, Cause>;
+
+    /// `sql:delete-non-member-organization-team-invitations`.
+    async fn delete_non_member_invitations(
+        &self,
+        team_ids: &[Uuid],
+        emails: &[String],
+    ) -> Result<(), Cause>;
 }
 
 /// The management reads that do not touch Nitrate.
@@ -251,6 +268,24 @@ impl ManagementCommands {
             )])),
         );
 
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new(
+                "exists-organization-team-invitations-for-non-members",
+                move |ctx| exists_non_member_invitations(Arc::clone(&store), ctx),
+            )
+            .params(invitation_params()),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new(
+                "delete-organization-team-invitations-for-non-members",
+                move |ctx| delete_non_member_invitations(Arc::clone(&store), ctx),
+            )
+            .params(invitation_params()),
+        );
+
         if let Some(settings) = self.settings.clone() {
             let props_max_size = self.props_max_size;
             registry.register(
@@ -387,6 +422,48 @@ fn update_profile_props(
     })
 }
 
+/// The `team-ids` + `member-ids` schema both non-member invitation commands
+/// share.
+fn invitation_params() -> ParamSchema {
+    ParamSchema::new([
+        ParamSpec::required("team-ids", ParamKind::Any),
+        ParamSpec::required("member-ids", ParamKind::Any),
+    ])
+}
+
+fn exists_non_member_invitations(
+    store: Arc<dyn ManagementStore>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let team_ids = uuid_vector(&ctx, "team-ids")?;
+        let member_ids = uuid_vector(&ctx, "member-ids")?;
+        let emails = store.profile_emails(&member_ids).await?;
+        let exists = store
+            .non_member_invitation_exists(&team_ids, &emails)
+            .await?;
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("exists"),
+            Value::Bool(exists),
+        )])))
+    })
+}
+
+fn delete_non_member_invitations(
+    store: Arc<dyn ManagementStore>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let team_ids = uuid_vector(&ctx, "team-ids")?;
+        let member_ids = uuid_vector(&ctx, "member-ids")?;
+        let emails = store.profile_emails(&member_ids).await?;
+        store
+            .delete_non_member_invitations(&team_ids, &emails)
+            .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
 /// `db/tx-run!` of `teams/create-default-organization-team`: the response
 /// is the new team id, not an empty body.
 fn notify_user_added_to_organization(
@@ -499,6 +576,17 @@ fn uuid_list(value: Option<&Value>) -> Vec<Uuid> {
             .unwrap_or_default(),
         None => Vec::new(),
     }
+}
+
+/// `[:vector ::sm/uuid]`: every item must be a uuid.
+fn uuid_vector(ctx: &CommandContext, name: &str) -> Result<Vec<Uuid>, Cause> {
+    let Some(items) = ctx.param(name).and_then(Value::items) else {
+        return Err(params_validation());
+    };
+    items
+        .into_iter()
+        .map(|item| item.as_uuid().ok_or_else(params_validation))
+        .collect()
 }
 
 fn teams_summary_value(teams: &[TeamSummary], num_files: i64) -> Value {

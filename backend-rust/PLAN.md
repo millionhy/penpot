@@ -1591,6 +1591,9 @@ M127 补了管理端 `get-remove-from-organization-summary`：抽出
 `leave_state` 与主命名空间共用，按目标 profile 算删除/转移/退出/脱离
 四个计数，默认团队不合规回 `not-valid-teams`。下一步接组织邀请与
 通知那批管理端写命令。
+M128 补了管理端非成员邀请的成对命令：`exists-...`（回 `{exists}`）与
+`delete-...`（204），按成员邮箱判定/删除团队邀请。下一步接组织邀请
+与通知那批管理端写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

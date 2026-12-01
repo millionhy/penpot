@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.225 为 M127 管理端移除摘要；§7.224 为 M126 管理端默认团队通知 |
+| 最新记录 | §7.226 为 M128 管理端非成员邀请；§7.225 为 M127 管理端移除摘要 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -187,6 +187,7 @@
 | 阶段 B（M125） | **M125 ✅（2026-12-01）**：管理端 `update-profile-props`。需会话；`props` 过闭集 `schema:props-writeable` 后走主命名空间同一套锁行合并（跳过系统键与命名空间键，`nil` 删键，按序列化字节限 `profile-props-max-size`，默认 2 MiB），回过滤掉命名空间键的 props；非法键/值 400。`ManagementCommands::with_profile_settings` 注入 `PgProfileSettingsStore`。rpc 18 条；workspace 1227 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.223。已知偏差：未跑 live PG、400 不细分字段名 |
 | 阶段 B（M126） | **M126 ✅（2026-12-01）**：管理端 `notify-user-added-to-organization`。公开命令，封闭参数 `profile-id`/`organization-id`/`role`（`role` 只校验非空、命令不用）；复用 `NitrateOrganizationStore::create_default_team` 建 `Personal Projects` 默认团队（owner 关系 + `Drafts` 项目），回 `{id}`（200，Clojure `tx-run!` 返回 `select-keys`）。`ManagementCommands::with_organization` 注入 `PgTeamStore` 与默认团队 features。rpc 21 条；workspace 1230 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.224。已知偏差：`quotes/check!` 配额未接、未在真实 Nitrate 回放、未跑 live PG |
 | 阶段 B（M127） | **M127 ✅（2026-12-01）**：管理端 `get-remove-from-organization-summary`。需会话，封闭参数 `profile-id`/`organization-id`/`default-team-id`；抽出 `leave_state` 与主 `get-leave-organization-summary` 共用（组织摘要 → 团队成员行 → `calculate-valid-teams` → 文件感知的留队计划），回 `teams-to-delete`/`teams-to-transfer`/`teams-to-exit`/`teams-to-detach` 四个计数；默认团队不合规回 `not-valid-teams`。命令在 `NitrateCommands` 里只在 `admin-console` 打开时注册。rpc nitrate 82 条；workspace 1234 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.225。已知偏差：命令表按名字全局、打开 flag 时主路由也能调到；未跑真实 Nitrate 与 live PG |
+| 阶段 B（M128） | **M128 ✅（2026-12-01）**：管理端非成员邀请两条命令。`exists-organization-team-invitations-for-non-members` 需会话，`team-ids`/`member-ids` 必须是 uuid 向量，按成员邮箱判定 `email_to <> ALL(邮箱)` 是否存在，回 `{exists bool}`；`delete-organization-team-invitations-for-non-members` 用同口径删除并回 204。`ManagementStore` 增 `profile_emails`/`non_member_invitation_exists`/`delete_non_member_invitations`，`PgProfileStore` 用三条 SQL 实现。rpc management 24 条；workspace 1237 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.226。已知偏差：未跑 live PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

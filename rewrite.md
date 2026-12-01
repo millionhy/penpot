@@ -6031,6 +6031,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.226 本轮（2026-12-01，第二百二十五批：backend-rust M128 管理端非成员邀请）
+
+- 目标：补成对的 `exists-organization-team-invitations-for-non-members`
+  与 `delete-organization-team-invitations-for-non-members`。
+- 行为：都需会话，封闭参数 `team-ids`/`member-ids`（每个元素必须是
+  uuid 的向量，否则 `params-validation` 400）。先用
+  `sql:get-profile-emails-by-ids` 取成员邮箱，再用
+  `email_to <> ALL(成员邮箱)` 判定/删除这些团队里发给非成员的邀请；
+  `exists` 回 `{exists bool}`，删除回 204。
+- 公共件：`ManagementStore` 增 `profile_emails`、
+  `non_member_invitation_exists`、`delete_non_member_invitations`，
+  由 `PgProfileStore` 用三条 SQL 实现（空成员表时空数组的
+  `<> ALL` 仍然成立，与 Clojure 一致）。
+- 测试：rpc management 24 条（新增 exists 布尔、删除 204、非向量与
+  未登录三条）；workspace 1237 passed + 80 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：未跑 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.225 本轮（2026-12-01，第二百二十四批：backend-rust M127 管理端移除摘要）
 
 - 目标：补 `get-remove-from-organization-summary`，Nitrate 移除成员前

@@ -392,6 +392,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   算 `teams-to-delete`/`teams-to-transfer`/`teams-to-exit`/
   `teams-to-detach` 四个计数；默认团队不合规回 `not-valid-teams`。
   rpc nitrate 82 条；workspace 1234 passed + 80 ignored。
+- M128 已有：管理端非成员邀请两条命令
+  `exists-organization-team-invitations-for-non-members`（回
+  `{exists}`）与 `delete-organization-team-invitations-for-non-members`
+  （204）。需会话，`team-ids`/`member-ids` 必须是 uuid 向量；按成员
+  邮箱判存活/删除邀请，`ManagementStore` 增三条 SQL。rpc management
+  24 条；workspace 1237 passed + 80 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
