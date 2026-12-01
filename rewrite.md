@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.256 本轮（2026-12-01，第二百五十五批：backend-rust M158 文件数据组装）
+
+- 目标：把导入预检带出的文档拼成 `v3.clj/read-file-data` 的中间结果，
+  为写入 `file_data` 与导入事务做准备。
+- 实现：`crates/binfile::assemble` 提供 `ImportedFile`/`ImportedPage` 与
+  `assemble_file`/`assemble_import`。页面按 `index` 排序后剥离 `index`，
+  形状按 `(file, page)` 归入页面 `objects`，文档 id 与归档路径不一致时
+  跳过，和 `read-file-pages`/`read-file-shapes` 一致。
+- 文档：颜色、字体排版、组件按路径 id 过滤后放进以 id 为键的映射；组件
+  内嵌的 `objects` 逐个跑图形清理；tokens、tokens-status 与 plugin-data
+  作为可选 JSON 保留，键统一成 kebab-case。
+- 测试：4 条（页面排序与形状挂载、集合与可选文档、路径不一致跳过、
+  缺条目与坏 JSON）；`cargo test -p binfile` 72 passed；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：`tokens-status` 的 `names->ids` 未做；`fix-root-shape` 的
+  `setup-shape` 未做；没有 malli schema 校验与 `check-file`。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.255 本轮（2026-12-01，第二百五十四批：backend-rust M157 图形文档解码）
 
 - 目标：给 `files/<file>/pages/<page>/<shape>.json` 一个类型化入口，并把

@@ -1,0 +1,424 @@
+//! Assemble the documents one imported file needs.
+//!
+//! `app.binfile.v3/read-file-data` turns the per-document archive entries
+//! into the `file.data` shape: `pages`, `pages-index`, colors, typographies,
+//! tokens, components and plugin data. This module builds the same
+//! intermediate tree with kebab-case keys, so the later transit encoder can
+//! turn it into keywords without another rename pass.
+//!
+//! Deferred: `tokens-status` name resolution against the tokens library,
+//! `fix-root-shape` (`setup-shape`), and the schema checks malli does on
+//! every decoded document.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map as JsonMap, Value as Json};
+use uuid::Uuid;
+
+use crate::document::{DocumentError, FileDoc, PageDoc};
+use crate::import::{required, FilePlan, ImportError, ImportPlan};
+use crate::json::kebabize;
+use crate::shape::{clean_post_decode, clean_pre_decode, ShapeDoc};
+use crate::CategoryEntry;
+
+/// One assembled file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedFile {
+    pub document: FileDoc,
+    /// Pages in `index` order.
+    pub pages: Vec<ImportedPage>,
+    pub colors: BTreeMap<Uuid, Json>,
+    pub typographies: BTreeMap<Uuid, Json>,
+    pub components: BTreeMap<Uuid, Json>,
+    pub tokens_lib: Option<Json>,
+    pub tokens_status: Option<Json>,
+    pub plugin_data: Option<Json>,
+}
+
+/// One page plus the shapes that hang under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedPage {
+    pub id: Uuid,
+    pub name: String,
+    /// Page fields with kebab-case keys and without `index`/`objects`.
+    pub fields: JsonMap<String, Json>,
+    pub objects: BTreeMap<Uuid, ShapeDoc>,
+}
+
+/// Assemble every file in a plan.
+///
+/// `timestamp_ms` replaces a missing file `created-at`/`modified-at`, as
+/// `read-file` does with the import timestamp.
+///
+/// # Errors
+///
+/// Returns [`ImportError`] when an entry listed by the plan is missing or a
+/// document cannot be decoded.
+pub fn assemble_import(
+    entries: &BTreeMap<String, Vec<u8>>,
+    plan: &ImportPlan,
+    timestamp_ms: i64,
+) -> Result<Vec<ImportedFile>, ImportError> {
+    plan.files
+        .iter()
+        .map(|file| assemble_file(entries, file, timestamp_ms))
+        .collect()
+}
+
+/// Assemble one file.
+///
+/// # Errors
+///
+/// Returns [`ImportError`] when an entry listed by the plan is missing or a
+/// document cannot be decoded.
+pub fn assemble_file(
+    entries: &BTreeMap<String, Vec<u8>>,
+    file: &FilePlan,
+    timestamp_ms: i64,
+) -> Result<ImportedFile, ImportError> {
+    let document = FileDoc::parse(required(entries, &file.document)?, timestamp_ms)
+        .map_err(|error| document_error(&file.document, error))?;
+    let pages = assemble_pages(entries, file)?;
+    let colors = assemble_categories(entries, &file.colors)?;
+    let typographies = assemble_categories(entries, &file.typographies)?;
+    let components = assemble_components(entries, &file.components)?;
+    let tokens_lib = assemble_optional(entries, file.tokens.as_deref())?;
+    let tokens_status = assemble_optional(entries, file.tokens_status.as_deref())?;
+    let plugin_data = assemble_optional(entries, file.plugin_data.as_deref())?;
+
+    Ok(ImportedFile {
+        document,
+        pages,
+        colors,
+        typographies,
+        components,
+        tokens_lib,
+        tokens_status,
+        plugin_data,
+    })
+}
+
+fn assemble_pages(
+    entries: &BTreeMap<String, Vec<u8>>,
+    file: &FilePlan,
+) -> Result<Vec<ImportedPage>, ImportError> {
+    let mut pages = Vec::with_capacity(file.pages.len());
+    for entry in &file.pages {
+        let page = PageDoc::parse(required(entries, &entry.path)?)
+            .map_err(|error| document_error(&entry.path, error))?;
+        // `read-file-pages` drops a page whose id disagrees with its path.
+        if page.id != entry.id {
+            continue;
+        }
+        let mut fields = page.fields;
+        kebabize_map(&mut fields);
+        fields.remove("options");
+
+        let mut objects = BTreeMap::new();
+        for shape_entry in file.shapes.get(&entry.id).into_iter().flatten() {
+            let shape = ShapeDoc::parse(required(entries, &shape_entry.path)?)
+                .map_err(|error| document_error(&shape_entry.path, error))?;
+            // `read-file-shapes` drops a shape whose id disagrees with its path.
+            if shape.id != shape_entry.id {
+                continue;
+            }
+            objects.insert(shape.id, shape);
+        }
+
+        pages.push((
+            page.index,
+            ImportedPage {
+                id: page.id,
+                name: page.name,
+                fields,
+                objects,
+            },
+        ));
+    }
+    // `read-file-pages` sorts by `:index` before dropping it.
+    pages.sort_by_key(|(index, _)| *index);
+    Ok(pages.into_iter().map(|(_, page)| page).collect())
+}
+
+fn assemble_categories(
+    entries: &BTreeMap<String, Vec<u8>>,
+    paths: &[CategoryEntry],
+) -> Result<BTreeMap<Uuid, Json>, ImportError> {
+    let mut result = BTreeMap::new();
+    for entry in paths {
+        let value = json_document(entries, &entry.path)?;
+        let Some(id) = value.get("id").and_then(Json::as_str) else {
+            continue;
+        };
+        let Ok(id) = Uuid::parse_str(id) else {
+            continue;
+        };
+        if id == entry.id {
+            result.insert(id, value);
+        }
+    }
+    Ok(result)
+}
+
+fn assemble_components(
+    entries: &BTreeMap<String, Vec<u8>>,
+    paths: &[CategoryEntry],
+) -> Result<BTreeMap<Uuid, Json>, ImportError> {
+    let mut result = BTreeMap::new();
+    for entry in paths {
+        let mut value = json_document(entries, &entry.path)?;
+        let Some(id) = value.get("id").and_then(Json::as_str) else {
+            continue;
+        };
+        let Ok(id) = Uuid::parse_str(id) else {
+            continue;
+        };
+        if id != entry.id {
+            continue;
+        }
+        clean_component_objects(&mut value);
+        result.insert(id, value);
+    }
+    Ok(result)
+}
+
+/// Apply the shape cleaners to the component's embedded objects.
+fn clean_component_objects(component: &mut Json) {
+    let Json::Object(component) = component else {
+        return;
+    };
+    let Some(Json::Object(objects)) = component.get_mut("objects") else {
+        return;
+    };
+    for object in objects.values_mut() {
+        let Json::Object(fields) = object else {
+            continue;
+        };
+        let kind = fields
+            .get("type")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        clean_pre_decode(fields, &kind);
+        clean_post_decode(fields);
+    }
+}
+
+fn assemble_optional(
+    entries: &BTreeMap<String, Vec<u8>>,
+    path: Option<&str>,
+) -> Result<Option<Json>, ImportError> {
+    path.map(|path| json_document(entries, path)).transpose()
+}
+
+fn json_document(entries: &BTreeMap<String, Vec<u8>>, path: &str) -> Result<Json, ImportError> {
+    let mut value: Json = serde_json::from_slice(required(entries, path)?)
+        .map_err(|_| ImportError::Json(path.to_owned()))?;
+    kebabize(&mut value);
+    Ok(value)
+}
+
+fn kebabize_map(fields: &mut JsonMap<String, Json>) {
+    let mut holder = Json::Object(std::mem::take(fields));
+    kebabize(&mut holder);
+    if let Json::Object(restored) = holder {
+        *fields = restored;
+    }
+}
+
+fn document_error(path: &str, error: DocumentError) -> ImportError {
+    ImportError::Document {
+        path: path.to_owned(),
+        error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::plan_import;
+
+    const FILE: &str = "11111111-1111-1111-1111-111111111111";
+    const PAGE_A: &str = "22222222-2222-2222-2222-222222222222";
+    const PAGE_B: &str = "33333333-3333-3333-3333-333333333333";
+    const SHAPE: &str = "44444444-4444-4444-4444-444444444444";
+    const COLOR: &str = "55555555-5555-5555-5555-555555555555";
+    const COMPONENT: &str = "66666666-6666-6666-6666-666666666666";
+
+    fn insert(entries: &mut BTreeMap<String, Vec<u8>>, path: String, value: Json) {
+        entries.insert(path, serde_json::to_vec(&value).expect("json"));
+    }
+
+    fn sample() -> BTreeMap<String, Vec<u8>> {
+        let mut entries = BTreeMap::new();
+        insert(
+            &mut entries,
+            "manifest.json".to_owned(),
+            serde_json::json!({
+                "version": 1,
+                "type": "penpot/export-files",
+                "files": [{"id": FILE, "name": "File", "features": []}],
+                "relations": []
+            }),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}.json"),
+            serde_json::json!({"id": FILE, "name": "File", "features": []}),
+        );
+        // Page B declares index 0, so it sorts before page A.
+        insert(
+            &mut entries,
+            format!("files/{FILE}/pages/{PAGE_A}.json"),
+            serde_json::json!({
+                "id": PAGE_A,
+                "name": "Page A",
+                "index": 1,
+                "background": "#ffffff",
+                "options": {"background": "canvas"}
+            }),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/pages/{PAGE_B}.json"),
+            serde_json::json!({"id": PAGE_B, "name": "Page B", "index": 0}),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/pages/{PAGE_A}/{SHAPE}.json"),
+            serde_json::json!({
+                "id": SHAPE,
+                "type": "bool",
+                "pageId": PAGE_A,
+                "boolContent": ["c1"],
+                "x": 10
+            }),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/colors/{COLOR}.json"),
+            serde_json::json!({"id": COLOR, "name": "Red", "color": "#ff0000"}),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/components/{COMPONENT}.json"),
+            serde_json::json!({
+                "id": COMPONENT,
+                "name": "Button",
+                "objects": {
+                    SHAPE: {
+                        "id": SHAPE,
+                        "type": "bool",
+                        "boolContent": ["c2"]
+                    }
+                }
+            }),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/tokens.json"),
+            serde_json::json!({"sets": {"core": {"name": "Core"}}}),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/plugin-data.json"),
+            serde_json::json!({"pluginKey": {"value": 1}}),
+        );
+        entries
+    }
+
+    fn assemble(entries: &BTreeMap<String, Vec<u8>>) -> ImportedFile {
+        let plan = plan_import(entries).expect("plan");
+        assemble_file(entries, &plan.files[0], 1234).expect("file")
+    }
+
+    #[test]
+    fn sorts_pages_and_attaches_shapes() {
+        let file = assemble(&sample());
+
+        assert_eq!(file.document.name, "File");
+        assert_eq!(file.document.created_at_ms, 1234);
+        assert_eq!(file.pages.len(), 2);
+        assert_eq!(file.pages[0].name, "Page B");
+        assert_eq!(file.pages[1].name, "Page A");
+        assert!(!file.pages[1].fields.contains_key("index"));
+        assert!(!file.pages[1].fields.contains_key("options"));
+        assert_eq!(
+            file.pages[1].fields["background"],
+            Json::String(String::from("#ffffff"))
+        );
+
+        let objects = &file.pages[1].objects;
+        assert_eq!(objects.len(), 1);
+        let shape = &objects[&Uuid::parse_str(SHAPE).expect("shape")];
+        assert_eq!(shape.kind, "bool");
+        assert_eq!(shape.fields["content"], serde_json::json!(["c1"]));
+        assert_eq!(shape.fields["x"], Json::from(10));
+        assert!(file.pages[0].objects.is_empty());
+    }
+
+    #[test]
+    fn collects_categories_and_optional_documents() {
+        let file = assemble(&sample());
+
+        assert_eq!(file.colors.len(), 1);
+        assert_eq!(
+            file.colors[&Uuid::parse_str(COLOR).expect("color")]["name"],
+            Json::String(String::from("Red"))
+        );
+        let component = &file.components[&Uuid::parse_str(COMPONENT).expect("component")];
+        assert_eq!(
+            component["objects"][SHAPE]["content"],
+            serde_json::json!(["c2"])
+        );
+        assert!(file
+            .tokens_lib
+            .as_ref()
+            .is_some_and(|tokens| tokens["sets"]["core"]["name"] == Json::String("Core".into())));
+        assert!(file.plugin_data.is_some());
+        assert!(file.tokens_status.is_none());
+        assert!(file.typographies.is_empty());
+    }
+
+    #[test]
+    fn skips_documents_that_disagree_with_their_path() {
+        let mut entries = sample();
+        insert(
+            &mut entries,
+            format!("files/{FILE}/pages/{PAGE_A}/{SHAPE}.json"),
+            serde_json::json!({"id": COMPONENT, "type": "rect"}),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/colors/{COLOR}.json"),
+            serde_json::json!({"id": COMPONENT, "name": "Red"}),
+        );
+
+        let file = assemble(&entries);
+        assert!(file.pages[1].objects.is_empty());
+        assert!(file.colors.is_empty());
+    }
+
+    #[test]
+    fn rejects_missing_and_broken_documents() {
+        let mut entries = sample();
+        let plan = plan_import(&entries).expect("plan");
+        entries.remove(&format!("files/{FILE}/pages/{PAGE_A}.json"));
+        assert_eq!(
+            assemble_file(&entries, &plan.files[0], 0),
+            Err(ImportError::MissingEntry(format!(
+                "files/{FILE}/pages/{PAGE_A}.json"
+            )))
+        );
+
+        let mut entries = sample();
+        let plan = plan_import(&entries).expect("plan");
+        entries.insert(format!("files/{FILE}/colors/{COLOR}.json"), b"{".to_vec());
+        assert_eq!(
+            assemble_file(&entries, &plan.files[0], 0),
+            Err(ImportError::Json(format!(
+                "files/{FILE}/colors/{COLOR}.json"
+            )))
+        );
+    }
+}

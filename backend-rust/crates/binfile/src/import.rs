@@ -11,9 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
+use crate::document::DocumentError;
 use crate::index::index_archive;
 use crate::manifest::{Manifest, ManifestError};
 use crate::media::mtype_extension;
+use crate::{CategoryEntry, PageEntry, ShapeEntry};
 
 /// A planned import.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,17 +35,19 @@ pub struct FilePlan {
     /// `files/<id>.json`.
     pub document: String,
     /// `files/<id>/pages/<page>.json`.
-    pub pages: Vec<String>,
+    pub pages: Vec<PageEntry>,
+    /// Shape documents per page.
+    pub shapes: std::collections::BTreeMap<Uuid, Vec<ShapeEntry>>,
     /// `files/<id>/media/<id>.json`.
     pub media: Vec<MediaDocument>,
     /// `files/<id>/thumbnails/<tag>/<page>/<frame>.json`.
     pub thumbnails: Vec<ThumbnailDocument>,
     /// `files/<id>/colors/<id>.json`.
-    pub colors: Vec<String>,
+    pub colors: Vec<CategoryEntry>,
     /// `files/<id>/components/<id>.json`.
-    pub components: Vec<String>,
+    pub components: Vec<CategoryEntry>,
     /// `files/<id>/typographies/<id>.json`.
-    pub typographies: Vec<String>,
+    pub typographies: Vec<CategoryEntry>,
     /// `files/<id>/tokens.json`.
     pub tokens: Option<String>,
     /// `files/<id>/tokens-status.json`.
@@ -95,6 +99,11 @@ pub enum ImportError {
         path: String,
         field: &'static str,
     },
+    /// A typed document failed to decode.
+    Document {
+        path: String,
+        error: DocumentError,
+    },
     /// The metadata size does not match the binary entry.
     ObjectSizeMismatch {
         id: Uuid,
@@ -118,6 +127,7 @@ impl std::fmt::Display for ImportError {
             Self::InvalidDocument { path, field } => {
                 write!(formatter, "invalid field {field} in {path}")
             }
+            Self::Document { path, error } => write!(formatter, "invalid document {path}: {error}"),
             Self::ObjectSizeMismatch {
                 id,
                 declared,
@@ -176,11 +186,8 @@ pub fn plan_import(entries: &BTreeMap<String, Vec<u8>>) -> Result<ImportPlan, Im
             name: file.name.clone(),
             features: file.features.clone(),
             document,
-            pages: index
-                .pages
-                .get(&file.id)
-                .map(|pages| pages.iter().map(|page| page.path.clone()).collect())
-                .unwrap_or_default(),
+            pages: index.pages.get(&file.id).cloned().unwrap_or_default(),
+            shapes: index.shapes.get(&file.id).cloned().unwrap_or_default(),
             media,
             thumbnails,
             colors: category_paths(&index.colors, file.id),
@@ -293,7 +300,7 @@ fn read_object(
     })
 }
 
-fn required<'a>(
+pub(crate) fn required<'a>(
     entries: &'a BTreeMap<String, Vec<u8>>,
     path: &str,
 ) -> Result<&'a Vec<u8>, ImportError> {
@@ -318,10 +325,8 @@ fn first_path<K: Ord>(
 fn category_paths<K: Ord>(
     map: &BTreeMap<K, Vec<crate::index::CategoryEntry>>,
     key: K,
-) -> Vec<String> {
-    map.get(&key)
-        .map(|entries| entries.iter().map(|entry| entry.path.clone()).collect())
-        .unwrap_or_default()
+) -> Vec<CategoryEntry> {
+    map.get(&key).cloned().unwrap_or_default()
 }
 
 fn document(
@@ -508,7 +513,12 @@ mod tests {
         let file = &plan.files[0];
         assert_eq!(file.id, file_id());
         assert_eq!(file.document, format!("files/{FILE}.json"));
-        assert_eq!(file.pages, [format!("files/{FILE}/pages/{PAGE}.json")]);
+        assert_eq!(file.pages.len(), 1);
+        assert_eq!(file.pages[0].id, Uuid::parse_str(PAGE).expect("page"));
+        assert_eq!(
+            file.pages[0].path,
+            format!("files/{FILE}/pages/{PAGE}.json")
+        );
         assert_eq!(file.media.len(), 1);
         assert_eq!(file.media[0].media_id, media_id());
         assert_eq!(file.media[0].thumbnail_id, Some(thumbnail_id()));

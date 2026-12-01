@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.255 为 M157 图形文档解码；§7.254 为 M156 页面文档解码 |
+| 最新记录 | §7.256 为 M158 文件数据组装；§7.255 为 M157 图形文档解码 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -217,6 +217,7 @@
 | 阶段 B（M155） | **M155 ✅（2026-12-01）**：文件文档解码。`crates/binfile::document::FileDoc` 解 id/name/revn/createdAt/modifiedAt/vern/version/features/options/tokensSource，camelCase 与 kebab-case 都收；revn 缺省 1，时间缺省导入时间戳，null 视为缺省；instant 接受 RFC 3339 与整数毫秒。binfile 57 条单测；fmt/clippy 全绿；记录见 `rewrite.md` §7.253。已知偏差：options 保留 JSON；vern 钳 i32；页面/图形文档未解 |
 | 阶段 B（M156） | **M156 ✅（2026-12-01）**：页面文档解码。`crates/binfile::document::PageDoc` 解 id/name/index，其余字段放 `fields`，按 Clojure 口径剥离 id/name/index/objects/options；index 缺省 0。binfile 59 条单测；fmt/clippy 全绿；记录见 `rewrite.md` §7.254。已知偏差：fields 仍是 camelCase JSON；图形文档未解 |
 | 阶段 B（M157） | **M157 ✅（2026-12-01）**：图形文档解码。`crates/binfile::shape::ShapeDoc` 解 id/type/pageId，其余字段放 `fields`；`json::kebabize` 按 `read-kebab-key` 把嵌套键转 kebab-case，`svg-attrs` 内部保持 camelCase；按 `cleaner.clj` 做 bool content 覆盖、阴影颜色 `id`/`file-id` → `ref-id`/`ref-file`、非法阴影 id 删除与旧 flex 方向映射。binfile 68 条单测；workspace 1391 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.255。已知偏差：`fix-root-shape` 的 setup-shape 未做；svg-attrs 未做 attrs->props 过滤；schema 校验未做 |
+| 阶段 B（M158） | **M158 ✅（2026-12-01）**：文件数据组装。`crates/binfile::assemble` 提供 `ImportedFile`/`ImportedPage` 与 `assemble_file`/`assemble_import`：页面按 index 排序并剥离 index，形状按页归入 objects，id 与路径不一致的页面/图形/集合文档跳过；组件内嵌 objects 跑图形清理；tokens、tokens-status 与 plugin-data 保留为可选 JSON，键统一 kebab-case。binfile 72 条单测；workspace 1395 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.256。已知偏差：tokens-status 的 names->ids 未做；setup-shape 未做；无 schema 校验 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

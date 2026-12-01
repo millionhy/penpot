@@ -1685,7 +1685,8 @@ M151 补了导入侧的 ZIP 读取器：stored/deflate、CRC、大小上限与�
 manifest 并只放行 `penpot/export-files`，M154 在写库前生成
 `ImportPlan`，M155/M156 解文件与页面文档。M157 解图形文档并补
 `cleaner.clj` 的 bool content、阴影颜色引用、非法阴影 id 与旧 flex
-方向。下一步组装文件数据，再写导入事务与 RPC。
+方向；M158 把这些文档组装成 `ImportedFile`（页面排序、objects 挂载、
+集合过滤、组件内对象清理）。下一步写导入事务与 `import-binfile`。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

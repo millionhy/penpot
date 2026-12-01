@@ -548,6 +548,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   id/type/pageId，其余字段放 `fields`；`json::kebabize` 按读取器口径把
   嵌套键转 kebab-case，`svg-attrs` 保持 camelCase；bool content、阴影
   颜色引用、非法阴影 id 与旧 flex 方向按 `cleaner.clj` 清理。单测 7 条。
+- M158 已有：文件数据组装。`crates/binfile::assemble` 把页面、图形、
+  颜色、字体排版、组件、tokens 与 plugin-data 拼成 `ImportedFile`；
+  页面按 index 排序并挂上 objects，id 与归档路径不一致的文档跳过。
+  单测 4 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
