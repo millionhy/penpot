@@ -410,6 +410,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   元数据去重写入，回 `{id}`。`OrganizationLogoStore` 由 server 的
   storage 实现。rpc management 27 条；workspace 1245 passed +
   80 ignored。
+- M131 已有：`get-teams-detail`。需会话，先取 Nitrate 组织摘要的
+  团队 id，空回 `[]`；否则回未删非默认团队的名字、创建时间、最后
+  活动、owner 与项目/文件/成员计数，有照片 id 才补 `photo-url` 与
+  `owner-photo-url`。`NitrateTeamDetailStore` 由 `PgTeamStore`
+  实现。rpc nitrate 90 条；workspace 1248 passed + 80 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

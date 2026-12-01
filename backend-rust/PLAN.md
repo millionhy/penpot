@@ -1600,6 +1600,9 @@ M129 补了管理端组织邀请三条命令：列表按 Nitrate 摘要团队取
 M130 补了组织 logo 上传：`content` 只收五种图片类型，可选
 `previous-id` 先 touch 旧对象，再按哈希与 `organization` 桶去重写
 `storage_object`，回 `{id}`。下一步接管理端通知那批写命令。
+M131 补了 `get-teams-detail`：按 Nitrate 摘要团队查未删非默认团队的
+owner、最后活动与三个计数，照片 id 才拼 URL。下一步接管理端通知那批
+写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

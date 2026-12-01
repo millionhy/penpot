@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use errors::Cause;
 use rpc::commands::nitrate::{
-    NitrateInvitationStore, NitrateOrganizationStore, NitrateProfileStore, OrganizationInvitation,
-    SsoSessionStore,
+    NitrateInvitationStore, NitrateOrganizationStore, NitrateProfileStore, NitrateTeamDetailStore,
+    OrganizationInvitation, SsoSessionStore, TeamDetailRow,
 };
 use rpc::commands::teams::TeamStore;
 use sqlx::Row;
@@ -231,5 +231,94 @@ impl NitrateInvitationStore for crate::PgTeamStore {
             .await
             .map_err(db::map_sqlx)?;
         Ok(())
+    }
+}
+
+/// `sql:get-teams-detail` of `app.rpc.management.nitrate`; the two
+/// timestamps are returned as epoch milliseconds to keep the PG decode
+/// free of chrono.
+const SQL_TEAMS_DETAIL: &str = "SELECT \
+        t.id, \
+        t.name, \
+        t.photo_id, \
+        (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS created_at_ms, \
+        (SELECT (EXTRACT(EPOCH FROM MAX(activity.modified_at)) * 1000)::bigint \
+           FROM ( \
+             SELECT p2.modified_at \
+               FROM project AS p2 \
+              WHERE p2.team_id = t.id \
+                AND p2.deleted_at IS NULL \
+                AND p2.is_default IS FALSE \
+             UNION ALL \
+             SELECT f.modified_at \
+               FROM file AS f \
+               JOIN project AS p ON p.id = f.project_id \
+              WHERE p.team_id = t.id \
+                AND p.deleted_at IS NULL \
+                AND f.deleted_at IS NULL \
+             UNION ALL \
+             SELECT tpr2.created_at \
+               FROM team_profile_rel AS tpr2 \
+              WHERE tpr2.team_id = t.id \
+                AND tpr2.is_owner IS NOT TRUE \
+             UNION ALL \
+             SELECT ti.updated_at \
+               FROM team_invitation AS ti \
+              WHERE ti.team_id = t.id \
+           ) AS activity) AS last_activity_at_ms, \
+        owner_tpr.profile_id AS owner_profile_id, \
+        owner_p.fullname AS owner_name, \
+        owner_p.photo_id AS owner_photo_id, \
+        (SELECT COUNT(*) \
+           FROM project AS p3 \
+          WHERE p3.team_id = t.id \
+            AND p3.deleted_at IS NULL \
+            AND p3.is_default IS FALSE) AS num_projects, \
+        (SELECT COUNT(*) \
+           FROM file AS f \
+           JOIN project AS p4 ON p4.id = f.project_id \
+          WHERE p4.team_id = t.id \
+            AND f.deleted_at IS NULL \
+            AND p4.deleted_at IS NULL) AS num_files, \
+        (SELECT COUNT(*) \
+           FROM team_profile_rel AS tpr \
+          WHERE tpr.team_id = t.id) AS num_members \
+   FROM team AS t \
+   LEFT JOIN team_profile_rel AS owner_tpr \
+     ON owner_tpr.team_id = t.id AND owner_tpr.is_owner IS TRUE \
+   LEFT JOIN profile AS owner_p \
+     ON owner_p.id = owner_tpr.profile_id \
+  WHERE t.id = ANY($1) \
+    AND t.deleted_at IS NULL \
+    AND t.is_default IS FALSE \
+  ORDER BY last_activity_at_ms DESC NULLS LAST";
+
+#[async_trait]
+impl NitrateTeamDetailStore for crate::PgTeamStore {
+    async fn teams_detail(&self, team_ids: &[Uuid]) -> Result<Vec<TeamDetailRow>, Cause> {
+        let rows = sqlx::query(SQL_TEAMS_DETAIL)
+            .bind(team_ids)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(TeamDetailRow {
+                    id: row.try_get("id").map_err(db::map_sqlx)?,
+                    name: row.try_get("name").map_err(db::map_sqlx)?,
+                    photo_id: row.try_get("photo_id").map_err(db::map_sqlx)?,
+                    created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+                    last_activity_at_ms: row
+                        .try_get("last_activity_at_ms")
+                        .map_err(db::map_sqlx)?,
+                    owner_profile_id: row.try_get("owner_profile_id").map_err(db::map_sqlx)?,
+                    owner_name: row.try_get("owner_name").map_err(db::map_sqlx)?,
+                    owner_photo_id: row.try_get("owner_photo_id").map_err(db::map_sqlx)?,
+                    num_projects: row.try_get("num_projects").map_err(db::map_sqlx)?,
+                    num_files: row.try_get("num_files").map_err(db::map_sqlx)?,
+                    num_members: row.try_get("num_members").map_err(db::map_sqlx)?,
+                })
+            })
+            .collect()
     }
 }

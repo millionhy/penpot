@@ -11,10 +11,11 @@ use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
     NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateInvitationStore,
-    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamMemberRow, NitrateTeamRow,
-    NitrateTeamStore, OidcDiscovery, OrganizationInvitation, OrganizationMembership,
-    OrganizationPermissions, OrganizationSso, OrganizationSummary, OrganizationTeam,
-    OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning, TeamOrganization,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamDetailStore, NitrateTeamMemberRow,
+    NitrateTeamRow, NitrateTeamStore, OidcDiscovery, OrganizationInvitation,
+    OrganizationMembership, OrganizationPermissions, OrganizationSso, OrganizationSummary,
+    OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning,
+    TeamDetailRow, TeamOrganization,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
@@ -2432,6 +2433,131 @@ async fn organization_invitation_commands_require_a_session() {
     )
     .await;
     assert_eq!(delete.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[derive(Default)]
+struct DetailStore {
+    rows: Vec<TeamDetailRow>,
+    asked: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateTeamDetailStore for DetailStore {
+    async fn teams_detail(&self, team_ids: &[Uuid]) -> Result<Vec<TeamDetailRow>, Cause> {
+        self.asked
+            .lock()
+            .expect("asked")
+            .extend_from_slice(team_ids);
+        Ok(self.rows.clone())
+    }
+}
+
+fn detail_router(client: Arc<Client>, store: Arc<DetailStore>) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles::default()),
+        Arc::new(LeaveTeams::default()),
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_team_details(store)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn detail_row(id: Uuid, photo_id: Option<Uuid>) -> TeamDetailRow {
+    TeamDetailRow {
+        id,
+        name: "Design".to_owned(),
+        photo_id,
+        created_at_ms: 1_796_083_200_000,
+        last_activity_at_ms: Some(1_796_169_600_000),
+        owner_profile_id: Some(Uuid::from_u128(0x41)),
+        owner_name: Some("Owner".to_owned()),
+        owner_photo_id: Some(Uuid::from_u128(0x42)),
+        num_projects: 3,
+        num_files: 9,
+        num_members: 4,
+    }
+}
+
+#[tokio::test]
+async fn teams_detail_returns_owner_counts_and_photo_urls() {
+    let team = Uuid::from_u128(0x43);
+    let photo = Uuid::from_u128(0x44);
+    let store = Arc::new(DetailStore {
+        rows: vec![
+            detail_row(team, Some(photo)),
+            detail_row(Uuid::from_u128(0x45), None),
+        ],
+        ..DetailStore::default()
+    });
+    let router = detail_router(summary_client(), Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params("get-teams-detail", Some(PROFILE), organization_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    let rows = data.items().expect("team rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get_kw("id"), Some(&Value::Uuid(team)));
+    assert_eq!(
+        rows[0].get_kw("created-at"),
+        Some(&Value::Instant(1_796_083_200_000))
+    );
+    assert_eq!(
+        rows[0].get_kw("last-activity-at"),
+        Some(&Value::Instant(1_796_169_600_000))
+    );
+    assert_eq!(rows[0].get_kw("num-files"), Some(&Value::Integer(9)));
+    assert_eq!(
+        rows[0].get_kw("owner-photo-url").and_then(Value::as_str),
+        Some("http://penpot.example/assets/by-id/00000000-0000-0000-0000-000000000042")
+    );
+    assert_eq!(
+        rows[0].get_kw("photo-url").and_then(Value::as_str),
+        Some(format!("http://penpot.example/assets/by-id/{photo}").as_str())
+    );
+    assert!(rows[1].get_kw("photo-url").is_none());
+    assert_eq!(store.asked.lock().expect("asked").len(), 5);
+}
+
+#[tokio::test]
+async fn teams_detail_answers_empty_without_nitrate_teams() {
+    let store = Arc::new(DetailStore::default());
+    let router = detail_router(
+        Arc::new(Client {
+            summary: None,
+            ..Client::default()
+        }),
+        Arc::clone(&store),
+    );
+    let response = send(
+        &router,
+        post_params("get-teams-detail", Some(PROFILE), organization_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body(response).await.items().expect("team rows").is_empty());
+    assert!(store.asked.lock().expect("asked").is_empty());
+}
+
+#[tokio::test]
+async fn teams_detail_requires_a_session() {
+    let router = detail_router(summary_client(), Arc::new(DetailStore::default()));
+    let response = send(
+        &router,
+        post_params("get-teams-detail", None, organization_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 struct MovingTeams {

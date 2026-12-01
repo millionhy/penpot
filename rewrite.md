@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.229 本轮（2026-12-01，第二百二十八批：backend-rust M131 组织团队明细）
+
+- 目标：补 `app.rpc.management.nitrate/get-teams-detail`。
+- 行为：需会话，`organization-id` 必须 uuid；先取 Nitrate 组织摘要的
+  团队 id，空则直接回 `[]`（不查库）。否则按 `sql:get-teams-detail`
+  查未删、非默认团队，回 `id`/`name`/`created-at`/
+  `last-activity-at`/`owner-profile-id`/`owner-name`/`num-projects`/
+  `num-files`/`num-members`；有照片 id 才补 `photo-url` 与
+  `owner-photo-url`，与 Clojure 的 `cond-> assoc` 一致。
+- SQL：最后活动时间是项目、文件、非 owner 成员关系与邀请
+  `updated_at` 四路并集的最大值；`created_at` 与最后活动在 SQL 里
+  转 epoch 毫秒，PG 侧不碰 chrono。排序沿用
+  `last_activity_at DESC NULLS LAST`。
+- 公共件：`TeamDetailRow` 与 `NitrateTeamDetailStore`，由
+  `PgTeamStore` 实现；`NitrateCommands::with_team_details` 装配，
+  server 注册；命令只在 `admin-console` 打开时出现。
+- 测试：rpc nitrate 90 条（新增行映射与两种照片 URL、无团队回空且
+  不查库、未登录 401 三条）；workspace 1248 passed + 80 ignored；
+  fmt 与 clippy（all targets，`-D warnings`）通过。RPC 清单 172/189。
+- 已知偏差：未跑 live PG；`is_your_penpot` 不在结果里（Clojure 也不选）。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.228 本轮（2026-12-01，第二百二十七批：backend-rust M130 组织 logo 上传）
 
 - 目标：补 `app.rpc.management.nitrate/upload-organization-logo`。

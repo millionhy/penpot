@@ -446,6 +446,30 @@ pub trait NitrateInvitationStore: Send + Sync {
     ) -> Result<(), Cause>;
 }
 
+/// One `sql:get-teams-detail` row, with `photo-id` resolved by the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamDetailRow {
+    pub id: Uuid,
+    pub name: String,
+    pub photo_id: Option<Uuid>,
+    pub created_at_ms: i64,
+    pub last_activity_at_ms: Option<i64>,
+    pub owner_profile_id: Option<Uuid>,
+    pub owner_name: Option<String>,
+    pub owner_photo_id: Option<Uuid>,
+    pub num_projects: i64,
+    pub num_files: i64,
+    pub num_members: i64,
+}
+
+/// `sql:get-teams-detail` of `app.rpc.management.nitrate`.
+#[async_trait]
+pub trait NitrateTeamDetailStore: Send + Sync {
+    /// Counts, owner and last activity of the requested live, non-default
+    /// teams, ordered by `last_activity_at DESC NULLS LAST`.
+    async fn teams_detail(&self, team_ids: &[Uuid]) -> Result<Vec<TeamDetailRow>, Cause>;
+}
+
 /// Registers `get-subscription-warning`.
 pub struct NitrateCommands {
     /// `admin-console` flag.
@@ -476,6 +500,8 @@ pub struct NitrateCommands {
     /// Organization invitation reads and deletes; absent in the read-only
     /// test routers.
     invitations: Option<Arc<dyn NitrateInvitationStore>>,
+    /// `sql:get-teams-detail`; absent in the read-only test routers.
+    team_details: Option<Arc<dyn NitrateTeamDetailStore>>,
 }
 
 impl NitrateCommands {
@@ -504,6 +530,7 @@ impl NitrateCommands {
             organizations: None,
             default_team_features: Vec::new(),
             invitations: None,
+            team_details: None,
         }
     }
 
@@ -544,6 +571,13 @@ impl NitrateCommands {
     #[must_use]
     pub fn with_invitations(mut self, invitations: Arc<dyn NitrateInvitationStore>) -> Self {
         self.invitations = Some(invitations);
+        self
+    }
+
+    /// Wire `get-teams-detail`.
+    #[must_use]
+    pub fn with_team_details(mut self, details: Arc<dyn NitrateTeamDetailStore>) -> Self {
+        self.team_details = Some(details);
         self
     }
 
@@ -731,6 +765,27 @@ impl NitrateCommands {
                         )
                     })
                     .public()
+                    .params(ParamSchema::new([ParamSpec::required(
+                        "organization-id",
+                        ParamKind::Uuid,
+                    )])),
+                );
+            }
+        }
+
+        if enabled {
+            if let Some(details) = self.team_details.clone() {
+                let client = self.client.clone();
+                let public_uri = self.public_uri.clone();
+                registry.register(
+                    Command::new("get-teams-detail", move |ctx| {
+                        get_teams_detail(
+                            client.clone(),
+                            Arc::clone(&details),
+                            public_uri.clone(),
+                            ctx,
+                        )
+                    })
                     .params(ParamSchema::new([ParamSpec::required(
                         "organization-id",
                         ParamKind::Uuid,
@@ -1638,6 +1693,69 @@ fn delete_all_organization_invitations(
             .await?;
         Ok(CommandResult::empty())
     })
+}
+
+/// `get-teams-detail`: counts, owner and last activity of the Nitrate
+/// organization's teams.
+fn get_teams_detail(
+    client: Option<Arc<dyn NitrateClient>>,
+    details: Arc<dyn NitrateTeamDetailStore>,
+    public_uri: String,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let team_ids = organization_team_ids(client.as_ref(), organization_id).await?;
+        if team_ids.is_empty() {
+            return Ok(CommandResult::ok(Value::List(Vec::new())));
+        }
+        let rows = details.teams_detail(&team_ids).await?;
+        let entries = rows
+            .into_iter()
+            .map(|row| team_detail_value(row, &public_uri))
+            .collect();
+        Ok(CommandResult::ok(Value::List(entries)))
+    })
+}
+
+/// One `get-teams-detail` entry: `photo-url` and `owner-photo-url` only
+/// appear when the row has the id.
+fn team_detail_value(row: TeamDetailRow, public_uri: &str) -> Value {
+    let mut fields = vec![
+        (Value::kw("id"), Value::Uuid(row.id)),
+        (Value::kw("name"), Value::str(row.name)),
+        (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+        (
+            Value::kw("last-activity-at"),
+            row.last_activity_at_ms.map_or(Value::Nil, Value::Instant),
+        ),
+        (
+            Value::kw("owner-profile-id"),
+            row.owner_profile_id.map_or(Value::Nil, Value::Uuid),
+        ),
+        (
+            Value::kw("owner-name"),
+            row.owner_name.map_or(Value::Nil, Value::str),
+        ),
+        (Value::kw("num-projects"), Value::Integer(row.num_projects)),
+        (Value::kw("num-files"), Value::Integer(row.num_files)),
+        (Value::kw("num-members"), Value::Integer(row.num_members)),
+    ];
+    if let Some(photo_id) = row.photo_id {
+        fields.push((
+            Value::kw("photo-url"),
+            Value::str(public_asset_uri(public_uri, &photo_id.to_string())),
+        ));
+    }
+    if let Some(photo_id) = row.owner_photo_id {
+        fields.push((
+            Value::kw("owner-photo-url"),
+            Value::str(public_asset_uri(public_uri, &photo_id.to_string())),
+        ));
+    }
+    Value::map(fields)
 }
 
 fn leave_summary_value(
