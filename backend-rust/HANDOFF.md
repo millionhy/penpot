@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.268 为 M170 图形属性变更；§7.267 为 M169 图形增删 |
+| 最新记录 | §7.269 为 M171 图形移动；§7.268 为 M170 图形属性变更 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -240,6 +240,8 @@
 | 阶段 B（M169） | **M169 ✅（2026-12-02）**：`:add-obj` 与 `:del-obj`。容器按 page-id / component-id 路由；`ctst/add-shape` 的 parent/frame 回退 root、index 插入、重复 id 幂等、copy 父级清 `remote-synced`；`ctst/delete-shape` 递归删子孙并清理父级 `:shapes`，未知 id 静默。changes 18 条（新增 5 条）；记录见 `rewrite.md` §7.267。已知偏差：`:mod-obj` 等其余 shape 变更未移植 |
 
 | 阶段 B（M170） | **M170 ✅（2026-12-02）**：`:mod-obj`。operations 覆盖 `set`/`assign`/`set-touched`/`set-remote-synced`，未知操作回 `operation-not-implemented`。`ctn/set-shape-attr` 的同步组表、几何 1px 与数值 0.001 容差、copy 的 `:touched`/`remote-synced` 规则、文本 content diff 与 applied-tokens 分组均已移植。changes 25 条（新增 7 条）；记录见 `rewrite.md` §7.268。已知偏差：`::touched` metadata 第二遍未移植、token 键用前后并集代替白名单 |
+
+| 阶段 B（M171） | **M171 ✅（2026-12-02）**：`:mov-objects`。先算子孙集拒绝自嵌套、按 `:component-id` 交集拒绝组件嵌套环、copy 父级在非 `allow-altering-copies`/`syncing` 时拒绝；`after-shape` 优先于 `:index`，落位走 split-at 语义；改 `:parent-id`、清旧父 `:shapes`、递归刷新 `:frame-id`（被移 frame 的子孙不动）。changes 29 条（新增 4 条）；记录见 `rewrite.md` §7.269。已知偏差：`:reg-objects`/`:reorder-children`/`:fix-obj` 未移植 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

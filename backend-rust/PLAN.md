@@ -1716,6 +1716,10 @@ M170 补 `:mod-obj`：`:set`/`:assign`/`:set-touched`/`:set-remote-synced`，
 `ctn/set-shape-attr` 的同步组表、几何与数值容差、文本 content diff 与
 applied-tokens 分组都已移植。下一步补 `:mov-objects`/`:reg-objects`/
 `:reorder-children`，再落 PG 存储与命令注册。
+M171 补 `:mov-objects`：子孙环与组件嵌套环校验、copy 结构保护、
+`after-shape`/`:index` 落位、旧父清理与 `:frame-id` 递归刷新。
+下一步补 `:reg-objects`/`:reorder-children`/`:fix-obj`，再落 PG 存储
+与 `update-file` 注册。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

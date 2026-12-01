@@ -6031,6 +6031,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.269 本轮（2026-12-02，第二百六十八批：backend-rust M171 图形移动）
+
+- 目标：补 `:mov-objects`，让跨父级拖动与重排能落到后端。
+- 校验：先算被移子树的全部子孙，拒绝把形状放进自己或自己的子孙；
+  `cfh/components-nesting-loop?` 用 `:component-id` 集合判断主件嵌套环；
+  非 `allow-altering-copies`/`syncing` 时，旧父或新父带 `:shape-ref`
+  即整体拒绝（copy 结构不可改）。
+- 落位：`after-shape` 存在时取父级 `:shapes` 中它的下标 +1，否则用
+  `:index`；`d/insert-at-index` 先按原序列 split 再插入并去掉重复项，
+  无 index 时按 `cfh/append-at-the-end` 只补缺。
+- 链接：逐个改 `:parent-id`；旧父与目标父不同时从旧父 `:shapes` 去掉；
+  `update-frame-id` 递归刷新 `:frame-id`，但被移的是 frame 时不改其
+  子孙（它们已经指向该 frame）。
+- 测试：changes 29 条（新增 4 条：跨父级与 frame-id、index 与
+  after-shape、自嵌套拒绝、copy 结构与 `allow-altering-copies`）。
+- 已知偏差：`:reg-objects`、`:reorder-children`、`:fix-obj` 仍未移植；
+  `syncing` 只作为放行开关，旧版同步语义未单独模拟。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.268 本轮（2026-12-02，第二百六十七批：backend-rust M170 图形属性变更）
 
 - 目标：补 `:mod-obj` 与它的 operations。
