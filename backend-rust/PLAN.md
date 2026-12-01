@@ -1649,6 +1649,17 @@ M143 补了 `create-font-variant`：逐个组装 `uploads` 里的上传会话，
 限四种字体 mtype 与默认 30 MiB，写入 `team-font-variant` 桶后插行。
 缺格式转换、配额与审计未接。下一步接 binfile 导入导出与 `update-file`。
 
+`export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
+方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
+referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
+图形 `pages/<page>/<shape>.json`、`media/`、`thumbnails/<tag>/<page>/
+<frame>.json`、`components/`、`colors/`、`typographies/`、
+`tokens(.json|-status.json)`，最后是 `objects/<id>.json` 与对象原始
+字节。编码器是 malli 的 JSON transformer：keyword 键转 camelCase、
+uuid/inst 转字符串、set 转数组。先写通用 transit→JSON 值转换器，再
+补 `detach-libraries`（默认）、`include-libraries`、`merge-libraries`、
+`link-later` 四种库处理。
+
 ## 10. 换机器 / devenv 起来之后的采集清单
 
 本机（旧机器）没有 docker/JVM/PG，以下四项必须在新机器 devenv 起来后一次性采完，采完再回填 `fixtures/`：
