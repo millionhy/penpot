@@ -333,6 +333,7 @@ async fn create_snapshot_inserts_change_and_data_rows() {
             version: Some(68),
             label: "first".to_owned(),
             features: vec!["components/v2".to_owned()],
+            migrations: vec!["0030-remove-stroke-per-side-attr".to_owned()],
             profile_id: Some(profile),
             created_at_ms: now_ms,
             data: vec![1, 2, 3],
@@ -503,6 +504,7 @@ async fn restore_snapshot_replaces_file_data_and_bumps_revn() {
             vern,
             version: Some(66),
             features: vec!["components/v2".to_owned()],
+            migrations: Some(vec!["0030-remove-stroke-per-side-attr".to_owned()]),
             modified_at_ms,
             now_ms,
             data: vec![1, 2, 3],
@@ -542,6 +544,13 @@ async fn restore_snapshot_replaces_file_data_and_bumps_revn() {
     .await
     .expect("main data");
     assert_eq!(data, vec![1, 2, 3]);
+    let migrations: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM file_migration WHERE file_id = $1")
+            .bind(file)
+            .fetch_all(database.pool())
+            .await
+            .expect("restored migrations");
+    assert_eq!(migrations, ["0030-remove-stroke-per-side-attr"]);
 
     let stale = store
         .restore_snapshot(RestoreSnapshot {
@@ -551,6 +560,7 @@ async fn restore_snapshot_replaces_file_data_and_bumps_revn() {
             vern,
             version: Some(66),
             features: vec!["components/v2".to_owned()],
+            migrations: Some(vec!["0030-remove-stroke-per-side-attr".to_owned()]),
             modified_at_ms,
             now_ms,
             data: vec![1, 2, 3],

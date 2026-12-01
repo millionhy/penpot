@@ -63,6 +63,7 @@ pub struct SnapshotBundleRow {
     pub revn: i64,
     pub version: Option<i32>,
     pub features: Vec<String>,
+    pub migrations: Option<Vec<String>>,
     pub modified_at_ms: i64,
     pub backend: FileDataBackend,
     pub data: Option<Vec<u8>>,
@@ -86,6 +87,7 @@ pub struct NewSnapshot {
     pub version: Option<i32>,
     pub label: String,
     pub features: Vec<String>,
+    pub migrations: Vec<String>,
     pub profile_id: Option<Uuid>,
     pub created_at_ms: i64,
     /// `fdata::encode` payload stored in `file_data.data`.
@@ -106,6 +108,7 @@ pub struct RestoreSnapshot {
     pub vern: i32,
     pub version: Option<i32>,
     pub features: Vec<String>,
+    pub migrations: Option<Vec<String>>,
     pub modified_at_ms: i64,
     pub now_ms: i64,
     pub data: Vec<u8>,
@@ -455,6 +458,11 @@ fn get_file_snapshot(
         )
         .await?;
         let features: BTreeSet<String> = snapshot.features.into_iter().collect();
+        let migrations: BTreeSet<String> = snapshot
+            .migrations
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let vern = i32::try_from(now_ms.rem_euclid(100_000)).unwrap_or(0);
         Ok(CommandResult::ok(Value::map([
             (Value::kw("id"), Value::Uuid(row.id)),
@@ -478,6 +486,10 @@ fn get_file_snapshot(
                 snapshot
                     .version
                     .map_or(Value::Nil, |version| Value::Integer(i64::from(version))),
+            ),
+            (
+                Value::kw("migrations"),
+                Value::Set(migrations.into_iter().map(Value::str).collect()),
             ),
             (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
             (Value::kw("is-shared"), Value::Bool(row.is_shared)),
@@ -671,6 +683,7 @@ fn create_file_snapshot(
             version: row.version,
             label: label.unwrap_or_else(|| snapshot_label(now_ms)),
             features: row.features.clone(),
+            migrations: row.migrations.clone(),
             profile_id: Some(profile_id),
             created_at_ms: now_ms,
             data: encoded,
@@ -693,7 +706,17 @@ fn create_file_snapshot(
                 Value::kw("features"),
                 Value::Set(features.into_iter().map(Value::str).collect()),
             ),
-            (Value::kw("migrations"), Value::Set(transit::Set::default())),
+            (
+                Value::kw("migrations"),
+                Value::Set(
+                    snapshot
+                        .migrations
+                        .iter()
+                        .cloned()
+                        .map(Value::str)
+                        .collect(),
+                ),
+            ),
             (Value::kw("label"), Value::str(snapshot.label.clone())),
             (
                 Value::kw("created-at"),
@@ -747,6 +770,7 @@ fn restore_file_snapshot(
                 version: row.version,
                 label: snapshot_label(now_ms),
                 features: row.features.clone(),
+                migrations: row.migrations.clone(),
                 profile_id: Some(profile_id),
                 created_at_ms: now_ms,
                 data: encode_file_data(&current)?,
@@ -778,6 +802,7 @@ fn restore_file_snapshot(
                 vern,
                 version: snapshot.version,
                 features: snapshot.features,
+                migrations: snapshot.migrations,
                 modified_at_ms: snapshot.modified_at_ms,
                 now_ms,
                 data: encode_file_data(&data)?,

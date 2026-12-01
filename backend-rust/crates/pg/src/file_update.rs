@@ -29,6 +29,9 @@ const SQL_LOCK_FILE: &str = "SELECT f.id, \
         COALESCE(f.vern, 0) AS vern, \
         f.version, \
         f.features, \
+        COALESCE((SELECT array_agg(fm.name ORDER BY fm.created_at) \
+                    FROM file_migration AS fm \
+                   WHERE fm.file_id = f.id), '{}'::text[]) AS migrations, \
         f.project_id, \
         (extract(epoch FROM f.modified_at) * 1000)::bigint AS modified_at_ms, \
         p.team_id, \
@@ -119,10 +122,10 @@ const SQL_LAGGED_CHANGES: &str = "SELECT s.id, s.revn, s.file_id, s.session_id, 
 const SQL_INSERT_AUTO_SNAPSHOT: &str = "INSERT INTO file_change \
         (id, file_id, revn, version, label, created_by, profile_id, session_id, \
          features, migrations, created_at, updated_at, deleted_at) \
- VALUES ($1, $2, $3, $4, $5, 'system', $6, $7, $8, '{}'::text[], \
-         to_timestamp($9::bigint::double precision / 1000.0), \
-         to_timestamp($9::bigint::double precision / 1000.0), \
-         to_timestamp($10::bigint::double precision / 1000.0))";
+ VALUES ($1, $2, $3, $4, $5, 'system', $6, $7, $8, $9, \
+         to_timestamp($10::bigint::double precision / 1000.0), \
+         to_timestamp($10::bigint::double precision / 1000.0), \
+         to_timestamp($11::bigint::double precision / 1000.0))";
 
 /// `fdata/upsert!` for the snapshot's `db` row.
 const SQL_INSERT_AUTO_SNAPSHOT_DATA: &str = "INSERT INTO file_data \
@@ -243,6 +246,7 @@ struct LockedFile {
     vern: i32,
     version: Option<i32>,
     features: Vec<String>,
+    migrations: Vec<String>,
     project_id: Uuid,
     team_id: Uuid,
     modified_at_ms: Option<i64>,
@@ -335,6 +339,10 @@ async fn lock_file(
         version: row.try_get("version").map_err(db::map_sqlx)?,
         features: row
             .try_get::<Option<Vec<String>>, _>("features")
+            .map_err(db::map_sqlx)?
+            .unwrap_or_default(),
+        migrations: row
+            .try_get::<Option<Vec<String>>, _>("migrations")
             .map_err(db::map_sqlx)?
             .unwrap_or_default(),
         project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
@@ -443,6 +451,7 @@ async fn insert_auto_snapshot(
         .bind(input.profile_id)
         .bind(input.session_id)
         .bind(&input.features)
+        .bind(&locked.migrations)
         .bind(input.timestamp_ms)
         .bind(deleted_at_ms)
         .execute(&mut **tx)
@@ -818,6 +827,7 @@ mod tests {
             vern: 0,
             version: Some(1),
             features: vec!["fdata/pointer-map".to_owned()],
+            migrations: vec!["0030-remove-stroke-per-side-attr".to_owned()],
             project_id: Uuid::nil(),
             team_id: Uuid::nil(),
             modified_at_ms: Some(1_000),

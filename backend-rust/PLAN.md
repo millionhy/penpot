@@ -1796,6 +1796,12 @@ M184 补文件迁移读取：`FileBundleRow` 从 `file_migration` 聚合
 workspace 1520 passed + 82 ignored。已知偏差：摘要/统计不返回
 迁移、ETag 仍用固定标记、聚合未跑真实 PG。下一步补快照迁移、
 迁移变换、完整校验与审计/webhook/climit。
+M185 补快照迁移：手动与自动快照都写创建时的迁移集合；
+快照预览返回 `migrations`；恢复在同一事务里替换
+`file_migration`，NULL 快照回退到 `legacy-*` 子集。pg 新增回退
+单测，rpc 快照相关 26 条通过；workspace 1521 passed + 82
+ignored。已知偏差：相关 SQL 未跑真实 PG，未回填旧快照数据。
+下一步补迁移变换、完整校验与审计/webhook/climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

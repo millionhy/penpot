@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 use errors::Cause;
+use rpc::commands::file_create::AVAILABLE_MIGRATIONS;
 use rpc::commands::files::FileDataBackend;
 use rpc::commands::snapshots::{
     NewSnapshot, RestoreSnapshot, SnapshotBundleRow, SnapshotCounts, SnapshotRef, SnapshotRow,
@@ -65,6 +66,7 @@ const SQL_MINIMAL_SNAPSHOT: &str = "SELECT c.id, c.file_id, c.label, c.created_b
 
 /// `fsnap/sql:get-snapshot`, trimmed to the fields the preview needs.
 const SQL_SNAPSHOT_BUNDLE: &str = "SELECT c.id, c.revn, c.version, c.features, \
+            c.migrations, \
             (extract(epoch FROM COALESCE(c.updated_at, c.created_at)) * 1000)::bigint \
                 AS modified_at_ms, \
             COALESCE(fd.backend, 'legacy-db') AS backend, \
@@ -147,10 +149,10 @@ const SQL_COUNT_SNAPSHOTS_PER_TEAM: &str = "SELECT count(*) AS total \
 const SQL_INSERT_SNAPSHOT_CHANGE: &str = "INSERT INTO file_change \
         (id, file_id, revn, version, label, created_by, profile_id, \
          features, migrations, created_at, updated_at, deleted_at) \
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '{}'::text[], \
-         to_timestamp($9::bigint::double precision / 1000.0), \
-         to_timestamp($9::bigint::double precision / 1000.0), \
-         to_timestamp($10::bigint::double precision / 1000.0))";
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
+         to_timestamp($10::bigint::double precision / 1000.0), \
+         to_timestamp($10::bigint::double precision / 1000.0), \
+         to_timestamp($11::bigint::double precision / 1000.0))";
 
 /// `fdata/upsert!` for `type = 'snapshot'` on the `db` backend.
 const SQL_INSERT_SNAPSHOT_DATA: &str = "INSERT INTO file_data \
@@ -193,6 +195,12 @@ const SQL_UPDATE_RESTORED_FILE: &str = "UPDATE file \
             features = $5, \
             modified_at = to_timestamp($6::bigint::double precision / 1000.0) \
       WHERE id = $1 AND deleted_at IS NULL";
+
+const SQL_DELETE_FILE_MIGRATIONS: &str = "DELETE FROM file_migration WHERE file_id = $1";
+
+const SQL_INSERT_FILE_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) \
+ SELECT $1, unnest($2::text[]) \
+ ON CONFLICT DO NOTHING";
 
 const SQL_CLEAR_OBJECT_THUMBNAILS: &str = "UPDATE file_tagged_object_thumbnail \
         SET deleted_at = now() \
@@ -271,11 +279,13 @@ impl SnapshotStore for PgFileStore {
         };
         let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
         let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        let migrations: Option<Vec<String>> = row.try_get("migrations").map_err(db::map_sqlx)?;
         Ok(Some(SnapshotBundleRow {
             id: row.try_get("id").map_err(db::map_sqlx)?,
             revn: row.try_get("revn").map_err(db::map_sqlx)?,
             version: row.try_get("version").map_err(db::map_sqlx)?,
             features: features.unwrap_or_default(),
+            migrations,
             modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
             backend: FileDataBackend::parse(&backend)?,
             data: row.try_get("data").map_err(db::map_sqlx)?,
@@ -336,6 +346,7 @@ impl SnapshotStore for PgFileStore {
             .bind(&snapshot.created_by)
             .bind(snapshot.profile_id)
             .bind(&snapshot.features)
+            .bind(&snapshot.migrations)
             .bind(snapshot.created_at_ms)
             .bind(snapshot.deleted_at_ms)
             .execute(&mut *tx)
@@ -414,6 +425,18 @@ impl SnapshotStore for PgFileStore {
             .execute(&mut *tx)
             .await
             .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_DELETE_FILE_MIGRATIONS)
+            .bind(restore.file_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let migrations = migrations_for_restore(restore.migrations.as_deref());
+        sqlx::query(SQL_INSERT_FILE_MIGRATIONS)
+            .bind(restore.file_id)
+            .bind(&migrations)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
         sqlx::query(SQL_CLEAR_OBJECT_THUMBNAILS)
             .bind(restore.file_id)
             .execute(&mut *tx)
@@ -477,5 +500,38 @@ impl SnapshotStore for PgFileStore {
             .map_err(db::map_sqlx)?
             .rows_affected();
         Ok(changed > 0)
+    }
+}
+
+/// Old snapshots have a NULL migration set; start from the legacy subset.
+fn migrations_for_restore(snapshot: Option<&[String]>) -> Vec<String> {
+    snapshot.map_or_else(
+        || {
+            AVAILABLE_MIGRATIONS
+                .iter()
+                .filter(|name| name.starts_with("legacy-"))
+                .map(|name| (*name).to_owned())
+                .collect()
+        },
+        <[String]>::to_vec,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{migrations_for_restore, AVAILABLE_MIGRATIONS};
+
+    #[test]
+    fn restore_uses_the_stored_set_or_the_legacy_fallback() {
+        let stored = vec!["0030-remove-stroke-per-side-attr".to_owned()];
+        assert_eq!(migrations_for_restore(Some(&stored)), stored);
+
+        let fallback = migrations_for_restore(None);
+        let expected = AVAILABLE_MIGRATIONS
+            .iter()
+            .filter(|name| name.starts_with("legacy-"))
+            .count();
+        assert_eq!(fallback.len(), expected);
+        assert!(fallback.iter().all(|name| name.starts_with("legacy-")));
     }
 }

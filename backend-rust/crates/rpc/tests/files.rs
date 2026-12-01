@@ -3061,7 +3061,9 @@ fn stats_files() -> Files {
         library_count: 4,
         referenced_by_count: 5,
     };
-    files.bundle = Some(bundle_row(FileDataBackend::Db, Some(blob_value(&data))));
+    let mut bundle = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
+    bundle.migrations = vec!["0030-remove-stroke-per-side-attr".to_owned()];
+    files.bundle = Some(bundle);
     files.extra_fragments = Arc::new(BTreeMap::from([(
         (FILE_A, fragment),
         FileFragmentRow {
@@ -7362,7 +7364,9 @@ async fn create_file_snapshot_stores_the_encoded_file() {
         Value::kw("pages-index"),
         Value::map([(Value::str("page-1"), Value::map([]))]),
     )]);
-    files.bundle = Some(bundle_row(FileDataBackend::Db, Some(blob_value(&data))));
+    let mut bundle = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
+    bundle.migrations = vec!["0030-remove-stroke-per-side-attr".to_owned()];
+    files.bundle = Some(bundle);
     let router = app(files.clone(), Projects::same_team());
     let cookie = login_cookie(&router).await;
     let response = send(
@@ -7399,7 +7403,15 @@ async fn create_file_snapshot_stores_the_encoded_file() {
         snapshot.get_kw("created-at").and_then(Value::as_i64),
         Some(NOW)
     );
-    assert!(matches!(snapshot.get_kw("migrations"), Some(Value::Set(_))));
+    let migrations = snapshot
+        .get_kw("migrations")
+        .and_then(Value::items)
+        .expect("migrations");
+    assert_eq!(migrations.len(), 1);
+    assert_eq!(
+        migrations[0].as_str(),
+        Some("0030-remove-stroke-per-side-attr")
+    );
 
     let calls = files.calls();
     assert_eq!(calls.len(), 1);
@@ -7957,6 +7969,7 @@ fn snapshot_bundle_row(data: Value) -> SnapshotBundleRow {
         revn: 3,
         version: Some(67),
         features: vec!["components/v2".to_owned()],
+        migrations: Some(vec!["0030-remove-stroke-per-side-attr".to_owned()]),
         modified_at_ms: NOW - 30_000,
         backend: FileDataBackend::Db,
         data: Some(blob_value(&data)),
@@ -8002,6 +8015,15 @@ async fn get_file_snapshot_overlays_the_snapshot_fields() {
     assert!(
         matches!(features, Value::Set(items) if items.len() == 1),
         "one snapshot feature"
+    );
+    let migrations = file
+        .get_kw("migrations")
+        .and_then(Value::items)
+        .expect("migrations");
+    assert_eq!(migrations.len(), 1);
+    assert_eq!(
+        migrations[0].as_str(),
+        Some("0030-remove-stroke-per-side-attr")
     );
     let data = file.get_kw("data").expect("data");
     assert!(matches!(data.get_kw("pages-index"), Some(Value::Map(_))));
