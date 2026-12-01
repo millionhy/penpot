@@ -1641,6 +1641,10 @@ binfile 导入导出与 `update-file`。
 M141 补了 `upload-tempfile`：管理端命令，`content` 限图片与 PDF/ZIP，
 写入 `tempfile` 桶并给 10 分钟 `touched-at`，回 `{id, uri}`。下一步接
 团队访问请求与字体变体创建。
+M142 补了 `create-team-access-request`：`team-id` 或 `file-id` 至少给
+一个，检查请求人 muted、owner 邮箱报告与 24 小时去重，按团队/文件
+与 Personal Projects 只读条件选模板，请求与邮件同事务写入。下一步接
+binfile 导入导出、`update-file` 与字体变体创建。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

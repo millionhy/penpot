@@ -74,6 +74,33 @@ const FEEDBACK_HTML: &str =
     include_str!("../../../../backend/resources/app/email/feedback/en.html");
 const FOOTER_HTML: &str =
     include_str!("../../../../backend/resources/app/email/includes/footer.html");
+const REQUEST_TEAM_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/request-team-access/en.subj");
+const REQUEST_TEAM_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/request-team-access/en.txt");
+const REQUEST_TEAM_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/request-team-access/en.html");
+const REQUEST_FILE_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/request-file-access/en.subj");
+const REQUEST_FILE_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/request-file-access/en.txt");
+const REQUEST_FILE_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/request-file-access/en.html");
+const REQUEST_FILE_YP_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/request-file-access-yourpenpot/en.subj");
+const REQUEST_FILE_YP_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/request-file-access-yourpenpot/en.txt");
+const REQUEST_FILE_YP_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/request-file-access-yourpenpot/en.html");
+const REQUEST_FILE_YP_VIEW_SUBJECT: &str = include_str!(
+    "../../../../backend/resources/app/email/request-file-access-yourpenpot-view/en.subj"
+);
+const REQUEST_FILE_YP_VIEW_TEXT: &str = include_str!(
+    "../../../../backend/resources/app/email/request-file-access-yourpenpot-view/en.txt"
+);
+const REQUEST_FILE_YP_VIEW_HTML: &str = include_str!(
+    "../../../../backend/resources/app/email/request-file-access-yourpenpot-view/en.html"
+);
 
 /// One rendered email: the three template files of `app.email`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +291,67 @@ pub fn render_renewal_notice(email: &RenewalNoticeEmail<'_>) -> RenderedEmail {
             &values,
             true,
         ),
+    }
+}
+
+/// Which `app.email` factory `create-team-access-request` picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestAccessKind {
+    Team,
+    File,
+    FileYourPenpot,
+    FileYourPenpotView,
+}
+
+/// Values of the four access-request factories. The team-only template
+/// ignores the file fields, which stay empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestAccessEmail<'a> {
+    pub public_uri: &'a str,
+    pub requested_by: &'a str,
+    pub requested_by_email: &'a str,
+    pub team_name: &'a str,
+    pub team_id: &'a str,
+    pub file_name: &'a str,
+    pub file_id: &'a str,
+    pub page_id: &'a str,
+}
+
+/// Render one of the `request-team-access` / `request-file-access`
+/// templates.
+#[must_use]
+pub fn render_request_access(
+    kind: RequestAccessKind,
+    email: &RequestAccessEmail<'_>,
+) -> RenderedEmail {
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("requested-by", email.requested_by),
+        ("requested-by-email", email.requested_by_email),
+        ("team-name", email.team_name),
+        ("team-id", email.team_id),
+        ("file-name", email.file_name),
+        ("file-id", email.file_id),
+        ("page-id", email.page_id),
+    ]);
+    let (subject, text, html) = match kind {
+        RequestAccessKind::Team => (REQUEST_TEAM_SUBJECT, REQUEST_TEAM_TEXT, REQUEST_TEAM_HTML),
+        RequestAccessKind::File => (REQUEST_FILE_SUBJECT, REQUEST_FILE_TEXT, REQUEST_FILE_HTML),
+        RequestAccessKind::FileYourPenpot => (
+            REQUEST_FILE_YP_SUBJECT,
+            REQUEST_FILE_YP_TEXT,
+            REQUEST_FILE_YP_HTML,
+        ),
+        RequestAccessKind::FileYourPenpotView => (
+            REQUEST_FILE_YP_VIEW_SUBJECT,
+            REQUEST_FILE_YP_VIEW_TEXT,
+            REQUEST_FILE_YP_VIEW_HTML,
+        ),
+    };
+    RenderedEmail {
+        subject: render_template(subject, &values, false),
+        text: render_template(text, &values, false),
+        html: render_template(&expand_includes(html), &values, true),
     }
 }
 
@@ -461,9 +549,27 @@ fn evaluate(expression: &str, values: &BTreeMap<&str, &str>) -> String {
             } else {
                 String::new()
             };
+        } else if filter == "urlescape" {
+            value = urlescape(&value);
         }
     }
     value
+}
+
+/// Selmer's `urlescape`: percent-encode everything but the RFC 3986
+/// unreserved characters.
+fn urlescape(value: &str) -> String {
+    use std::fmt::Write;
+
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(*byte));
+        } else {
+            write!(out, "%{byte:02X}").expect("write to string");
+        }
+    }
+    out
 }
 
 /// `cuerdas.core/abbreviate`: keep at most `limit` characters and use a
@@ -560,6 +666,57 @@ mod tests {
         assert_eq!(abbreviate("Design", 25), "Design");
         assert_eq!(abbreviate("abcdefgh", 5), "ab...");
         assert_eq!(abbreviate("abcdefgh", 3), "abc");
+    }
+
+    #[test]
+    fn urlescape_escapes_the_email_at_sign() {
+        assert_eq!(
+            urlescape("user.name+a@example.com"),
+            "user.name%2Ba%40example.com"
+        );
+    }
+
+    #[test]
+    fn request_team_access_escapes_the_invite_email() {
+        let email = render_request_access(
+            RequestAccessKind::Team,
+            &RequestAccessEmail {
+                public_uri: "http://penpot.example",
+                requested_by: "Ana",
+                requested_by_email: "ana@example.com",
+                team_name: "Design",
+                team_id: "team-id",
+                file_name: "",
+                file_id: "",
+                page_id: "",
+            },
+        );
+        assert_eq!(email.subject.trim(), "Request Access to “Design”");
+        assert!(email.text.contains("&invite-email=ana%40example.com"));
+        assert!(email.text.contains("&team-id=team-id"));
+        assert!(!email.text.contains("file-id"));
+    }
+
+    #[test]
+    fn request_file_access_yourpenpot_lists_the_file_link() {
+        let email = render_request_access(
+            RequestAccessKind::FileYourPenpot,
+            &RequestAccessEmail {
+                public_uri: "http://penpot.example",
+                requested_by: "Ana",
+                requested_by_email: "ana@example.com",
+                team_name: "Personal",
+                team_id: "team-id",
+                file_name: "Landing",
+                file_id: "file-id",
+                page_id: "page-id",
+            },
+        );
+        assert_eq!(email.subject.trim(), "Request Access to “Landing”");
+        assert!(email.text.contains("Personal Projects"));
+        assert!(email
+            .text
+            .contains("&file-id=file-id&page-id=page-id&section=interactions"));
     }
 
     fn organization_invite() -> InviteOrganizationEmail<'static> {

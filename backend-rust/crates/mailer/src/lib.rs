@@ -30,7 +30,8 @@ pub use smtp::{dot_stuff, SmtpClient, SmtpConfig, SmtpTransport, DEFAULT_TIMEOUT
 pub use template::{
     render_change_email, render_feedback, render_invite_to_organization, render_invite_to_team,
     render_organization_setup_sso, render_password_changed, render_password_recovery,
-    render_register, render_renewal_notice, ChangeEmailEmail, FeedbackEmail,
+    render_register, render_renewal_notice, render_request_access, ChangeEmailEmail, FeedbackEmail,
     InviteOrganizationEmail, InviteTeamEmail, OrganizationSetupSsoEmail, PasswordChangedEmail,
-    PasswordRecoveryEmail, RegisterEmail, RenderedEmail, RenewalNoticeEmail,
+    PasswordRecoveryEmail, RegisterEmail, RenderedEmail, RenewalNoticeEmail, RequestAccessEmail,
+    RequestAccessKind,
 };

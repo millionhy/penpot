@@ -29,7 +29,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use errors::Cause;
-use mailer::{render_invite_to_team, InviteTeamEmail};
+use mailer::{
+    render_invite_to_team, render_request_access, InviteTeamEmail, RequestAccessEmail,
+    RequestAccessKind,
+};
 use transit::{Set, Value};
 use uuid::Uuid;
 
@@ -166,10 +169,83 @@ pub trait TeamCreationStore: Send + Sync {
     ) -> Result<CreatedTeam, Cause>;
 }
 
+/// One team resolved for `create-team-access-request`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessTeam {
+    pub id: Uuid,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// The profile that asks for access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRequester {
+    pub fullname: String,
+    pub email: String,
+    pub is_muted: bool,
+}
+
+/// The team owner the request mail goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessOwner {
+    pub email: String,
+}
+
+/// The file named by a file access request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessFile {
+    pub name: String,
+    pub page_id: Uuid,
+}
+
+/// The row `upsert-team-access-request` inserts or refreshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewAccessRequest {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub requester_id: Uuid,
+    pub valid_until_ms: i64,
+    pub auto_join_until_ms: i64,
+}
+
+/// Reads and writes of `create-team-access-request`.
+#[async_trait]
+pub trait TeamAccessStore: Send + Sync {
+    async fn profile(&self, profile_id: Uuid) -> Result<Option<AccessRequester>, Cause>;
+
+    async fn team(&self, team_id: Uuid) -> Result<Option<AccessTeam>, Cause>;
+
+    /// `sql:get-team-by-file`.
+    async fn team_for_file(&self, file_id: Uuid) -> Result<Option<AccessTeam>, Cause>;
+
+    /// `sql:get-team-owner`, live profiles only.
+    async fn team_owner(&self, team_id: Uuid) -> Result<Option<AccessOwner>, Cause>;
+
+    /// `bfc/get-file` with the first page id.
+    async fn file(&self, file_id: Uuid) -> Result<Option<AccessFile>, Cause>;
+
+    /// `global_complaint_report` counts for the owner address.
+    async fn email_reports(&self, email: &str) -> Result<EmailReports, Cause>;
+
+    /// `valid_until` of an existing request, if any.
+    async fn access_request(&self, team_id: Uuid, requester_id: Uuid)
+        -> Result<Option<i64>, Cause>;
+
+    /// One transaction: upsert the request row and enqueue `mail`.
+    async fn upsert_access_request(
+        &self,
+        request: NewAccessRequest,
+        mail: Value,
+        queue: &str,
+        now_ms: i64,
+    ) -> Result<(), Cause>;
+}
+
 /// Registers the M29 invitation commands.
 pub struct InvitationCommands {
     pub store: Arc<dyn InvitationStore>,
     teams: Arc<dyn TeamCreationStore>,
+    team_access: Option<Arc<dyn TeamAccessStore>>,
     token: session::Token,
     public_uri: String,
     /// Task queue of `sendmail`, already carrying the tenant prefix.
@@ -189,6 +265,7 @@ impl InvitationCommands {
         Self {
             store,
             teams,
+            team_access: None,
             // `app.tokens/generate` passes no header, so invitation tokens
             // carry only `alg`/`enc`; the auth resolver never sees them.
             token: token.without_header(),
@@ -201,6 +278,13 @@ impl InvitationCommands {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Wire `create-team-access-request`.
+    #[must_use]
+    pub fn with_team_access(mut self, store: Arc<dyn TeamAccessStore>) -> Self {
+        self.team_access = Some(store);
         self
     }
 
@@ -275,6 +359,31 @@ impl InvitationCommands {
                 ParamSpec::required("role", ParamKind::Keyword),
             ])),
         );
+
+        if let Some(access) = self.team_access.clone() {
+            let public_uri = self.public_uri.clone();
+            let queue = self.queue.clone();
+            let clock = Arc::clone(&self.clock);
+            registry.register(
+                Command::new("create-team-access-request", move |ctx| {
+                    create_team_access_request(
+                        Arc::clone(&access),
+                        public_uri.clone(),
+                        queue.clone(),
+                        Arc::clone(&clock),
+                        ctx,
+                    )
+                })
+                .params(
+                    ParamSchema::new([
+                        ParamSpec::optional("file-id", ParamKind::Uuid),
+                        ParamSpec::optional("team-id", ParamKind::Uuid),
+                        ParamSpec::optional("is-viewer", ParamKind::Bool),
+                    ])
+                    .open(),
+                ),
+            );
+        }
     }
 }
 
@@ -805,6 +914,179 @@ pub(crate) fn member_is_muted() -> Cause {
         "member-is-muted",
         Some("the profile has reported repeatedly as spam or has bounces"),
     )
+}
+
+/// `create-team-access-request`: store the request row and mail the team
+/// owner.
+fn create_team_access_request(
+    store: Arc<dyn TeamAccessStore>,
+    public_uri: String,
+    queue: String,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let file_id = optional_uuid(&ctx, "file-id")?;
+        let team_id = optional_uuid(&ctx, "team-id")?;
+        if file_id.is_none() && team_id.is_none() {
+            return Err(params_validation());
+        }
+        let is_viewer = matches!(ctx.param("is-viewer"), Some(Value::Bool(true)));
+
+        let requester = store
+            .profile(profile_id)
+            .await?
+            .ok_or_else(authentication_required)?;
+        let team = match team_id {
+            Some(id) => store.team(id).await?,
+            None => store.team_for_file(file_id.unwrap_or_default()).await?,
+        }
+        .ok_or_else(not_found)?;
+        let file = match file_id {
+            Some(id) => Some(store.file(id).await?.ok_or_else(not_found)?),
+            None => None,
+        };
+        let owner = store.team_owner(team.id).await?.ok_or_else(not_found)?;
+
+        if requester.is_muted {
+            return Err(member_is_muted());
+        }
+        let reports = store.email_reports(&owner.email).await?;
+        if reports.bounce {
+            return Err(cause(
+                "restriction",
+                "email-has-permanent-bounces",
+                Some("this email has been repeatedly reported as bounce"),
+            ));
+        }
+        if reports.complaint {
+            return Err(cause(
+                "restriction",
+                "email-has-complaints",
+                Some("this email has been repeatedly reported as spam"),
+            ));
+        }
+
+        let now_ms = (clock)();
+        if let Some(valid_until) = store.access_request(team.id, profile_id).await? {
+            if valid_until > now_ms {
+                return Err(cause(
+                    "validation",
+                    "request-already-sent",
+                    Some(
+                        "you have already made a request to join this team less than 24 hours ago",
+                    ),
+                ));
+            }
+        }
+
+        let kind = match (&file, team.is_default, is_viewer) {
+            (Some(_), true, true) => RequestAccessKind::FileYourPenpotView,
+            (Some(_), true, false) => RequestAccessKind::FileYourPenpot,
+            (Some(_), false, _) => RequestAccessKind::File,
+            (None, _, _) => RequestAccessKind::Team,
+        };
+        let mail = access_request_mail(
+            kind,
+            &owner.email,
+            &public_uri,
+            &requester,
+            &team,
+            file.as_ref(),
+            file_id,
+        );
+
+        let request = NewAccessRequest {
+            id: Uuid::new_v4(),
+            team_id: team.id,
+            requester_id: profile_id,
+            valid_until_ms: now_ms.saturating_add(24 * 60 * 60 * 1000),
+            auto_join_until_ms: now_ms.saturating_add(7 * 24 * 60 * 60 * 1000),
+        };
+        store
+            .upsert_access_request(request, mail, &queue, now_ms)
+            .await?;
+
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("request"),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(request.id)),
+                (Value::kw("team-id"), Value::Uuid(request.team_id)),
+                (Value::kw("requester-id"), Value::Uuid(request.requester_id)),
+                (
+                    Value::kw("valid-until"),
+                    Value::Instant(request.valid_until_ms),
+                ),
+                (
+                    Value::kw("auto-join-until"),
+                    Value::Instant(request.auto_join_until_ms),
+                ),
+            ]),
+        )])))
+    })
+}
+
+/// `app.email`'s factory id for the chosen template.
+fn request_access_id(kind: RequestAccessKind) -> &'static str {
+    match kind {
+        RequestAccessKind::Team => "request-team-access",
+        RequestAccessKind::File => "request-file-access",
+        RequestAccessKind::FileYourPenpot => "request-file-access-yourpenpot",
+        RequestAccessKind::FileYourPenpotView => "request-file-access-yourpenpot-view",
+    }
+}
+
+/// Build the mail row for `create-team-access-request` from the resolved
+/// requester, team and optional file.
+#[allow(clippy::too_many_arguments)]
+fn access_request_mail(
+    kind: RequestAccessKind,
+    owner_email: &str,
+    public_uri: &str,
+    requester: &AccessRequester,
+    team: &AccessTeam,
+    file: Option<&AccessFile>,
+    file_id: Option<Uuid>,
+) -> Value {
+    let file_name = file.map(|file| file.name.clone()).unwrap_or_default();
+    let file_id_text = file_id.map(|id| id.to_string()).unwrap_or_default();
+    let page_id_text = file
+        .map(|file| file.page_id.to_string())
+        .unwrap_or_default();
+    let rendered = render_request_access(
+        kind,
+        &RequestAccessEmail {
+            public_uri,
+            requested_by: &requester.fullname,
+            requested_by_email: &requester.email,
+            team_name: &team.name,
+            team_id: &team.id.to_string(),
+            file_name: &file_name,
+            file_id: &file_id_text,
+            page_id: &page_id_text,
+        },
+    );
+    Value::map([
+        (Value::kw("id"), Value::str(request_access_id(kind))),
+        (Value::kw("to"), Value::str(owner_email)),
+        (Value::kw("subject"), Value::str(rendered.subject.trim())),
+        (
+            Value::kw("body"),
+            Value::map([
+                (Value::str("text/plain"), Value::str(rendered.text)),
+                (Value::str("text/html"), Value::str(rendered.html)),
+            ]),
+        ),
+    ])
+}
+
+fn optional_uuid(ctx: &CommandContext, name: &str) -> Result<Option<Uuid>, Cause> {
+    match ctx.param(name) {
+        None => Ok(None),
+        Some(Value::Uuid(id)) => Ok(Some(*id)),
+        Some(_) => Err(params_validation()),
+    }
 }
 
 #[cfg(test)]

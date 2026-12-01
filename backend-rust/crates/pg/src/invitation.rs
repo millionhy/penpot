@@ -19,8 +19,9 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::invitations::{
-    EmailReports, InvitationDetails, InvitationStore, InviteTeam, InviteeProfile, InviterProfile,
-    NewInvitation, StoredInvitation,
+    AccessFile, AccessOwner, AccessRequester, AccessTeam, EmailReports, InvitationDetails,
+    InvitationStore, InviteTeam, InviteeProfile, InviterProfile, NewAccessRequest, NewInvitation,
+    StoredInvitation, TeamAccessStore,
 };
 use rpc::commands::projects::RoleFlags;
 use sqlx::Row;
@@ -43,6 +44,51 @@ const SQL_TEAM_PERMISSIONS: &str = "SELECT count(*) AS row_count, \
 /// The live team the invitation belongs to.
 const SQL_TEAM: &str = "SELECT id, name FROM team \
   WHERE id = $1 AND deleted_at IS NULL";
+
+/// `create-team-access-request`: the requester profile.
+const SQL_ACCESS_PROFILE: &str = "SELECT fullname, email, is_muted FROM profile \
+  WHERE id = $1 AND deleted_at IS NULL";
+
+/// `create-team-access-request`: the team when the request names one.
+const SQL_ACCESS_TEAM: &str = "SELECT id, name, is_default FROM team \
+  WHERE id = $1 AND deleted_at IS NULL";
+
+/// `sql:get-team-by-file`.
+const SQL_ACCESS_TEAM_BY_FILE: &str = "SELECT t.id, t.name, t.is_default \
+   FROM team AS t \
+   JOIN project AS p ON (p.team_id = t.id) \
+   JOIN file AS f ON (f.project_id = p.id) \
+  WHERE f.id = $1 AND t.deleted_at IS NULL";
+
+/// `sql:get-team-owner`, live profiles only.
+const SQL_ACCESS_TEAM_OWNER: &str = "SELECT p.email \
+   FROM profile AS p \
+   JOIN team_profile_rel AS r ON (r.profile_id = p.id) \
+  WHERE r.team_id = $1 AND r.is_owner IS TRUE AND p.deleted_at IS NULL \
+  LIMIT 1";
+
+/// The file name and first page of a file access request.
+const SQL_ACCESS_FILE: &str = "SELECT name, data->'pages'->>0 AS page_id \
+   FROM file WHERE id = $1 AND deleted_at IS NULL";
+
+/// `check-existing-team-access-request`.
+const SQL_ACCESS_REQUEST: &str = "SELECT \
+        (extract(epoch FROM valid_until) * 1000)::bigint AS valid_until_ms \
+   FROM team_access_request \
+  WHERE team_id = $1 AND requester_id = $2";
+
+/// `sql:upsert-team-access-request`.
+const SQL_UPSERT_ACCESS_REQUEST: &str = "INSERT INTO team_access_request \
+        (id, team_id, requester_id, valid_until, auto_join_until) \
+   VALUES ($1, $2, $3, \
+           to_timestamp($4::bigint::double precision / 1000.0), \
+           to_timestamp($5::bigint::double precision / 1000.0)) \
+   ON CONFLICT (team_id, requester_id) \
+   DO UPDATE SET valid_until = \
+                 to_timestamp($4::bigint::double precision / 1000.0), \
+                 auto_join_until = \
+                 to_timestamp($5::bigint::double precision / 1000.0), \
+                 updated_at = now()";
 
 /// The inviting profile.
 const SQL_PROFILE: &str = "SELECT id, fullname, is_muted FROM profile \
@@ -282,6 +328,136 @@ pub(crate) fn allow_email_invites(props: Option<String>) -> bool {
         notifications.get_kw("email-invites"),
         Some(Value::Keyword(value)) if value == "none"
     )
+}
+
+/// `create-team-access-request` reads and the request upsert.
+#[async_trait]
+impl TeamAccessStore for PgInvitationStore {
+    async fn profile(&self, profile_id: Uuid) -> Result<Option<AccessRequester>, Cause> {
+        let row = sqlx::query(SQL_ACCESS_PROFILE)
+            .bind(profile_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| {
+            Ok(AccessRequester {
+                fullname: row.try_get("fullname").map_err(db::map_sqlx)?,
+                email: row.try_get("email").map_err(db::map_sqlx)?,
+                is_muted: row.try_get("is_muted").map_err(db::map_sqlx)?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn team(&self, team_id: Uuid) -> Result<Option<AccessTeam>, Cause> {
+        let row = sqlx::query(SQL_ACCESS_TEAM)
+            .bind(team_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(access_team).transpose()
+    }
+
+    async fn team_for_file(&self, file_id: Uuid) -> Result<Option<AccessTeam>, Cause> {
+        let row = sqlx::query(SQL_ACCESS_TEAM_BY_FILE)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(access_team).transpose()
+    }
+
+    async fn team_owner(&self, team_id: Uuid) -> Result<Option<AccessOwner>, Cause> {
+        let row = sqlx::query(SQL_ACCESS_TEAM_OWNER)
+            .bind(team_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| {
+            Ok(AccessOwner {
+                email: row.try_get("email").map_err(db::map_sqlx)?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn file(&self, file_id: Uuid) -> Result<Option<AccessFile>, Cause> {
+        let row = sqlx::query(SQL_ACCESS_FILE)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let page_id: Option<String> = row.try_get("page_id").map_err(db::map_sqlx)?;
+        let page_id = page_id
+            .and_then(|value| Uuid::parse_str(&value).ok())
+            .ok_or_else(|| Cause::other("the file has no first page"))?;
+        Ok(Some(AccessFile {
+            name: row.try_get("name").map_err(db::map_sqlx)?,
+            page_id,
+        }))
+    }
+
+    async fn email_reports(&self, email: &str) -> Result<EmailReports, Cause> {
+        let row = sqlx::query(SQL_EMAIL_REPORTS)
+            .bind(email)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(EmailReports {
+            bounce: row.try_get::<i64, _>("bounces").map_err(db::map_sqlx)? > 0,
+            complaint: row.try_get::<i64, _>("complaints").map_err(db::map_sqlx)? > 0,
+        })
+    }
+
+    async fn access_request(
+        &self,
+        team_id: Uuid,
+        requester_id: Uuid,
+    ) -> Result<Option<i64>, Cause> {
+        let row = sqlx::query(SQL_ACCESS_REQUEST)
+            .bind(team_id)
+            .bind(requester_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("valid_until_ms").map_err(db::map_sqlx))
+            .transpose()
+    }
+
+    async fn upsert_access_request(
+        &self,
+        request: NewAccessRequest,
+        mail: Value,
+        queue: &str,
+        now_ms: i64,
+    ) -> Result<(), Cause> {
+        let mut tx = self.database.begin().await?;
+        sqlx::query(SQL_UPSERT_ACCESS_REQUEST)
+            .bind(request.id)
+            .bind(request.team_id)
+            .bind(request.requester_id)
+            .bind(request.valid_until_ms)
+            .bind(request.auto_join_until_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        task::enqueue_sendmail(&mut tx, &mail, queue, now_ms)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+}
+
+fn access_team(row: sqlx::postgres::PgRow) -> Result<AccessTeam, Cause> {
+    Ok(AccessTeam {
+        id: row.try_get("id").map_err(db::map_sqlx)?,
+        name: row.try_get("name").map_err(db::map_sqlx)?,
+        is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+    })
 }
 
 #[cfg(test)]

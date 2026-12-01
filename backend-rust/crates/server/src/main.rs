@@ -359,6 +359,7 @@ fn register_invitation_commands(
         config.public_uri(),
         config.tenant(),
     )
+    .with_team_access(Arc::new(PgInvitationStore::new(database.clone())))
     .register(registry);
 }
 

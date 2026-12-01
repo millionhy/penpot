@@ -475,6 +475,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `tempfile` 桶，`touched-at` 为当前时间加 10 分钟，不参与去重，回
   `{id, uri}`。rpc management 30 条；workspace 1295 passed + 81
   ignored。
+- M142 已有：`create-team-access-request`。需会话，`team-id` 或
+  `file-id` 至少给一个；检查请求人 muted、owner 邮箱 bounce/complaint
+  与 24 小时去重。按团队/文件与 Personal Projects 只读等条件选四个
+  模板之一，请求与邮件任务同事务写入，请求有效 24 小时、自动加入
+  有效 7 天。rpc invitations 27 条；workspace 1303 passed + 81
+  ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

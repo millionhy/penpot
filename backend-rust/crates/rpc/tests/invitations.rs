@@ -11,8 +11,9 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::invitations::{
-    EmailReports, InvitationCommands, InvitationDetails, InvitationStore, InviteTeam,
-    InviteeProfile, InviterProfile, NewInvitation, StoredInvitation, TeamCreationStore,
+    AccessFile, AccessOwner, AccessRequester, AccessTeam, EmailReports, InvitationCommands,
+    InvitationDetails, InvitationStore, InviteTeam, InviteeProfile, InviterProfile,
+    NewAccessRequest, NewInvitation, StoredInvitation, TeamAccessStore, TeamCreationStore,
     IDENTITY_LIFETIME_MS, INVITATION_LIFETIME_MS,
 };
 use rpc::commands::projects::RoleFlags;
@@ -998,6 +999,286 @@ async fn create_team_with_invitations_rejects_a_muted_inviter() {
     )
     .await;
     assert!(teams.calls().is_empty());
+}
+
+#[derive(Default)]
+struct AccessStore {
+    requester: Option<AccessRequester>,
+    team: Option<AccessTeam>,
+    file_team: Option<AccessTeam>,
+    owner: Option<AccessOwner>,
+    file: Option<AccessFile>,
+    reports: Option<EmailReports>,
+    existing: Option<i64>,
+    upserts: Mutex<Vec<(NewAccessRequest, Value, String, i64)>>,
+}
+
+impl AccessStore {
+    fn team_request() -> Self {
+        Self {
+            requester: Some(AccessRequester {
+                fullname: "Ana Perez".to_owned(),
+                email: "ana@example.com".to_owned(),
+                is_muted: false,
+            }),
+            team: Some(AccessTeam {
+                id: TEAM,
+                name: "Design".to_owned(),
+                is_default: false,
+            }),
+            owner: Some(AccessOwner {
+                email: EMAIL.to_owned(),
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TeamAccessStore for AccessStore {
+    async fn profile(&self, _profile_id: Uuid) -> Result<Option<AccessRequester>, Cause> {
+        Ok(self.requester.clone())
+    }
+
+    async fn team(&self, _team_id: Uuid) -> Result<Option<AccessTeam>, Cause> {
+        Ok(self.team.clone())
+    }
+
+    async fn team_for_file(&self, _file_id: Uuid) -> Result<Option<AccessTeam>, Cause> {
+        Ok(self.file_team.clone())
+    }
+
+    async fn team_owner(&self, _team_id: Uuid) -> Result<Option<AccessOwner>, Cause> {
+        Ok(self.owner.clone())
+    }
+
+    async fn file(&self, _file_id: Uuid) -> Result<Option<AccessFile>, Cause> {
+        Ok(self.file.clone())
+    }
+
+    async fn email_reports(&self, _email: &str) -> Result<EmailReports, Cause> {
+        Ok(self.reports.unwrap_or(EmailReports {
+            bounce: false,
+            complaint: false,
+        }))
+    }
+
+    async fn access_request(
+        &self,
+        _team_id: Uuid,
+        _requester_id: Uuid,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.existing)
+    }
+
+    async fn upsert_access_request(
+        &self,
+        request: NewAccessRequest,
+        mail: Value,
+        queue: &str,
+        now_ms: i64,
+    ) -> Result<(), Cause> {
+        self.upserts
+            .lock()
+            .expect("upserts")
+            .push((request, mail, queue.to_owned(), now_ms));
+        Ok(())
+    }
+}
+
+fn app_with_access(access: Arc<AccessStore>) -> Router {
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+        lockout: None,
+    }
+    .register(&mut registry);
+
+    InvitationCommands::new(
+        Arc::new(Store::owner()) as Arc<dyn InvitationStore>,
+        Arc::new(NewTeams::default()) as Arc<dyn TeamCreationStore>,
+        token.clone(),
+        PUBLIC_URI,
+        TENANT,
+    )
+    .with_team_access(access as Arc<dyn TeamAccessStore>)
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
+
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+}
+
+fn access_request_params(team_id: Option<Uuid>, file_id: Option<Uuid>, is_viewer: bool) -> Value {
+    let mut entries = Vec::new();
+    if let Some(team_id) = team_id {
+        entries.push((Value::kw("team-id"), Value::Uuid(team_id)));
+    }
+    if let Some(file_id) = file_id {
+        entries.push((Value::kw("file-id"), Value::Uuid(file_id)));
+    }
+    if is_viewer {
+        entries.push((Value::kw("is-viewer"), Value::Bool(true)));
+    }
+    Value::map(entries)
+}
+
+#[tokio::test]
+async fn team_access_request_upserts_and_mails_the_owner() {
+    let access = Arc::new(AccessStore::team_request());
+    let router = app_with_access(Arc::clone(&access));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(Some(TEAM), None, false),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    let request = data.get_kw("request").expect("request");
+    assert_eq!(request.get_kw("team-id"), Some(&Value::Uuid(TEAM)));
+    assert_eq!(
+        request.get_kw("valid-until"),
+        Some(&Value::Instant(NOW + 24 * 60 * 60 * 1000))
+    );
+    let upserts = access.upserts.lock().expect("upserts");
+    assert_eq!(upserts.len(), 1);
+    assert_eq!(upserts[0].0.team_id, TEAM);
+    assert_eq!(upserts[0].0.requester_id, PROFILE);
+    assert_eq!(upserts[0].2, "acme:default");
+    let mail = &upserts[0].1;
+    assert_eq!(
+        mail.get_kw("id").and_then(Value::as_str),
+        Some("request-team-access")
+    );
+    assert_eq!(mail.get_kw("to").and_then(Value::as_str), Some(EMAIL));
+    let text = mail
+        .get_kw("body")
+        .and_then(|body| body.get(&Value::str("text/plain")))
+        .and_then(Value::as_str)
+        .expect("text");
+    assert!(text.contains("invite-email=ana%40example.com"));
+    assert!(text.contains("team-id=00000000-0000-0000-0000-000000000003"));
+}
+
+#[tokio::test]
+async fn personal_file_request_uses_the_view_only_template() {
+    let mut store = AccessStore::team_request();
+    store.team = None;
+    store.file_team = Some(AccessTeam {
+        id: TEAM,
+        name: "Personal".to_owned(),
+        is_default: true,
+    });
+    store.file = Some(AccessFile {
+        name: "Landing".to_owned(),
+        page_id: Uuid::from_u128(9),
+    });
+    let access = Arc::new(store);
+    let router = app_with_access(Arc::clone(&access));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(None, Some(Uuid::from_u128(8)), true),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let upserts = access.upserts.lock().expect("upserts");
+    let mail = &upserts[0].1;
+    assert_eq!(
+        mail.get_kw("id").and_then(Value::as_str),
+        Some("request-file-access-yourpenpot-view")
+    );
+    let text = mail
+        .get_kw("body")
+        .and_then(|body| body.get(&Value::str("text/plain")))
+        .and_then(Value::as_str)
+        .expect("text");
+    assert!(text.contains("view-only access"));
+    assert!(text.contains("page-id=00000000-0000-0000-0000-000000000009"));
+}
+
+#[tokio::test]
+async fn a_live_access_request_is_not_sent_twice() {
+    let mut store = AccessStore::team_request();
+    store.existing = Some(NOW + 1000);
+    let access = Arc::new(store);
+    let router = app_with_access(Arc::clone(&access));
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(Some(TEAM), None, false),
+        ),
+        StatusCode::BAD_REQUEST,
+        "request-already-sent",
+    )
+    .await;
+    assert!(access.upserts.lock().expect("upserts").is_empty());
+}
+
+#[tokio::test]
+async fn a_muted_requester_cannot_ask_for_access() {
+    let mut store = AccessStore::team_request();
+    store.requester = Some(AccessRequester {
+        fullname: "Ana Perez".to_owned(),
+        email: "ana@example.com".to_owned(),
+        is_muted: true,
+    });
+    let access = Arc::new(store);
+    let router = app_with_access(Arc::clone(&access));
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(Some(TEAM), None, false),
+        ),
+        StatusCode::BAD_REQUEST,
+        "member-is-muted",
+    )
+    .await;
+    assert!(access.upserts.lock().expect("upserts").is_empty());
+}
+
+#[tokio::test]
+async fn access_request_needs_a_team_or_a_file() {
+    let access = Arc::new(AccessStore::team_request());
+    let router = app_with_access(Arc::clone(&access));
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(None, None, false),
+        ),
+        StatusCode::BAD_REQUEST,
+        "params-validation",
+    )
+    .await;
+    assert!(access.upserts.lock().expect("upserts").is_empty());
 }
 
 #[tokio::test]

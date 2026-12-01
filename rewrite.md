@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.240 本轮（2026-12-01，第二百三十九批：backend-rust M142 团队访问请求）
+
+- 目标：补 `create-team-access-request`。
+- 行为：公开但需会话；`team-id` 与 `file-id` 至少给一个。请求人
+  muted 回 `member-is-muted`；owner 邮箱有 bounce 或 complaint 回
+  `email-has-permanent-bounces` / `email-has-complaints`；团队已有
+  未过期请求回 `request-already-sent`。
+- 模板：按 file/default/viewer 选
+  `request-team-access`、`request-file-access`、
+  `request-file-access-yourpenpot`、
+  `request-file-access-yourpenpot-view` 四类，新增 `urlescape`
+  过滤器。
+- 写库：请求行与邮件任务在同一事务写入；请求有效 24 小时，自动加入
+  有效 7 天；回 `{request: {id, team-id, requester-id, valid-until,
+  auto-join-until}}`。
+- PG：`PgInvitationStore` 实现 `TeamAccessStore`，含团队、文件所属
+  团队、owner、文件首页、邮箱报告计数、现有请求与 upsert。
+- 测试：rpc invitations 27 条、mailer 63 条；workspace 1303 passed
+  + 81 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+  RPC 清单 183/189。
+- 已知偏差：webhook 与审计未接；未跑真实 PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.239 本轮（2026-12-01，第二百三十八批：backend-rust M141 临时文件上传）
 
 - 目标：补 `upload-tempfile`。
