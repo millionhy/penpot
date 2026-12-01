@@ -5,10 +5,15 @@
 //! keep keyword keys, sets stay sets and instants stay millisecond values.
 //! This crate turns those values into the JSON documents the archive carries.
 
+pub mod archive;
 pub mod json;
 pub mod layout;
 pub mod media;
 
+pub use archive::{
+    read_archive, ArchiveError, ArchiveLimits, DEFAULT_MAX_BINARY_ENTRY_SIZE,
+    DEFAULT_MAX_TEXT_ENTRY_SIZE, DEFAULT_MAX_TEXT_TOTAL_SIZE, DEFAULT_MAX_ZIP_ENTRIES,
+};
 pub use json::{camel_key, to_json, JsonError};
 pub use layout::{
     detach_external_references, export_entries, manifest_files, manifest_json, slugify_name,

@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.249 本轮（2026-12-01，第二百四十八批：backend-rust M151 ZIP 读取器）
+
+- 目标：导入侧第一步。JVM 导出的 v3 归档由
+  `java.util.zip.ZipOutputStream` 写成 deflate，而现有 RPC 写包器只会
+  stored；导入需要一个能读真实产物的读取器。
+- 实现：`crates/binfile::archive` 直接解析 EOCD、central directory 与
+  local header。支持 stored 与 deflate；逐条校验 CRC-32、解压后大小与
+  local/central 名称一致；拒绝 ZIP64、加密条目与未知压缩方法。
+- 路径安全：名称必须是 UTF-8，拒绝空名、绝对路径、盘符、反斜杠、NUL、
+  空段与 `.`/`..` 段；重复条目按名报错。
+- 限额：默认沿用 `app.binfile.common` 的 100MiB/单条二进制、
+  20MiB/单条 JSON、200MiB/JSON 累计、500,000 条；`ArchiveLimits`
+  可逐项覆盖。deflate 用 `take(limit + 1)` 边解压边截断，声明大小只作
+  预检，实际字节仍是权威判据。
+- 输出：`BTreeMap<String, Vec<u8>>`，名称保留归档形式，顺序稳定。
+- 测试：12 条新单测（stored/deflate、CRC、重复名、四种穿越、
+  非 UTF-8、条目数、单条文本/二进制、累计文本、未知压缩、坏 central、
+  截断）；`cargo test -p binfile` 33 passed；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：ZIP64 未实现；显式目录条目（以 `/` 结尾）会被拒绝；
+  整包读入内存；v3 索引与导入器尚未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.248 本轮（2026-12-01，第二百四十七批：backend-rust M150 库导出模式）
 
 - 目标：支持 `include-libraries` 与 `link-later`，只剩

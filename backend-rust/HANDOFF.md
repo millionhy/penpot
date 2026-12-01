@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.248 为 M150 库导出模式；§7.247 为 M149 媒体与对象 |
+| 最新记录 | §7.249 为 M151 ZIP 读取器；§7.248 为 M150 库导出模式 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -210,6 +210,7 @@
 | 阶段 B（M148） | **M148 ✅（2026-12-01）**：`export-binfile` 接进 RPC。参数 `file-id`、可选 `type`/`include-libraries`/`embed-assets`；先验登录与读权限，realize 数据后按 v3 布局生成条目与 `manifest.json`，stored ZIP 写 `tempfile` 桶（`application/zip`、不去重、一小时），回 SSE `end` 给 `/assets/by-id/<id>`。只放行 `detach-libraries`，媒体引用暂拒。rpc `binfile` 4 条；workspace 1335 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.246。已知偏差：媒体/缩略图/`objects/`/`tokens-status`/DTCG tokens 与三种库模式未做 |
 | 阶段 B（M149） | **M149 ✅（2026-12-01）**：binfile 媒体与对象。`collect-used-media` 的 id 取媒体行写 `files/<id>/media/`；有效缩略图按 `<file>/<page>/<frame>/<tag>` 写文档；媒体与缩略图的 storage 对象写 `objects/<id>.json` 与 `objects/<id><ext>`，扩展名按 MIME 表映射，缺对象回 `internal/binfile-storage-object`。binfile 20 条单测；rpc `binfile` 5 条；fmt/clippy 全绿；记录见 `rewrite.md` §7.247。已知偏差：DTCG tokens/`tokens-status` 与三种库模式未做；缩略图 id 的 file 段未校验 |
 | 阶段 B（M150） | **M150 ✅（2026-12-01）**：库导出模式。`include-libraries` 递归展开库文件、多文件出条目并在 manifest 写直接库关系；`link-later` 只导出请求文件，`externalLibraries` 带 id/name/slug 与 `usedBy`，slug 按 `bfc/slugify-name` 规则。`merge-libraries` 与 `embed-assets` 仍回 `export-type-not-implemented`。binfile 21 条；rpc `binfile` 7 条；fmt/clippy 全绿；记录见 `rewrite.md` §7.248。已知偏差：DTCG tokens/`tokens-status` 未接；只写直接库边 |
+| 阶段 B（M151） | **M151 ✅（2026-12-01）**：binfile ZIP 读取器。`crates/binfile::archive` 解析 EOCD、central directory 与 local header，支持 stored 与 deflate，校验 CRC-32、解压后大小与名称一致性；拒绝 ZIP64、加密、未知压缩、重复名与路径穿越（绝对路径、盘符、反斜杠、`.`/`..`）。限额默认 100MiB/单条二进制、20MiB/单条 JSON、200MiB/JSON 累计、500,000 条。binfile 33 条单测；fmt/clippy 全绿；记录见 `rewrite.md` §7.249。已知偏差：ZIP64 未做；目录条目被拒；整包读入内存；索引与导入器未接 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

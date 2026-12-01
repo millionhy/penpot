@@ -110,6 +110,11 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 # attribute values pass through, so prefixes and namespaces survive.
 quick-xml = "0.41.0"
 
+# --- M151 binfile import ---
+# The JVM exporter writes deflated ZIP entries; the archive reader needs the
+# same inflate path for files that come from a real Penpot instance.
+flate2 = "1.1.10"
+
 # --- reserved for later milestones (added when the crate that needs them exists) ---
 # tower-http = "0.6.11"
 # tracing = "0.1.44"

@@ -520,6 +520,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   多文件出条目并在 manifest 写直接库关系；后者只导出请求文件，manifest
   的 `externalLibraries` 带 id/name/slug 与 `usedBy`。`merge-libraries`
   仍回 `export-type-not-implemented`。路由测试 7 条。
+- M151 已有：binfile ZIP 读取器。`crates/binfile::archive` 解析 EOCD、
+  central directory 与 local header，支持 stored 与 deflate，校验
+  CRC-32、解压后大小与名称一致性；拒绝 ZIP64、加密、未知压缩、重复名
+  与路径穿越。限额默认 100MiB/单条二进制、20MiB/单条 JSON、
+  200MiB/JSON 累计、500,000 条。单测 12 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
@@ -913,12 +918,13 @@ M5 起依赖 `aws-sdk-s3 1.123` / `aws-config 1.8`，二者声明 Rust 1.91，�
 
 - `render-native`（原规划 B1）：`render-wasm` 目前没有 headless-native API（`cfg(target_arch="wasm32")` +
   GL `gpu_state`），要先抽平台无关 core，且需要 file-data 解码 → 暂缓。
-- **file data blob**：`file.data` / `file_data.data` 是 **Fressian v4/v5**（`app.common.fressian`，JVM 专有，
-  Rust 无实现）。本阶段不读不写，也不引入 `fressian`/`lz4`/`zstd` 依赖。
-  因此 `add-file-transient-changes`、binfile 导入导出、`update-file` 写路径与
-  缩略图渲染生成一律列为永久排除。nitrate 的只读命令与激活码流程已从
-  M109 起单独移植，不在该排除范围内。缩略图的读取、上传存储、元数据写入
-  与原始图片上传（M56–M64）同样不在排除范围内。
+- **file data blob**：`file.data` / `file_data.data` 是 **Fressian v4/v5**
+  （`app.common.fressian`，JVM 专有）。M35 起 `crates/fdata` 只读，
+  M88 起可写 v4（zstd）；`update-file` 的写路径不再被这一项阻塞。
+  `add-file-transient-changes` 与缩略图渲染生成仍未移植。binfile 导出
+  已由 M148–M151 接上，导入仍在进行中。nitrate 的只读命令与激活码流程
+  从 M109 起单独移植，缩略图的读取、上传存储、元数据写入与原始图片上传
+  （M56–M64）不在排除范围内。
 
 ## 认证说明
 
