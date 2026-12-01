@@ -445,6 +445,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `deleted-by-role` 为 `organization-owner`、零 actor 走系统语义，最后向
   被移除用户发 `:user-organization-change`。rpc nitrate 106 条；
   workspace 1271 passed + 81 ignored。
+- M137 已有：`send-renewal-email`。公开命令，金额按 `$%.2f` 格式化，
+  `user-name` 为 null 时回退到 `profile.fullname`、显式字符串只 trim；
+  渲染 `renewal-notice`（模板只用组织名）后写一条
+  `sendmail` 任务。`mailer` 为此补了 `{% for %}` 单块展开与
+  `|empty?`。rpc nitrate 109 条 + mailer 4 条；workspace 1278 passed
+  + 81 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

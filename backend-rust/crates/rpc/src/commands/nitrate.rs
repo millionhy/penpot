@@ -18,7 +18,10 @@ use base64::Engine as _;
 use chrono::DateTime;
 use errors::Cause;
 use httpclient::{HttpRequest, HttpResponse, Transport, TransportError};
-use mailer::{render_invite_to_organization, InviteOrganizationEmail};
+use mailer::{
+    render_invite_to_organization, render_renewal_notice, InviteOrganizationEmail,
+    RenewalNoticeEmail,
+};
 use serde_json::Value as Json;
 use session::Token;
 use transit::Value;
@@ -431,6 +434,16 @@ pub trait NitrateReassignStore: Send + Sync {
         -> Result<Option<Uuid>, Cause>;
 }
 
+/// Reads and writes of `send-renewal-email`.
+#[async_trait]
+pub trait NitrateRenewalStore: Send + Sync {
+    /// The account owner's name, used when the request passes no override.
+    async fn profile_fullname(&self, profile_id: Uuid) -> Result<Option<String>, Cause>;
+
+    /// Queue the rendered `renewal-notice` mail as a `sendmail` task.
+    async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause>;
+}
+
 /// One `sql:get-organization-invitations` row, `photo-id` resolved by the
 /// command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -585,6 +598,8 @@ pub struct NitrateCommands {
     invite_token: Option<Token>,
     /// `sql:get-reassign-to`; absent in the read-only test routers.
     reassign: Option<Arc<dyn NitrateReassignStore>>,
+    /// `send-renewal-email`; absent in the read-only test routers.
+    renewal: Option<Arc<dyn NitrateRenewalStore>>,
     /// `sql:get-teams-detail`; absent in the read-only test routers.
     team_details: Option<Arc<dyn NitrateTeamDetailStore>>,
     /// Realtime publisher of `notify-team-change`; absent in the read-only
@@ -621,6 +636,7 @@ impl NitrateCommands {
             organization_invites: None,
             invite_token: None,
             reassign: None,
+            renewal: None,
             team_details: None,
             notifier: None,
         }
@@ -682,6 +698,13 @@ impl NitrateCommands {
     #[must_use]
     pub fn with_reassign(mut self, reassign: Arc<dyn NitrateReassignStore>) -> Self {
         self.reassign = Some(reassign);
+        self
+    }
+
+    /// Wire `send-renewal-email`.
+    #[must_use]
+    pub fn with_renewal(mut self, renewal: Arc<dyn NitrateRenewalStore>) -> Self {
+        self.renewal = Some(renewal);
         self
     }
 
@@ -942,6 +965,35 @@ impl NitrateCommands {
                         ParamSpec::required("organization-id", ParamKind::Uuid),
                         ParamSpec::required("organization-name", ParamKind::Str),
                         ParamSpec::required("default-team-id", ParamKind::Uuid),
+                    ])),
+                );
+            }
+
+            if let Some(renewal) = self.renewal.clone() {
+                let public_uri = self.public_uri.clone();
+                let queue = self.queue.clone();
+                let clock = Arc::clone(&self.clock);
+                registry.register(
+                    Command::new("send-renewal-email", move |ctx| {
+                        send_renewal_email(
+                            Arc::clone(&renewal),
+                            public_uri.clone(),
+                            queue.clone(),
+                            Arc::clone(&clock),
+                            ctx,
+                        )
+                    })
+                    .public()
+                    .params(ParamSchema::new([
+                        ParamSpec::required("profile-id", ParamKind::Uuid),
+                        ParamSpec::required("user-email", ParamKind::Email),
+                        ParamSpec::optional("user-name", ParamKind::Any),
+                        ParamSpec::required("renewal-date", ParamKind::Str),
+                        ParamSpec::required("estimated-amount", ParamKind::Any),
+                        ParamSpec::required(
+                            "organizations",
+                            ParamKind::Vec(Box::new(ParamKind::Any)),
+                        ),
                     ])),
                 );
             }
@@ -1912,6 +1964,79 @@ fn delete_organization_invitations(
         invitations
             .delete_organization_invitations(organization_id, &email, &team_ids)
             .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// `send-renewal-email`: render the Enterprise renewal notice and queue it.
+/// The command is public like its Clojure counterpart, which relies on the
+/// management router for access control.
+fn send_renewal_email(
+    store: Arc<dyn NitrateRenewalStore>,
+    public_uri: String,
+    queue: String,
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(profile_id) = ctx.param("profile-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(user_email) = ctx.param("user-email").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        let Some(renewal_date) = ctx.param("renewal-date").and_then(Value::as_str) else {
+            return Err(params_validation());
+        };
+        let Some(amount) = ctx.param("estimated-amount").and_then(Value::as_f64) else {
+            return Err(params_validation());
+        };
+        let Some(organizations) = ctx.param("organizations").and_then(Value::items) else {
+            return Err(params_validation());
+        };
+        let mut names = Vec::with_capacity(organizations.len());
+        for organization in organizations {
+            let Some(name) = organization
+                .get_kw("name")
+                .or_else(|| organization.get(&Value::str("name")))
+                .and_then(Value::as_str)
+            else {
+                return Err(params_validation());
+            };
+            names.push(name.to_owned());
+        }
+        // `nil` asks for the account owner's name; an explicit string,
+        // including "", is used as given after a trim.
+        let user_name = match ctx.param("user-name") {
+            None | Some(Value::Nil) => store
+                .profile_fullname(profile_id)
+                .await?
+                .unwrap_or_default(),
+            Some(Value::Str(name)) => name.trim().to_owned(),
+            Some(_) => return Err(params_validation()),
+        };
+
+        let amount = format!("${amount:.2}");
+        let rendered = render_renewal_notice(&RenewalNoticeEmail {
+            public_uri: public_uri.trim_end_matches('/'),
+            user_name: &user_name,
+            renewal_date,
+            estimated_amount: &amount,
+            organizations: &names,
+        });
+        let mail = Value::map([
+            (Value::kw("id"), Value::str("renewal-notice")),
+            (Value::kw("to"), Value::str(user_email)),
+            (Value::kw("subject"), Value::str(rendered.subject.trim())),
+            (
+                Value::kw("body"),
+                Value::map([
+                    (Value::str("text/plain"), Value::str(rendered.text)),
+                    (Value::str("text/html"), Value::str(rendered.html)),
+                ]),
+            ),
+        ]);
+        store.enqueue_mail(mail, &queue, (clock)()).await?;
         Ok(CommandResult::empty())
     })
 }

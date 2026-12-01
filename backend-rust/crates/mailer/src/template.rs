@@ -7,6 +7,9 @@
 //! * `{{ path }}` and `{{ path|abbreviate:N }}`;
 //! * `{% if path %} ... {% else %} ... {% endif %}`, without nesting limits;
 //! * `{% include "path" %}`, resolved against the files embedded below.
+//! * `{{ path|empty? }}` in a condition;
+//! * one `{% for org in organizations %}` block, expanded by the renewal
+//!   renderer before the usual pass.
 //!
 //! The templates are embedded at compile time, so a template edit without a
 //! rebuild is not possible, and a construct outside the subset stays visible
@@ -29,6 +32,12 @@ const INVITE_ORGANIZATION_TEXT: &str =
     include_str!("../../../../backend/resources/app/email/invite-to-organization/en.txt");
 const INVITE_ORGANIZATION_HTML: &str =
     include_str!("../../../../backend/resources/app/email/invite-to-organization/en.html");
+const RENEWAL_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/renewal-notice/en.subj");
+const RENEWAL_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/renewal-notice/en.txt");
+const RENEWAL_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/renewal-notice/en.html");
 const REGISTER_SUBJECT: &str =
     include_str!("../../../../backend/resources/app/email/register/en.subj");
 const REGISTER_TEXT: &str = include_str!("../../../../backend/resources/app/email/register/en.txt");
@@ -90,6 +99,16 @@ pub struct InviteOrganizationEmail<'a> {
     pub organization_avatar_bg_url: Option<&'a str>,
     pub organization_sso_active: bool,
     pub token: &'a str,
+}
+
+/// Values of the `renewal-notice` factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenewalNoticeEmail<'a> {
+    pub public_uri: &'a str,
+    pub user_name: &'a str,
+    pub renewal_date: &'a str,
+    pub estimated_amount: &'a str,
+    pub organizations: &'a [String],
 }
 
 /// Values of the `register` factory.
@@ -183,6 +202,71 @@ pub fn render_invite_to_organization(email: &InviteOrganizationEmail<'_>) -> Ren
         text: render_template(INVITE_ORGANIZATION_TEXT, &values, false),
         html: render_template(&expand_includes(INVITE_ORGANIZATION_HTML), &values, true),
     }
+}
+
+/// Render `app/email/renewal-notice`, the Enterprise subscription renewal
+/// notice. The template's `{% for org in organizations %}` block is expanded
+/// before the usual pass, and the `organizations` value only feeds the
+/// `|empty?` check.
+#[must_use]
+pub fn render_renewal_notice(email: &RenewalNoticeEmail<'_>) -> RenderedEmail {
+    // The template only feeds this value to `|empty?`, so any non-empty
+    // marker works.
+    let organizations = if email.organizations.is_empty() {
+        ""
+    } else {
+        "filled"
+    };
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("user-name", email.user_name),
+        ("renewal-date", email.renewal_date),
+        ("estimated-amount", email.estimated_amount),
+        ("organizations", organizations),
+    ]);
+    RenderedEmail {
+        subject: render_template(RENEWAL_SUBJECT, &values, false),
+        text: render_template(
+            &expand_organization_rows(RENEWAL_TEXT, email.organizations, false),
+            &values,
+            false,
+        ),
+        html: render_template(
+            &expand_organization_rows(&expand_includes(RENEWAL_HTML), email.organizations, true),
+            &values,
+            true,
+        ),
+    }
+}
+
+/// Expand the one `{% for org in organizations %}` block of the renewal
+/// template. A missing block stays untouched for the golden tests to catch.
+fn expand_organization_rows(template: &str, organizations: &[String], escape: bool) -> String {
+    const OPEN: &str = "{% for org in organizations %}";
+    const CLOSE: &str = "{% endfor %}";
+    let Some(start) = template.find(OPEN) else {
+        return template.to_owned();
+    };
+    let body_start = start + OPEN.len();
+    let Some(offset) = template[body_start..].find(CLOSE) else {
+        return template.to_owned();
+    };
+    let body = &template[body_start..body_start + offset];
+    let mut rows = String::new();
+    for organization in organizations {
+        let value = if escape {
+            escape_html(organization)
+        } else {
+            organization.clone()
+        };
+        rows.push_str(&body.replace("{{ org.name }}", &value));
+    }
+    format!(
+        "{}{}{}",
+        &template[..start],
+        rows,
+        &template[body_start + offset + CLOSE.len()..]
+    )
 }
 
 /// Render `app/email/register`, the address verification mail.
@@ -306,7 +390,7 @@ fn render_template(template: &str, values: &BTreeMap<&str, &str>, escape: bool) 
             if let Some(path) = tag.strip_prefix("if") {
                 // The template wraps one `if` tag across two lines.
                 let path = path.trim_start();
-                let condition = values.get(path).is_some_and(|value| !value.is_empty());
+                let condition = !evaluate(path, values).is_empty();
                 emitting.push(condition);
             } else if tag == "else" {
                 if let Some(last) = emitting.last_mut() {
@@ -343,6 +427,12 @@ fn evaluate(expression: &str, values: &BTreeMap<&str, &str>) -> String {
             if let Ok(limit) = limit.trim().parse::<usize>() {
                 value = abbreviate(&value, limit);
             }
+        } else if filter == "empty?" {
+            value = if value.is_empty() {
+                "true".to_owned()
+            } else {
+                String::new()
+            };
         }
     }
     value
@@ -506,6 +596,63 @@ mod tests {
         assert!(email.html.contains("https://acme.example/logo.png"));
         assert!(email.html.contains("Hi,"));
         assert!(!email.html.contains("Hi ,"));
+    }
+
+    fn renewal() -> RenewalNoticeEmail<'static> {
+        RenewalNoticeEmail {
+            public_uri: "https://penpot.example",
+            user_name: "Bea",
+            renewal_date: "2026-12-31",
+            estimated_amount: "$120.00",
+            organizations: &[],
+        }
+    }
+
+    #[test]
+    fn renewal_subject_names_the_date() {
+        let email = render_renewal_notice(&renewal());
+        assert_eq!(
+            email.subject.trim(),
+            "Your Enterprise subscription renews on 2026-12-31"
+        );
+    }
+
+    #[test]
+    fn renewal_text_lists_the_organizations() {
+        let names = vec!["Acme".to_owned(), "Globex".to_owned()];
+        let email = render_renewal_notice(&RenewalNoticeEmail {
+            organizations: &names,
+            ..renewal()
+        });
+        assert!(email.text.contains("Hi Bea,"));
+        assert!(email.text.contains("Estimated amount: $120.00"));
+        assert!(email.text.contains("- Acme"));
+        assert!(email.text.contains("- Globex"));
+        assert!(!email.text.contains("No organizations yet."));
+        assert!(!email.text.contains("{%"));
+        assert!(!email.text.contains("{{"));
+        assert!(email.html.contains("Penpot | Made with"));
+        assert!(email.html.contains("https://penpot.example/admin-console/"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn renewal_without_organizations_says_so() {
+        let email = render_renewal_notice(&renewal());
+        assert!(email.text.contains("No organizations yet."));
+        assert!(email.html.contains("No organizations yet."));
+    }
+
+    #[test]
+    fn renewal_without_a_name_skips_the_greeting() {
+        let email = render_renewal_notice(&RenewalNoticeEmail {
+            user_name: "",
+            ..renewal()
+        });
+        assert!(email.text.contains("Hi,"));
+        assert!(email.html.contains("Hi,"));
+        assert!(!email.text.contains("Hi ,"));
     }
 
     #[test]

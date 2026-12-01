@@ -13,11 +13,11 @@ use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
     NewOrganizationInvitation, NitrateClient, NitrateCommands, NitrateConnectivity,
     NitrateIdentity, NitrateInvitationStore, NitrateOrganizationInviteStore,
-    NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateTeamDetailStore,
-    NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery, OrganizationInvitation,
-    OrganizationMembership, OrganizationPermissions, OrganizationSso, OrganizationSummary,
-    OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore, StoredOrganizationInvitation,
-    SubscriptionWarning, TeamDetailRow, TeamOrganization,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateRenewalStore,
+    NitrateTeamDetailStore, NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery,
+    OrganizationInvitation, OrganizationMembership, OrganizationPermissions, OrganizationSso,
+    OrganizationSummary, OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore,
+    StoredOrganizationInvitation, SubscriptionWarning, TeamDetailRow, TeamOrganization,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
@@ -4989,4 +4989,141 @@ async fn add_team_reports_a_rejected_member() {
         Some("failed-add-profile-organization-nitrate")
     );
     assert!(client.set_team_calls.lock().expect("moved").is_empty());
+}
+
+#[derive(Default)]
+struct RenewalStore {
+    fullname: Option<String>,
+    mails: Mutex<Vec<(Value, String, i64)>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateRenewalStore for RenewalStore {
+    async fn profile_fullname(&self, _profile_id: Uuid) -> Result<Option<String>, Cause> {
+        Ok(self.fullname.clone())
+    }
+
+    async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause> {
+        self.mails
+            .lock()
+            .expect("mails")
+            .push((mail, queue.to_owned(), now_ms));
+        Ok(())
+    }
+}
+
+fn renewal_router(store: Arc<RenewalStore>) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        None,
+        Arc::new(Profiles::default()),
+        Arc::new(LeaveTeams::default()),
+        "http://penpot.example/",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_renewal(store)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn renewal_params(user_name: Option<&str>) -> Value {
+    Value::map([
+        (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+        (Value::kw("user-email"), Value::str("billing@example.com")),
+        (
+            Value::kw("user-name"),
+            user_name.map_or(Value::Nil, Value::str),
+        ),
+        (Value::kw("renewal-date"), Value::str("2026-12-31")),
+        (Value::kw("estimated-amount"), Value::Double(120.5)),
+        (
+            Value::kw("organizations"),
+            Value::List(vec![
+                Value::map([(Value::kw("name"), Value::str("Acme"))]),
+                Value::map([(Value::kw("name"), Value::str("Globex"))]),
+            ]),
+        ),
+    ])
+}
+
+fn renewal_text(mail: &Value) -> String {
+    mail.get_kw("body")
+        .and_then(|body| body.get(&Value::str("text/plain")))
+        .and_then(Value::as_str)
+        .expect("text body")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn send_renewal_email_renders_the_override_and_organizations() {
+    let store = Arc::new(RenewalStore {
+        fullname: Some("Owner Name".to_owned()),
+        ..RenewalStore::default()
+    });
+    let router = renewal_router(Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params("send-renewal-email", None, renewal_params(Some("  Bea  "))),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let mails = store.mails.lock().expect("mails");
+    assert_eq!(mails.len(), 1);
+    let mail = &mails[0].0;
+    assert_eq!(mails[0].1, "test:default");
+    assert_eq!(
+        mail.get_kw("id").and_then(Value::as_str),
+        Some("renewal-notice")
+    );
+    assert_eq!(
+        mail.get_kw("to").and_then(Value::as_str),
+        Some("billing@example.com")
+    );
+    assert_eq!(
+        mail.get_kw("subject").and_then(Value::as_str),
+        Some("Your Enterprise subscription renews on 2026-12-31")
+    );
+    assert!(mail.get_kw("extra-data").is_none());
+    let text = renewal_text(mail);
+    assert!(text.contains("Hi Bea,"));
+    assert!(text.contains("Estimated amount: $120.50"));
+    assert!(text.contains("- Acme"));
+    assert!(text.contains("- Globex"));
+}
+
+#[tokio::test]
+async fn send_renewal_email_falls_back_to_the_profile_name() {
+    let store = Arc::new(RenewalStore {
+        fullname: Some("Owner Name".to_owned()),
+        ..RenewalStore::default()
+    });
+    let router = renewal_router(Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params("send-renewal-email", None, renewal_params(None)),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let text = renewal_text(&store.mails.lock().expect("mails")[0].0);
+    assert!(text.contains("Hi Owner Name,"));
+}
+
+#[tokio::test]
+async fn send_renewal_email_skips_a_missing_name() {
+    let store = Arc::new(RenewalStore::default());
+    let router = renewal_router(Arc::clone(&store));
+    let response = send(
+        &router,
+        post_params("send-renewal-email", None, renewal_params(Some(""))),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let text = renewal_text(&store.mails.lock().expect("mails")[0].0);
+    assert!(text.contains("Hi,"));
+    assert!(!text.contains("Hi ,"));
 }

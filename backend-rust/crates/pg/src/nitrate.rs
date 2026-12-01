@@ -7,8 +7,9 @@ use errors::Cause;
 use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
     NewOrganizationInvitation, NitrateInvitationStore, NitrateOrganizationInviteStore,
-    NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateTeamDetailStore,
-    OrganizationInvitation, SsoSessionStore, StoredOrganizationInvitation, TeamDetailRow,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateRenewalStore,
+    NitrateTeamDetailStore, OrganizationInvitation, SsoSessionStore, StoredOrganizationInvitation,
+    TeamDetailRow,
 };
 use rpc::commands::teams::TeamStore;
 use sqlx::Row;
@@ -407,6 +408,32 @@ impl NitrateReassignStore for crate::PgTeamStore {
             .map_err(db::map_sqlx)?;
         row.map(|row| row.try_get("profile_id").map_err(db::map_sqlx))
             .transpose()
+    }
+}
+
+/// `profile/get-profile`'s `fullname`, skipping soft-deleted rows.
+const SQL_PROFILE_FULLNAME: &str = "SELECT fullname FROM profile \
+  WHERE id = $1 AND deleted_at IS NULL";
+
+#[async_trait]
+impl NitrateRenewalStore for crate::PgTeamStore {
+    async fn profile_fullname(&self, profile_id: Uuid) -> Result<Option<String>, Cause> {
+        let row = sqlx::query(SQL_PROFILE_FULLNAME)
+            .bind(profile_id)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("fullname").map_err(db::map_sqlx))
+            .transpose()
+    }
+
+    async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause> {
+        let mut tx = self.database().begin().await?;
+        task::enqueue_sendmail(&mut tx, &mail, queue, now_ms)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
     }
 }
 

@@ -6031,6 +6031,27 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.235 本轮（2026-12-01，第二百三十四批：backend-rust M137 续费邮件）
+
+- 目标：补 `send-renewal-email`。
+- 行为：公开命令；`estimated-amount` 按 `$%.2f` 格式化，
+  `user-name` 为 null 时取 `profile.fullname`，显式字符串（含 ""）
+  只 trim 后使用；组织列表只取 `name`，全程渲染进
+  `renewal-notice` 模板后写一条 `sendmail` 任务。
+- 邮件：`mailer` 新增 `renewal-notice` 渲染；为此给最小模板引擎
+  补 `{% for org in organizations %}` 的单块展开、`|empty?` 过滤器，
+  并让 `{% if %}` 走同一表达式求值（带过滤器）。
+- 存储：新增 `NitrateRenewalStore` 与 PG 实现（`profile.fullname`
+  读、`sendmail` 任务事务写入），server 接 `PgTeamStore`。
+- 测试：rpc nitrate 109 条（覆盖名与组织列表、姓名回退、空姓名
+  三条）；mailer 新增 4 条；workspace 1278 passed + 81 ignored；
+  fmt 与 clippy（all targets，`-D warnings`）通过。RPC 清单 178/189。
+- 已知偏差：组织头像字段未参与渲染（模板只用 `name`）；审计未接；
+  未跑真实 SMTP/PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.234 本轮（2026-12-01，第二百三十三批：backend-rust M136 组织移除成员）
 
 - 目标：补 `remove-from-organization`（组织 owner 移除成员）。

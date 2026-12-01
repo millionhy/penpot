@@ -29,7 +29,7 @@ pub use mime::{Attachment, Body, Email, MimeDefaults, RenderedMessage, MAX_MESSA
 pub use smtp::{dot_stuff, SmtpClient, SmtpConfig, SmtpTransport, DEFAULT_TIMEOUT};
 pub use template::{
     render_change_email, render_feedback, render_invite_to_organization, render_invite_to_team,
-    render_password_changed, render_password_recovery, render_register, ChangeEmailEmail,
-    FeedbackEmail, InviteOrganizationEmail, InviteTeamEmail, PasswordChangedEmail,
-    PasswordRecoveryEmail, RegisterEmail, RenderedEmail,
+    render_password_changed, render_password_recovery, render_register, render_renewal_notice,
+    ChangeEmailEmail, FeedbackEmail, InviteOrganizationEmail, InviteTeamEmail,
+    PasswordChangedEmail, PasswordRecoveryEmail, RegisterEmail, RenderedEmail, RenewalNoticeEmail,
 };

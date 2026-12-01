@@ -1621,6 +1621,9 @@ M136 补了 `remove-from-organization`：按摘要团队算出待删/待移交/�
 移交组用 `reassign_target` 选接手人，再把 `leave-organization` 的执行段
 抽成共用计划复用；最后向被移除用户发 `:user-organization-change`。
 下一步接续费邮件与组织 SSO 那批写命令。
+M137 补了 `send-renewal-email`：格式化金额、按 null/显式姓名决定
+抬头，渲染 `renewal-notice` 并写 `sendmail` 任务；模板引擎补了
+`for` 单块展开与 `empty?` 过滤。下一步接组织 SSO 检查那批写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

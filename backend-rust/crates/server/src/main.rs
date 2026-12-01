@@ -689,6 +689,7 @@ fn register_nitrate_commands(
     .with_invitations(Arc::new(PgTeamStore::new(database.clone())))
     .with_organization_invites(Arc::new(PgTeamStore::new(database.clone())), token)
     .with_reassign(Arc::new(PgTeamStore::new(database.clone())))
+    .with_renewal(Arc::new(PgTeamStore::new(database.clone())))
     .with_team_details(Arc::new(PgTeamStore::new(database.clone())))
     .with_notifier(notifier)
     .register(registry);
