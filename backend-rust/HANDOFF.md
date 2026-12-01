@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.293 为 M197（描边填充清洗与阴影颜色）；§7.292 为 M196（附件、touched 与旧文本填充迁移） |
+| 最新记录 | §7.294 为 M198（组 token、库颜色与组件对象）；§7.293 为 M197（描边填充清洗与阴影颜色） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -278,6 +278,8 @@
 | 阶段 B（M196） | **M196 ✅（2026-12-02）**：附件、touched 与旧文本填充迁移。新增 `legacy-53`（复用单位矩阵）、`legacy-59`（touched 字符串转关键字）、`legacy-65`（plugin-data 去 nil）、`legacy-66`（`rx` 复制到 r1–r4）、`legacy-67`（shadow 反转）、`0006`（旧文本扁平 fill 收进 `:fills`）。`file_migrations` 50 条通过；记录见 `rewrite.md` §7.292。已实现 39/86 条迁移，已知偏差：`0006` 在无填充时不补 nil `:fills` |
 
 | 阶段 B（M197） | **M197 ✅（2026-12-02）**：描边填充清洗与阴影颜色。新增 `0013-clear-invalid-strokes-and-fills`（白名单、嵌套 fill 展开、文本 content/position-data 同步清洗）、`0015-clean-shadow-color`（颜色键收敛、`:id`/`:file-id` 转引用并过滤无效阴影）、`legacy-54`（阴影颜色去 nil）、`0015-fix-text-attrs-blank-strings`（空白字体属性回默认）。`file_migrations` 54 条通过；记录见 `rewrite.md` §7.293。已实现 43/86 条迁移，已知偏差：手写检查替代 malli json 解码 |
+
+| 阶段 B（M198） | **M198 ✅（2026-12-02）**：组 token、库颜色与组件对象。新增 `0001`（组去 applied-tokens）、`0008`（库颜色白名单与 nil opacity）、`0009`（删无效库颜色）、`0018`（按删除标记增删组件 `:objects`）。`file_migrations` 58 条通过；记录见 `rewrite.md` §7.294。已实现 47/86 条迁移，已知偏差：库颜色 name/path 用非空字符串近似 `::sm/text` |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

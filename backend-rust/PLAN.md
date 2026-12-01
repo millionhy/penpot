@@ -1896,7 +1896,13 @@ plugin-data nil、`legacy-66` 把 `rx` 复制到四角、`legacy-67`
 `file_migrations` 54 条测试通过；fmt 与 clippy
 （`-p rpc -p pg --all-targets`）通过。已实现 43/86 条迁移。
 已知偏差：手写检查替代 malli json 解码，渐变 stops 数量上限未限，
-其余 43 条变换未移植。下一步 M198：路径内容与组件清理。
+其余 43 条变换未移植。M198 补组 token、库颜色与组件对象：
+`0001` 去组上的 applied-tokens，`0008` 清洗库颜色键与 nil
+opacity，`0009` 删无效库颜色，`0018` 按删除标记增删组件
+`:objects`。`file_migrations` 58 条测试通过；fmt 与 clippy
+（`-p rpc -p pg --all-targets`）通过。已实现 47/86 条迁移。
+已知偏差：库颜色 name/path 用非空字符串近似 `::sm/text`，
+其余 39 条变换未移植。下一步 M199：路径内容与位置数据。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

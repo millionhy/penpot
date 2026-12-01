@@ -52,9 +52,12 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-65",
     "legacy-66",
     "legacy-67",
+    "0001-remove-tokens-from-groups",
     "0002-normalize-bool-content-v2",
     "0005-deprecate-image-type",
     "0006-fix-old-texts-fills",
+    "0008-fix-library-colors-v4",
+    "0009-clean-library-colors",
     "0011-fix-invalid-text-touched-flags",
     "0013-fix-component-path",
     "0013-clear-invalid-strokes-and-fills",
@@ -62,6 +65,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "0015-fix-text-attrs-blank-strings",
     "0015-clean-shadow-color",
     "0017-fix-layout-flex-dir",
+    "0018-remove-unneeded-objects-from-components",
     "0021-fix-shape-svg-attrs",
     "0023-repair-token-themes-with-inexistent-sets",
     "0024b-fix-stroke-cap-placement",
@@ -231,8 +235,19 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }
         "legacy-66" => update_containers(data, |shape| Ok(copy_radius_from_rx(shape))),
         "legacy-67" => update_containers(data, |shape| Ok(reverse_shadows(shape))),
+        "0001-remove-tokens-from-groups" => update_pages(data, |page| {
+            update_objects(page, |shape| Ok(remove_tokens_from_groups(shape)))
+        }),
         "0006-fix-old-texts-fills" => {
             update_containers(data, |shape| Ok(migrate_old_text_fills(shape)))
+        }
+        "0008-fix-library-colors-v4" => {
+            fix_library_colors(data);
+            Ok(())
+        }
+        "0009-clean-library-colors" => {
+            clean_library_colors(data);
+            Ok(())
         }
         "0002-normalize-bool-content-v2" => {
             update_containers(data, |shape| Ok(normalize_bool_content(shape)))
@@ -275,6 +290,10 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             update_containers(data, |shape| Ok(clean_shadow_colors(shape)))
         }
         "0017-fix-layout-flex-dir" => update_containers(data, |shape| Ok(fix_flex_dir(shape))),
+        "0018-remove-unneeded-objects-from-components" => {
+            fix_component_objects(data);
+            Ok(())
+        }
         "0021-fix-shape-svg-attrs" => update_containers(data, |shape| Ok(fix_svg_attrs(shape))),
         "0023-repair-token-themes-with-inexistent-sets" => {
             if let Some(tokens) = data.get_kw("tokens-lib").cloned() {
@@ -1724,6 +1743,158 @@ fn fix_blank_text_node(node: &Value) -> Value {
         }
     }
     out
+}
+
+/// 0001: groups no longer keep applied tokens.
+fn remove_tokens_from_groups(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("group") {
+        return shape.clone();
+    }
+    let Some(applied) = shape.get_kw("applied-tokens") else {
+        return shape.clone();
+    };
+    let mut out = shape.clone();
+    if applied.get_kw("fill").is_some() {
+        set_key(&mut out, "fills", Value::List(Vec::new()));
+    }
+    remove_key(&mut out, "applied-tokens");
+    out
+}
+
+const LIBRARY_COLOR_ATTRS: [&str; 9] = [
+    "id",
+    "name",
+    "path",
+    "opacity",
+    "modified-at",
+    "plugin-data",
+    "color",
+    "gradient",
+    "image",
+];
+
+/// 0008: library colors lose unknown keys and a nil opacity becomes 1.
+fn fix_library_colors(data: &mut Value) {
+    let Some(colors) = data.get_kw("colors").cloned() else {
+        return;
+    };
+    if !colors.is_map() {
+        return;
+    }
+    set_key(
+        data,
+        "colors",
+        map_values_infallible(&colors, clear_library_color),
+    );
+}
+
+fn clear_library_color(color: &Value) -> Value {
+    let Some(map) = color.as_map() else {
+        return color.clone();
+    };
+    let mut out = select_keys(map, &LIBRARY_COLOR_ATTRS);
+    if matches!(map.get_kw("opacity"), Some(Value::Nil)) {
+        out.insert(Value::kw("opacity"), Value::Integer(1));
+    }
+    drop_nil_entries(&Value::Map(out))
+}
+
+/// 0009: drop library colors the schema rejects.
+fn clean_library_colors(data: &mut Value) {
+    let Some(colors) = data.get_kw("colors").cloned() else {
+        return;
+    };
+    let Some(map) = colors.as_map() else {
+        return;
+    };
+    let mut out = Map::new();
+    for (key, color) in map.iter() {
+        if valid_library_color(color) {
+            out.insert(key.clone(), color.clone());
+        }
+    }
+    set_key(data, "colors", rebuild_like(&colors, out));
+}
+
+fn valid_library_color(color: &Value) -> bool {
+    let Some(map) = color.as_map() else {
+        return false;
+    };
+    if !keys_within(map, &LIBRARY_COLOR_ATTRS) {
+        return false;
+    }
+    if map.get_kw("id").and_then(Value::as_uuid).is_none() {
+        return false;
+    }
+    match map.get_kw("name").and_then(Value::as_str) {
+        Some(name) if !name.trim().is_empty() => {}
+        _ => return false,
+    }
+    if let Some(path) = map.get_kw("path") {
+        if path.as_str().is_none() {
+            return false;
+        }
+    }
+    if let Some(opacity) = map.get_kw("opacity") {
+        if !is_number_between(opacity, 0.0, 1.0) {
+            return false;
+        }
+    }
+    if let Some(modified) = map.get_kw("modified-at") {
+        if !matches!(modified, Value::Instant(_) | Value::VerboseInstant(_)) {
+            return false;
+        }
+    }
+    if let Some(plugin) = map.get_kw("plugin-data") {
+        if plugin.as_map().is_none() {
+            return false;
+        }
+    }
+    let paints = ["color", "gradient", "image"]
+        .iter()
+        .filter(|key| map.get_kw(key).is_some())
+        .count();
+    if paints != 1 {
+        return false;
+    }
+    if let Some(color) = map.get_kw("color") {
+        if !is_hex_color(color) {
+            return false;
+        }
+    }
+    if let Some(gradient) = map.get_kw("gradient") {
+        if !valid_gradient(gradient) {
+            return false;
+        }
+    }
+    if let Some(image) = map.get_kw("image") {
+        if !valid_image(image) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 0018: deleted components keep `:objects`, live ones drop it.
+fn fix_component_objects(data: &mut Value) {
+    let Some(components) = data.get_kw("components").cloned() else {
+        return;
+    };
+    if !components.is_map() {
+        return;
+    }
+    let updated = map_values_infallible(&components, |component| {
+        if truthy(component.get_kw("deleted")) {
+            if component.get_kw("objects").is_none() {
+                return with_key(component, "objects", Value::Map(Map::new()));
+            }
+            return component.clone();
+        }
+        let mut out = component.clone();
+        remove_key(&mut out, "objects");
+        out
+    });
+    set_key(data, "components", updated);
 }
 
 /// legacy-41: shapes with a selrect but missing geometry copy it back.
@@ -4410,5 +4581,140 @@ mod tests {
             span.get_kw("font-weight").and_then(Value::as_str),
             Some("700")
         );
+    }
+
+    #[test]
+    fn groups_lose_applied_tokens_and_fill() {
+        let group = Value::map([
+            (Value::kw("type"), Value::kw("group")),
+            (
+                Value::kw("applied-tokens"),
+                Value::map([(Value::kw("fill"), Value::str("token"))]),
+            ),
+            (
+                Value::kw("fills"),
+                Value::List(vec![Value::map([(
+                    Value::kw("fill-color"),
+                    Value::str("#000000"),
+                )])]),
+            ),
+        ]);
+        let group = remove_tokens_from_groups(&group);
+        assert!(group.get_kw("applied-tokens").is_none());
+        assert_eq!(group.get_kw("fills"), Some(&Value::List(Vec::new())));
+
+        let stroke_only = Value::map([
+            (Value::kw("type"), Value::kw("group")),
+            (
+                Value::kw("applied-tokens"),
+                Value::map([(Value::kw("stroke"), Value::str("token"))]),
+            ),
+        ]);
+        let stroke_only = remove_tokens_from_groups(&stroke_only);
+        assert!(stroke_only.get_kw("fills").is_none());
+        assert!(stroke_only.get_kw("applied-tokens").is_none());
+
+        let rect = Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("applied-tokens"), Value::Map(Map::new())),
+        ]);
+        assert_eq!(remove_tokens_from_groups(&rect), rect);
+    }
+
+    #[test]
+    fn library_color_cleanup_drops_unknown_keys() {
+        let mut data = Value::map([(
+            Value::kw("colors"),
+            Value::map([(
+                Value::Uuid(Uuid::from_u128(1)),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+                    (Value::kw("name"), Value::str("Brand")),
+                    (Value::kw("opacity"), Value::Nil),
+                    (Value::kw("color"), Value::str("#123456")),
+                    (Value::kw("junk"), Value::str("drop")),
+                ]),
+            )]),
+        )]);
+        fix_library_colors(&mut data);
+        let color = data
+            .get_kw("colors")
+            .and_then(|colors| colors.get(&Value::Uuid(Uuid::from_u128(1))))
+            .expect("color");
+        assert!(color.get_kw("junk").is_none());
+        assert_eq!(color.get_kw("opacity"), Some(&Value::Integer(1)));
+        assert_eq!(
+            color.get_kw("color").and_then(Value::as_str),
+            Some("#123456")
+        );
+    }
+
+    #[test]
+    fn invalid_library_colors_are_dropped() {
+        let mut data = Value::map([(
+            Value::kw("colors"),
+            Value::map([
+                (
+                    Value::Uuid(Uuid::from_u128(1)),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+                        (Value::kw("name"), Value::str("Brand")),
+                        (Value::kw("color"), Value::str("#123456")),
+                    ]),
+                ),
+                (
+                    Value::Uuid(Uuid::from_u128(2)),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
+                        (Value::kw("name"), Value::str("Both")),
+                        (Value::kw("color"), Value::str("#123456")),
+                        (Value::kw("gradient"), gradient_value()),
+                    ]),
+                ),
+                (
+                    Value::Uuid(Uuid::from_u128(3)),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(3))),
+                        (Value::kw("color"), Value::str("#123456")),
+                    ]),
+                ),
+            ]),
+        )]);
+        clean_library_colors(&mut data);
+        let Some(colors) = data.get_kw("colors").and_then(Value::as_map) else {
+            panic!("colors")
+        };
+        assert_eq!(colors.len(), 1);
+        assert!(colors.get(&Value::Uuid(Uuid::from_u128(1))).is_some());
+    }
+
+    #[test]
+    fn component_objects_follow_the_deleted_flag() {
+        let mut data = Value::map([(
+            Value::kw("components"),
+            Value::map([
+                (
+                    Value::Uuid(Uuid::from_u128(1)),
+                    Value::map([(Value::kw("deleted"), Value::Bool(true))]),
+                ),
+                (
+                    Value::Uuid(Uuid::from_u128(2)),
+                    Value::map([
+                        (Value::kw("deleted"), Value::Bool(false)),
+                        (Value::kw("objects"), Value::Map(Map::new())),
+                    ]),
+                ),
+            ]),
+        )]);
+        fix_component_objects(&mut data);
+        let components = data.get_kw("components").expect("components");
+        let deleted = components
+            .get(&Value::Uuid(Uuid::from_u128(1)))
+            .expect("deleted");
+        assert!(deleted.get_kw("objects").is_some());
+        let live = components
+            .get(&Value::Uuid(Uuid::from_u128(2)))
+            .expect("live");
+        assert!(live.get_kw("objects").is_none());
     }
 }

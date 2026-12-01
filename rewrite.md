@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.294 本轮（2026-12-02，第二百九十三批：backend-rust M198 组 token、库颜色与组件对象）
+
+- 目标：继续补组件与库数据的清洗变换。
+- 新增 `0001-remove-tokens-from-groups`（组 shape 去掉
+  `applied-tokens`，含 fill 时清空 fills）、
+  `0008-fix-library-colors-v4`（库颜色只留白名单键，nil opacity
+  回 1）、`0009-clean-library-colors`（按库颜色 schema 删无效
+  行）、`0018-remove-unneeded-objects-from-components`（删除的
+  组件补空 `:objects`，存活组件去掉 `:objects`）。
+- 新增库颜色校验器与 `clear_library_color` 助手。
+- 测试：`file_migrations` 58 条通过；`rpc` 全量通过；fmt 与 clippy
+  （`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已实现 47/86 条迁移。
+- 已知偏差：库颜色 name/path 用非空字符串近似 `::sm/text`；
+  modified-at 只接受 transit instant 两种变体；其余 39 条变换
+  未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.293 本轮（2026-12-02，第二百九十二批：backend-rust M197 描边填充清洗与阴影颜色）
 
 - 目标：按当前 schema 清洗旧描边、填充与阴影数据，并修空白文本属性。
