@@ -66,6 +66,12 @@ pub struct MediaDocument {
     pub id: Uuid,
     pub media_id: Uuid,
     pub thumbnail_id: Option<Uuid>,
+    pub name: String,
+    pub width: i64,
+    pub height: i64,
+    pub mtype: String,
+    /// `created-at` when the document carries one.
+    pub created_at_ms: Option<i64>,
     pub path: String,
 }
 
@@ -250,10 +256,21 @@ fn read_media(
         let media_id = doc_uuid(&object, &["mediaId", "media-id"], &entry.path)?;
         let thumbnail_id =
             optional_doc_uuid(&object, &["thumbnailId", "thumbnail-id"], &entry.path)?;
+        let name = doc_string(&object, &["name"], &entry.path)?.to_owned();
+        let width = doc_i64(&object, &["width"], &entry.path)?;
+        let height = doc_i64(&object, &["height"], &entry.path)?;
+        let mtype = doc_string(&object, &["mtype"], &entry.path)?.to_owned();
+        let created_at_ms =
+            optional_timestamp_value(&object, &["createdAt", "created-at"], &entry.path)?;
         result.push(MediaDocument {
             id,
             media_id,
             thumbnail_id,
+            name,
+            width,
+            height,
+            mtype,
+            created_at_ms,
             path: entry.path.clone(),
         });
     }
@@ -498,6 +515,17 @@ fn optional_doc_string<'a>(
         }
     }
     Ok(None)
+}
+
+fn optional_timestamp_value(
+    object: &serde_json::Map<String, Json>,
+    keys: &[&'static str],
+    path: &str,
+) -> Result<Option<i64>, ImportError> {
+    crate::document::optional_timestamp(object, keys).map_err(|error| ImportError::Document {
+        path: path.to_owned(),
+        error,
+    })
 }
 
 #[cfg(test)]

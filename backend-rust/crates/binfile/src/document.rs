@@ -194,7 +194,7 @@ pub(crate) fn optional_i64(
 
 /// Instants arrive as RFC 3339 strings; whole millisecond numbers are also
 /// accepted for documents written by older tools.
-fn optional_timestamp(
+pub(crate) fn optional_timestamp(
     object: &serde_json::Map<String, Json>,
     keys: &[&'static str],
 ) -> Result<Option<i64>, DocumentError> {

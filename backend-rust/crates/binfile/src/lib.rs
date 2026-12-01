@@ -14,6 +14,7 @@ pub mod json;
 pub mod layout;
 pub mod manifest;
 pub mod media;
+pub mod rows;
 pub mod shape;
 
 pub use archive::{
@@ -41,4 +42,5 @@ pub use manifest::{
     MANIFEST_KIND,
 };
 pub use media::{mtype_extension, storage_object_json, thumbnail_json, MediaEntry};
+pub use rows::{media_rows, thumbnail_rows, MediaRowPlan, ThumbnailRowPlan};
 pub use shape::{ShapeDoc, ROOT_SHAPE_ID};

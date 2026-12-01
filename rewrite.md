@@ -6031,6 +6031,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.258 本轮（2026-12-01，第二百五十七批：backend-rust M160 媒体与缩略图行计划）
+
+- 目标：把 `v3.clj/import-file` 的媒体行与对象缩略图行算成可执行计划，
+  存储 id 全部换成上传结果。
+- 实现：`crates/binfile::rows` 提供 `MediaRowPlan`/`ThumbnailRowPlan`、
+  `media_rows` 与 `thumbnail_rows`。媒体文档现在带 `name`/`width`/
+  `height`/`mtype` 与可选 `created-at`（缺省导入时间戳），行内 id、
+  media-id 与 thumbnail-id 走 `object_remap` 的结果；缩略图 `object-id`
+  按 `<file>/<page>/<frame>/<tag>` 拼。
+- 测试：4 条（媒体行与时间默认、去重后的 id 映射、缩略图 object-id、
+  引用缺映射报错）；`cargo test -p binfile` 78 passed；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：只出计划，不写库；媒体行的 `is-local` 由插入层补；
+  `file-tagged-object-thumbnail` 的冲突策略未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.257 本轮（2026-12-01，第二百五十六批：backend-rust M159 导入对象校验与 id 映射）
 
 - 目标：补齐 `v3.clj/import-storage-objects` 写库前的两道关：hash 校验与
