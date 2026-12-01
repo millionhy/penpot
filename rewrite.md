@@ -6031,6 +6031,37 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.221 本轮（2026-12-01，第二百二十批：backend-rust M123 管理端摘要读）
+
+- 目标：补管理端第二批只读命令：`get-penpot-version`、
+  `get-teams-summary`、`get-managed-profiles`、
+  `get-organization-member-team-counts`。
+- 版本：新增 `config::Version::parse`，按 `app.common.version/parse` 的
+  正则形状拆出 `full/branch/base/main/major/minor/patch/modifier/commit/
+  commit-hash`；`%…%` 与 `develop` 都回 develop 形状。取值顺序是
+  `PENPOT_VERSION` → 工作目录 `version.txt` → `develop`（Clojure 读
+  classpath 的 `version.txt`，Rust 侧换成这两个来源）。
+- 行为：`get-teams-summary` 需会话，`ids` 收单个 uuid 或 uuid 列表；
+  空列表直接回 `{teams [], num-files 0}`，否则回团队
+  `{id,name,is-default}` 与这些团队下未删除文件的合计。
+  `get-managed-profiles` 需会话，回调用者作为 owner 的非默认团队里的
+  其他成员 `{id,name,email}`。`get-organization-member-team-counts`
+  公开，按给定团队统计每个成员所属的非默认团队数，空输入回 `[]`。
+- 公共件：新增 `ManagementStore` 四条读（团队摘要、文件合计、可管理
+  资料、组织成员团队数），由 `PgProfileStore` 实现；SQL 逐字对应
+  `sql:get-teams-summary`、`sql:get-files-count`、
+  `sql:get-managed-profiles`、`sql:get-organization-member-team-counts`。
+- 测试：rpc 路由新增 6 条（版本字段、单 id 摘要、空列表跳库、无会话
+  401、可管理资料、公开计数）+ config 5 条版本解析 + pg 1 条
+  `#[ignore]` live；workspace 1221 passed + 79 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：`get-teams-summary` 的团队顺序依赖数据库返回顺序（Clojure
+  同样不排序）；`version.txt` 读取路径与 Clojure 的 classpath 不同；未跑
+  live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.220 本轮（2026-12-01，第二百一十九批：backend-rust M122 管理端起步）
 
 - 目标：打通 `/api/management/methods` 的入口，并补管理端前四条只读命令：

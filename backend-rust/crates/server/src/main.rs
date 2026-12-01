@@ -509,12 +509,20 @@ fn register_management_commands(
     registry: &mut Registry,
     config: &Config,
     flags: &config::FlagSet,
-    profiles: Arc<dyn rpc::commands::auth::ProfileStore>,
+    profiles: Arc<PgProfileStore>,
 ) {
     if !flags.contains("admin-console") {
         return;
     }
-    ManagementCommands::new(profiles, config.public_uri(), flags.clone()).register(registry);
+    let profile_store: Arc<dyn rpc::commands::auth::ProfileStore> = profiles.clone();
+    let management_store: Arc<dyn rpc::commands::management::ManagementStore> = profiles;
+    ManagementCommands::new(
+        profile_store,
+        management_store,
+        config.public_uri(),
+        flags.clone(),
+    )
+    .register(registry);
 }
 
 /// `app.setup/shared-keys`: the configured key wins; otherwise derive it

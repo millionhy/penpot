@@ -1570,6 +1570,12 @@ M122 补了管理端入口与四条只读命令：`authenticate`、`get-profile-
 `PENPOT_SECRET_KEY` 经 HKDF-BLAKE2b-512 派生；管理端命名空间只在
 `admin-console` flag 打开时注册。下一步继续 `app.rpc.management.nitrate`
 剩下的 23 条（团队摘要、邀请、通知与 SSO 校验）。
+M123 补了 `get-penpot-version`、`get-teams-summary`、
+`get-managed-profiles` 与 `get-organization-member-team-counts`：版本由
+`config::Version::parse` 拆字段（`PENPOT_VERSION` → `version.txt` →
+`develop`），团队摘要把文件的合计与团队行一起回，可管理资料和组织成员
+团队数走 `ManagementStore` 四条读（`PgProfileStore` 实现）。下一步继续
+邀请、通知与 SSO 校验那批管理端写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

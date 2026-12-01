@@ -6,7 +6,7 @@
 //! payloads.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
@@ -16,7 +16,9 @@ use http_body_util::BodyExt;
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
-use rpc::commands::management::ManagementCommands;
+use rpc::commands::management::{
+    ManagedProfile, ManagementCommands, ManagementStore, MemberTeamCount, TeamSummary,
+};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -108,11 +110,79 @@ fn flags(air_gapped: bool) -> FlagSet {
     flags
 }
 
-fn app(air_gapped: bool) -> Router {
+const TEAM: Uuid = Uuid::from_u128(10);
+const OTHER_PROFILE: Uuid = Uuid::from_u128(11);
+
+struct Store {
+    calls: Mutex<Vec<String>>,
+}
+
+impl Store {
+    fn new() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl ManagementStore for Store {
+    async fn teams_summary(&self, ids: &[Uuid]) -> Result<Vec<TeamSummary>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("teams-summary:{}", ids.len()));
+        Ok(vec![TeamSummary {
+            id: ids[0],
+            name: "Design Team".to_owned(),
+            is_default: false,
+        }])
+    }
+
+    async fn teams_files_count(&self, ids: &[Uuid]) -> Result<i64, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("files-count:{}", ids.len()));
+        Ok(7)
+    }
+
+    async fn managed_profiles(&self, profile_id: Uuid) -> Result<Vec<ManagedProfile>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("managed:{profile_id}"));
+        Ok(vec![ManagedProfile {
+            id: OTHER_PROFILE,
+            name: "Other User".to_owned(),
+            email: "other@example.com".to_owned(),
+        }])
+    }
+
+    async fn organization_member_team_counts(
+        &self,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<MemberTeamCount>, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("counts:{}", team_ids.len()));
+        Ok(vec![MemberTeamCount {
+            profile_id: OTHER_PROFILE,
+            team_count: 2,
+        }])
+    }
+}
+
+fn app(air_gapped: bool) -> (Router, Arc<Store>) {
     app_with_shared_key(Some(SHARED_KEY), air_gapped)
 }
 
-fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> Router {
+fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> (Router, Arc<Store>) {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -125,8 +195,10 @@ fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> Router {
         lockout: None,
     }
     .register(&mut registry);
+    let store = Arc::new(Store::new());
     ManagementCommands::new(
         Arc::new(Profiles),
+        store.clone(),
         "http://penpot.example",
         flags(air_gapped),
     )
@@ -139,7 +211,7 @@ fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> Router {
     if let Some(key) = shared_key {
         state = state.with_shared_key("admin-console", key);
     }
-    build_router(state)
+    (build_router(state), store)
 }
 
 fn request(
@@ -219,7 +291,7 @@ fn code(value: &Value) -> Option<&str> {
 
 #[tokio::test]
 async fn authenticate_returns_the_profile_summary_with_theme_and_lang() {
-    let router = app(false);
+    let (router, _store) = app(false);
     let cookie = login_cookie(&router).await;
     let response = send(
         &router,
@@ -252,7 +324,7 @@ async fn authenticate_returns_the_profile_summary_with_theme_and_lang() {
 
 #[tokio::test]
 async fn authenticate_requires_a_session() {
-    let router = app(false);
+    let (router, _store) = app(false);
     let response = send(
         &router,
         request(
@@ -271,7 +343,7 @@ async fn authenticate_requires_a_session() {
 
 #[tokio::test]
 async fn management_route_rejects_a_missing_or_wrong_shared_key() {
-    let router = app(false);
+    let (router, _store) = app(false);
     let missing = send(
         &router,
         request(Method::GET, "get-air-gapped", None, None, None),
@@ -289,7 +361,7 @@ async fn management_route_rejects_a_missing_or_wrong_shared_key() {
 
 #[tokio::test]
 async fn get_profile_by_id_reads_the_row_behind_the_shared_key() {
-    let router = app(false);
+    let (router, _store) = app(false);
     let cookie = login_cookie(&router).await;
     let response = send(
         &router,
@@ -314,7 +386,7 @@ async fn get_profile_by_id_reads_the_row_behind_the_shared_key() {
 
 #[tokio::test]
 async fn get_profile_by_email_reports_a_missing_profile() {
-    let router = app(false);
+    let (router, _store) = app(false);
     let cookie = login_cookie(&router).await;
     let response = send(
         &router,
@@ -338,17 +410,181 @@ async fn get_profile_by_email_reports_a_missing_profile() {
 
 #[tokio::test]
 async fn get_air_gapped_reflects_the_flag() {
-    let on = send(&app(true), get("get-air-gapped", None)).await;
+    let (on_app, _on_store) = app(true);
+    let on = send(&on_app, get("get-air-gapped", None)).await;
     assert_eq!(on.status(), StatusCode::OK);
     assert_eq!(
         body(on).await.get_kw("air-gapped"),
         Some(&Value::Bool(true))
     );
 
-    let off = send(&app(false), get("get-air-gapped", None)).await;
+    let (off_app, _off_store) = app(false);
+    let off = send(&off_app, get("get-air-gapped", None)).await;
     assert_eq!(off.status(), StatusCode::OK);
     assert_eq!(
         body(off).await.get_kw("air-gapped"),
         Some(&Value::Bool(false))
     );
+}
+
+#[tokio::test]
+async fn get_penpot_version_reports_the_release_fields() {
+    let (router, _store) = app(false);
+    let response = send(&router, get("get-penpot-version", None)).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    let version = body.get_kw("version").expect("version map");
+    for field in [
+        "full",
+        "branch",
+        "base",
+        "main",
+        "major",
+        "minor",
+        "patch",
+        "modifier",
+        "commit",
+        "commit-hash",
+    ] {
+        assert!(
+            version.get_kw(field).is_some(),
+            "missing version field {field}"
+        );
+    }
+    assert!(version.get_kw("full").and_then(Value::as_str).is_some());
+}
+
+#[tokio::test]
+async fn get_teams_summary_accepts_one_id() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "get-teams-summary",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(Value::map([(Value::kw("ids"), Value::Uuid(TEAM))])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    let teams = body
+        .get_kw("teams")
+        .and_then(Value::items)
+        .expect("teams list");
+    assert_eq!(teams.len(), 1);
+    assert_eq!(
+        teams[0].get_kw("name").and_then(Value::as_str),
+        Some("Design Team")
+    );
+    assert_eq!(teams[0].get_kw("is-default"), Some(&Value::Bool(false)));
+    assert_eq!(body.get_kw("num-files"), Some(&Value::Integer(7)));
+    assert_eq!(
+        store.calls(),
+        vec!["teams-summary:1".to_owned(), "files-count:1".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn get_teams_summary_with_an_empty_list_skips_the_store() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "get-teams-summary",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(Value::map([(Value::kw("ids"), Value::List(Vec::new()))])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("teams")
+            .and_then(Value::items)
+            .map(|items| items.len()),
+        Some(0)
+    );
+    assert_eq!(body.get_kw("num-files"), Some(&Value::Integer(0)));
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn get_teams_summary_requires_a_session() {
+    let (router, _store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "get-teams-summary",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([(Value::kw("ids"), Value::Uuid(TEAM))])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn get_managed_profiles_lists_the_callers_team_members() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "get-managed-profiles",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(Value::map([])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    let rows = body.items().expect("profile list");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].get_kw("email").and_then(Value::as_str),
+        Some("other@example.com")
+    );
+    assert_eq!(store.calls(), vec![format!("managed:{PROFILE}")]);
+}
+
+#[tokio::test]
+async fn get_organization_member_team_counts_is_public() {
+    let (router, store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "get-organization-member-team-counts",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([(
+                Value::kw("team-ids"),
+                Value::List(vec![Value::Uuid(TEAM)]),
+            )])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    let rows = body.items().expect("count list");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get_kw("team-count"), Some(&Value::Integer(2)));
+    assert_eq!(store.calls(), vec!["counts:1".to_owned()]);
 }

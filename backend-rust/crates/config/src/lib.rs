@@ -22,6 +22,7 @@ mod duration;
 mod features;
 mod flags;
 mod keys;
+mod version;
 
 pub use duration::{parse_duration, DurationError};
 pub use features::{
@@ -30,6 +31,7 @@ pub use features::{
 };
 pub use flags::{FlagSet, ALL_FLAGS, DEFAULT_FLAGS};
 pub use keys::{key_status, KeyStatus, PENDING_KEYS};
+pub use version::{release_version, Version};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;

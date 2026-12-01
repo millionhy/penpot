@@ -1,4 +1,4 @@
-//! Management API reads (M122).
+//! Management API reads (M122, M123).
 //!
 //! Ports the first read commands of `app.rpc.management.nitrate`:
 //! `authenticate`, `get-profile-by-id`, `get-profile-by-email` and
@@ -14,9 +14,11 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use config::FlagSet;
 use errors::Cause;
 use transit::{Map, Value};
+use uuid::Uuid;
 
 use super::authentication_required;
 use crate::commands::auth::{AuthProfile, ProfileStore};
@@ -28,10 +30,53 @@ use crate::response::CommandResult;
 /// `get-air-gapped` reads this dynamic flag.
 const AIR_GAPPED_FLAG: &str = "air-gapped-conf";
 
+/// One `sql:get-teams-summary` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// One `sql:get-managed-profiles` row (`schema:basic-profile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedProfile {
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+}
+
+/// One `sql:get-organization-member-team-counts` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberTeamCount {
+    pub profile_id: Uuid,
+    pub team_count: i64,
+}
+
+/// The team and profile reads of `app.rpc.management.nitrate`.
+#[async_trait]
+pub trait ManagementStore: Send + Sync {
+    /// `sql:get-teams-summary`.
+    async fn teams_summary(&self, ids: &[Uuid]) -> Result<Vec<TeamSummary>, Cause>;
+
+    /// `sql:get-files-count`: one total across every team in `ids`.
+    async fn teams_files_count(&self, ids: &[Uuid]) -> Result<i64, Cause>;
+
+    /// `sql:get-managed-profiles`.
+    async fn managed_profiles(&self, profile_id: Uuid) -> Result<Vec<ManagedProfile>, Cause>;
+
+    /// `sql:get-organization-member-team-counts`.
+    async fn organization_member_team_counts(
+        &self,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<MemberTeamCount>, Cause>;
+}
+
 /// The management reads that do not touch Nitrate.
 #[derive(Clone)]
 pub struct ManagementCommands {
     profiles: Arc<dyn ProfileStore>,
+    store: Arc<dyn ManagementStore>,
     public_uri: String,
     flags: FlagSet,
 }
@@ -40,11 +85,13 @@ impl ManagementCommands {
     #[must_use]
     pub fn new(
         profiles: Arc<dyn ProfileStore>,
+        store: Arc<dyn ManagementStore>,
         public_uri: impl Into<String>,
         flags: FlagSet,
     ) -> Self {
         Self {
             profiles,
+            store,
             public_uri: public_uri.into(),
             flags,
         }
@@ -96,6 +143,52 @@ impl ManagementCommands {
             })
             .public()
             .params(ParamSchema::new([])),
+        );
+
+        let version = config::release_version();
+        registry.register(
+            Command::new("get-penpot-version", move |_ctx| {
+                let version = version.clone();
+                Box::pin(async move {
+                    Ok(CommandResult::ok(Value::map([(
+                        Value::kw("version"),
+                        version_value(&version),
+                    )])))
+                })
+            })
+            .public()
+            .params(ParamSchema::new([])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-teams-summary", move |ctx| {
+                get_teams_summary(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([ParamSpec::required(
+                "ids",
+                ParamKind::Any,
+            )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-managed-profiles", move |ctx| {
+                get_managed_profiles(Arc::clone(&store), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
+
+        let store = Arc::clone(&self.store);
+        registry.register(
+            Command::new("get-organization-member-team-counts", move |ctx| {
+                get_organization_member_team_counts(Arc::clone(&store), ctx)
+            })
+            .public()
+            .params(ParamSchema::new([ParamSpec::required(
+                "team-ids",
+                ParamKind::Any,
+            )])),
         );
     }
 }
@@ -171,6 +264,105 @@ async fn read_profile(
         .read(profile_id)
         .await?
         .ok_or_else(|| profile_not_found("id", Value::Uuid(profile_id)))
+}
+
+fn get_teams_summary(store: Arc<dyn ManagementStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let ids = uuid_list(ctx.param("ids"));
+        if ids.is_empty() {
+            return Ok(CommandResult::ok(teams_summary_value(&[], 0)));
+        }
+        let teams = store.teams_summary(&ids).await?;
+        let num_files = store.teams_files_count(&ids).await?;
+        Ok(CommandResult::ok(teams_summary_value(&teams, num_files)))
+    })
+}
+
+fn get_managed_profiles(store: Arc<dyn ManagementStore>, ctx: CommandContext) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let profiles = store.managed_profiles(profile_id).await?;
+        let entries: Vec<Value> = profiles
+            .iter()
+            .map(|profile| {
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(profile.id)),
+                    (Value::kw("name"), Value::str(profile.name.clone())),
+                    (Value::kw("email"), Value::str(profile.email.clone())),
+                ])
+            })
+            .collect();
+        Ok(CommandResult::ok(Value::List(entries)))
+    })
+}
+
+fn get_organization_member_team_counts(
+    store: Arc<dyn ManagementStore>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let team_ids = uuid_list(ctx.param("team-ids"));
+        if team_ids.is_empty() {
+            return Ok(CommandResult::ok(Value::List(Vec::new())));
+        }
+        let counts = store.organization_member_team_counts(&team_ids).await?;
+        let entries: Vec<Value> = counts
+            .iter()
+            .map(|count| {
+                Value::map([
+                    (Value::kw("profile-id"), Value::Uuid(count.profile_id)),
+                    (Value::kw("team-count"), Value::Integer(count.team_count)),
+                ])
+            })
+            .collect();
+        Ok(CommandResult::ok(Value::List(entries)))
+    })
+}
+
+/// `(cond (uuid? ids) [ids] (and (vector? ids) (every? uuid? ids)) ids
+///        :else [])`.
+fn uuid_list(value: Option<&Value>) -> Vec<Uuid> {
+    match value {
+        Some(Value::Uuid(id)) => vec![*id],
+        Some(value) => value
+            .items()
+            .map(|items| items.into_iter().filter_map(Value::as_uuid).collect())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+fn teams_summary_value(teams: &[TeamSummary], num_files: i64) -> Value {
+    let teams: Vec<Value> = teams
+        .iter()
+        .map(|team| {
+            Value::map([
+                (Value::kw("id"), Value::Uuid(team.id)),
+                (Value::kw("name"), Value::str(team.name.clone())),
+                (Value::kw("is-default"), Value::Bool(team.is_default)),
+            ])
+        })
+        .collect();
+    Value::map([
+        (Value::kw("teams"), Value::List(teams)),
+        (Value::kw("num-files"), Value::Integer(num_files)),
+    ])
+}
+
+fn version_value(version: &config::Version) -> Value {
+    let field = |value: &Option<String>| value.clone().map_or(Value::Nil, Value::str);
+    Value::map([
+        (Value::kw("full"), field(&version.full)),
+        (Value::kw("branch"), field(&version.branch)),
+        (Value::kw("base"), field(&version.base)),
+        (Value::kw("main"), field(&version.main)),
+        (Value::kw("major"), field(&version.major)),
+        (Value::kw("minor"), field(&version.minor)),
+        (Value::kw("patch"), field(&version.patch)),
+        (Value::kw("modifier"), field(&version.modifier)),
+        (Value::kw("commit"), field(&version.commit)),
+        (Value::kw("commit-hash"), field(&version.commit_hash)),
+    ])
 }
 
 /// `profile-to-map` of `app.rpc.management.nitrate`.

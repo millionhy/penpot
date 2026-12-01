@@ -66,6 +66,7 @@ mod files;
 mod fonts;
 mod invitation;
 mod libraries;
+mod management;
 mod nitrate;
 mod objects_gc;
 mod offload;

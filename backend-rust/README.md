@@ -363,6 +363,15 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   theme/lang），未命中抛 `not-found/profile-not-found`；
   `get-air-gapped` 公开回 `{air-gapped bool}`。rpc 6 条 + session 1 条
   向量；workspace 1210 passed + 78 ignored。
+- M123 已有：管理端第二批只读命令。`get-penpot-version` 公开回
+  `{version {full,branch,base,main,major,minor,patch,modifier,commit,
+  commit-hash}}`，取值顺序 `PENPOT_VERSION` → `version.txt` → `develop`；
+  `get-teams-summary` 需会话，收单 id 或 id 列表，回团队摘要与文件合计；
+  `get-managed-profiles` 需会话，回可管理团队成员；公开的
+  `get-organization-member-team-counts` 回每人的非默认团队数。新增
+  `ManagementStore` 四条读与 `PgProfileStore` 实现。rpc 12 条 + config
+  5 条版本解析 + pg 1 条 `#[ignore]` live；workspace 1221 passed +
+  79 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

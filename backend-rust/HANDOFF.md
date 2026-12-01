@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.220 为 M122 管理端起步；§7.219 为 M121 团队加入组织 |
+| 最新记录 | §7.221 为 M123 管理端摘要读；§7.220 为 M122 管理端起步 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -182,6 +182,7 @@
 | 阶段 B（M120） | **M120 ✅（2026-12-01）**：`check-nitrate-sso`。参数可选 `team-id`/`organization-id`（至少一个）与必填 `url`；flag 关闭回 satisfied，团队不可读回 `{authorized true, reason no-team-access}`。打开时读 `api/organizations/<org>/sso` 或 `api/teams/<team>/sso`：无配置或未启用回 satisfied，活跃且 `http_session_v2.props[:sso]` 未过期也回 satisfied；缺 issuer 回 `{authorized false, redirect-uri null}`，否则 OIDC 发现 + 4 小时 state 签名 + 授权重定向。新增 `OrganizationSso`、`organization_sso`/`organization_sso_by_team`、`SsoSessionStore`（`PgSessionStore` 解 Transit JSONB）、`OidcDiscovery`/`HttpOidcDiscovery` 与 `NitrateCommands::with_sso`。rpc 路由 9 条 + 命令内 7 条单测 + pg 1 条 `#[ignore]` live；workspace 1188 passed + 77 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.218。已知偏差：未发 SSO 审计事件、发现请求无重试、`public-uri` 的 query/fragment 被丢弃、未跑真实 Nitrate/OIDC 与 live PG |
 | 阶段 B（M121） | **M121 ✅（2026-12-01）**：`add-team-to-organization`。参数 `team-id`/`organization-id`；要求团队 owner 且非默认团队、请求者是目标组织成员，flag 关闭回 `organization-does-not-exist`。打开时读团队当前组织与双方权限：目标 `create-teams` 与源 `move-teams`（`never`/`myOrganizations`/`always`）决定放行；随后为组织外的团队成员建 `Personal Projects` 默认团队并 `POST add-user`，再 `POST add-team`，最后按 `new-team-members` 删除不属于组织的待处理邀请，回 204。新增 `team_organization`/`set_team_organization`/`add_profile_to_organization`、`NitrateOrganizationStore` 与 `allows_create_team`/`allows_move_team_to`。rpc 路由 10 条 + 命令内 5 条单测 + pg 1 条 `#[ignore]` live；workspace 1203 passed + 78 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.219。已知偏差：未发团队变更 broadcast 与组织 SSO 通知邮件、成员初始化按人独立事务、未跑真实 Nitrate 与 live PG |
 | 阶段 B（M122） | **M122 ✅（2026-12-01）**：管理端入口 + 四条只读命令。`/api/management/methods` 的共享键门接上：显式 `admin-console-shared-key` 优先，否则由 `PENPOT_SECRET_KEY` 经 HKDF-BLAKE2b-512 派生并 base64；`admin-console` flag 关闭时不注册管理命令。命令为 `authenticate`（摘要 + theme/lang）、`get-profile-by-id`、`get-profile-by-email`（摘要，未命中 `not-found/profile-not-found`）、`get-air-gapped`（公开，`{air-gapped bool}`）。新增 `session::derive_bytes` 与 `ManagementCommands`。rpc 6 条 + session 1 条 HKDF 向量；workspace 1210 passed + 78 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.220。已知偏差：management 命名空间还剩 23 条、其余三条共享键未接、未跑 live Nitrate 与 live PG |
+| 阶段 B（M123） | **M123 ✅（2026-12-01）**：管理端第二批只读命令。`get-penpot-version`（公开，版本字段由 `config::Version::parse` 拆出，取 `PENPOT_VERSION` → `version.txt` → `develop`）；`get-teams-summary`（需会话，单 id 或列表，回团队摘要与文件合计，空列表跳库）；`get-managed-profiles`（需会话）；`get-organization-member-team-counts`（公开）。新增 `ManagementStore` 四条读，由 `PgProfileStore` 实现。rpc 12 条 + config 5 条版本解析 + pg 1 条 `#[ignore]` live；workspace 1221 passed + 79 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.221。已知偏差：团队顺序不排序、`version.txt` 路径与 classpath 不同、未跑 live PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
