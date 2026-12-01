@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M177 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273），M8 仍不交付；186 条 RPC 命令名均已注册，余项是 `update-file` 行为补齐（`:reg-objects`、迁移/校验/snapshot），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M178 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（迁移/校验/snapshot/媒体引用），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.274 本轮（2026-12-02，第二百七十三批：backend-rust M178 对象重组）
+
+- 目标：补上最后一个未分派的文件变更 `:reg-objects`，让 shape 增删改
+  后分组与布尔容器能重算几何。
+- 新模块 `crates/changes/src/reg_objects.rs`：从请求的 shape 出发收集
+  自身与全部父级，只保留 `:group`/`:bool`，按父级深度稳定排序，子级
+  先于父级刷新；页面走 `[:pages-index <id> :objects]`，组件走
+  `[:components <id> :objects]`；缺页、缺组件、缺对象静默跳过，
+  `:shapes` 非法回 `validation/invalid-change`。
+- 普通组复刻 `update-group-selrect`：子点经组逆变换回到基准坐标，
+  重建轴对齐框，再正变换回组坐标；空组不动；蒙版组复制首个子对象的
+  `selrect`/`points`/`x`/`y`/`width`/`height`/`flip-x`/`flip-y`。
+  导入 SVG 的 `svg-viewbox` 随新包围盒平移缩放。
+- 布尔组按子点重建包围盒。参考实现会先跑路径布尔引擎重写 `:content`；
+  该引擎尚未移植，本轮只重算几何，`:content` 保持不变。
+- 测试：changes 56 条（新增 5 条：嵌套组子先父后、蒙版组复制、
+  组件容器、空组与缺失目标、布尔包围盒）；workspace 1501 passed +
+  82 ignored；fmt 与 clippy（workspace，all targets，`-D warnings`）通过。
+- 结果：41 类 `process-change` 类型全部有分派；余项转为 `update-file`
+  的行为补齐（迁移/校验/自动 snapshot/媒体引用/审计与 storage 写后端）。
+- 已知偏差：布尔组的 `:content` 不重算。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

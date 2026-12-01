@@ -647,6 +647,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   子树、按新前缀重命名后代集合并改写主题引用。changes 51 条测试；
   workspace 1496 passed + 82 ignored。已知偏差：`:reg-objects`、
   `update-file` 迁移/snapshot/媒体引用/审计与 storage 写后端未接。
+- M178 已有：对象重组变更。`:reg-objects` 收集请求 shape 与父级链，
+  只刷新 `:group`/`:bool`，子级先于父级；普通组复刻
+  `update-group-selrect` 的逆变换、重建框与正变换，蒙版组复制首个子
+  对象几何，空组不动；页面与组件容器都支持。changes 56 条测试；
+  workspace 1501 passed + 82 ignored。41 类文件变更至此全部有分派。
+  已知偏差：布尔组只重算包围盒，路径布尔引擎未移植，`:content` 不变；
+  `update-file` 的迁移/校验/自动 snapshot/媒体引用/审计与 storage
+  写后端仍未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

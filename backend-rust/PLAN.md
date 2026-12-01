@@ -1750,6 +1750,12 @@ M177 补 token 集合路径变更：`:rename-token-set-group`、
 changes 51 条测试。下一步补 `:reg-objects`，再收 `update-file`
 的迁移、自动 snapshot、媒体引用修复、审计/webhook/climit 与
 storage 写后端。
+M178 补 `:reg-objects`：收集 shape 与父级链，只保留 `:group`/`:bool`，
+按深度子先父后刷新；普通组复刻 `update-group-selrect` 的逆变换、
+重建框与正变换，蒙版组复制首个子对象几何，空组不动；页面与组件
+容器均支持。changes 56 条测试。到此 41 类文件变更全部有分派；
+下一步补 `update-file` 的自动 snapshot、迁移、校验、媒体引用修复、
+审计/webhook/climit 与 storage 写后端。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -12,6 +12,7 @@ use errors::Cause;
 use transit::{Map, Value};
 use uuid::Uuid;
 
+mod reg_objects;
 mod tokens;
 
 /// `uuid/zero`: the root frame every empty page carries.
@@ -79,6 +80,7 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
         "mod-obj" => mod_obj(data, change),
         "del-obj" => del_obj(data, change),
         "mov-objects" => mov_objects(data, change),
+        "reg-objects" => reg_objects::process(data, change),
         "reorder-children" => reorder_children(data, change),
         "fix-obj" => fix_obj(data, change),
         "add-color" => add_color(data, change, timestamp_ms),
@@ -2138,7 +2140,13 @@ mod tests {
     const COLOR: Uuid = Uuid::from_u128(0xcccc);
     const TYPO: Uuid = Uuid::from_u128(0x7770);
     const RECT: Uuid = Uuid::from_u128(0xaaaa);
+    const RECT2: Uuid = Uuid::from_u128(0xaaab);
+    const OTHER: Uuid = Uuid::from_u128(0xaaae);
     const GROUP: Uuid = Uuid::from_u128(0xbbbb);
+    const INNER: Uuid = Uuid::from_u128(0xbbbc);
+    const OUTER: Uuid = Uuid::from_u128(0xbbbd);
+    const MASKED: Uuid = Uuid::from_u128(0xbbbe);
+    const BOOLG: Uuid = Uuid::from_u128(0xbbbf);
     const COMPONENT: Uuid = Uuid::from_u128(0xdddd);
     const AT: i64 = 1_700_000_000_000;
 
@@ -3588,5 +3596,290 @@ mod tests {
             .expect("components")
             .get(&Value::Uuid(COMPONENT))
             .is_none());
+    }
+
+    fn matrix_value() -> Value {
+        Value::map([
+            (kw("a"), Value::Double(1.0)),
+            (kw("b"), Value::Double(0.0)),
+            (kw("c"), Value::Double(0.0)),
+            (kw("d"), Value::Double(1.0)),
+            (kw("e"), Value::Double(0.0)),
+            (kw("f"), Value::Double(0.0)),
+        ])
+    }
+
+    fn point_value(x: f64, y: f64) -> Value {
+        Value::map([(kw("x"), Value::Double(x)), (kw("y"), Value::Double(y))])
+    }
+
+    fn selrect_value(x: f64, y: f64, width: f64, height: f64) -> Value {
+        Value::map([
+            (kw("x"), Value::Double(x)),
+            (kw("y"), Value::Double(y)),
+            (kw("width"), Value::Double(width)),
+            (kw("height"), Value::Double(height)),
+            (kw("x1"), Value::Double(x)),
+            (kw("y1"), Value::Double(y)),
+            (kw("x2"), Value::Double(x + width)),
+            (kw("y2"), Value::Double(y + height)),
+        ])
+    }
+
+    fn geometry_shape(
+        id: Uuid,
+        kind: &str,
+        parent: Uuid,
+        children: Vec<Uuid>,
+        rect: (f64, f64, f64, f64),
+    ) -> Value {
+        let (x, y, width, height) = rect;
+        Value::map([
+            (kw("id"), Value::Uuid(id)),
+            (kw("type"), kw(kind)),
+            (kw("parent-id"), Value::Uuid(parent)),
+            (kw("frame-id"), Value::Uuid(parent)),
+            (
+                kw("shapes"),
+                Value::List(children.into_iter().map(Value::Uuid).collect()),
+            ),
+            (kw("x"), Value::Double(x)),
+            (kw("y"), Value::Double(y)),
+            (kw("width"), Value::Double(width)),
+            (kw("height"), Value::Double(height)),
+            (kw("selrect"), selrect_value(x, y, width, height)),
+            (
+                kw("points"),
+                Value::List(vec![
+                    point_value(x, y),
+                    point_value(x + width, y),
+                    point_value(x + width, y + height),
+                    point_value(x, y + height),
+                ]),
+            ),
+            (kw("transform"), matrix_value()),
+            (kw("transform-inverse"), matrix_value()),
+            (kw("rotation"), Value::Double(0.0)),
+        ])
+    }
+
+    fn reg_change(shapes: Vec<Uuid>) -> Value {
+        Value::map([
+            (kw("type"), kw("reg-objects")),
+            (kw("page-id"), Value::Uuid(P1)),
+            (
+                kw("shapes"),
+                Value::List(shapes.into_iter().map(Value::Uuid).collect()),
+            ),
+        ])
+    }
+
+    fn nested_geometry_data() -> Value {
+        let mut data = base_data();
+        let mut objs = Map::new();
+        objs.insert(Value::Uuid(ROOT_ID), root_shape());
+        objs.insert(
+            Value::Uuid(RECT),
+            geometry_shape(RECT, "rect", INNER, vec![], (10.0, 10.0, 20.0, 20.0)),
+        );
+        objs.insert(
+            Value::Uuid(INNER),
+            geometry_shape(INNER, "group", OUTER, vec![RECT], (0.0, 0.0, 1.0, 1.0)),
+        );
+        objs.insert(
+            Value::Uuid(OUTER),
+            geometry_shape(OUTER, "group", ROOT_ID, vec![INNER], (0.0, 0.0, 2.0, 2.0)),
+        );
+        set_objects(&mut data, P1, objs);
+        data
+    }
+
+    fn object_rect(objects: &Map, id: Uuid) -> Map {
+        let Some(shape) = objects.get(&Value::Uuid(id)) else {
+            panic!("shape {id}");
+        };
+        let Some(Value::Map(rect)) = shape.get_kw("selrect") else {
+            panic!("selrect {id}");
+        };
+        rect.clone()
+    }
+
+    fn assert_rect(objects: &Map, id: Uuid, expected: (f64, f64, f64, f64)) {
+        let rect = object_rect(objects, id);
+        for (key, value) in [
+            ("x", expected.0),
+            ("y", expected.1),
+            ("width", expected.2),
+            ("height", expected.3),
+        ] {
+            let actual = rect.get_kw(key).and_then(Value::as_f64).expect(key);
+            assert!(
+                (actual - value).abs() < 1e-6,
+                "{id} {key}: expected {value}, got {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn reg_objects_updates_nested_groups_children_first() {
+        let mut data = nested_geometry_data();
+        apply(&mut data, reg_change(vec![RECT]));
+        let objs = objects(&data, P1);
+        assert_rect(&objs, INNER, (10.0, 10.0, 20.0, 20.0));
+        assert_rect(&objs, OUTER, (10.0, 10.0, 20.0, 20.0));
+        let Some(Value::Map(inner)) = objs.get(&Value::Uuid(INNER)) else {
+            panic!("inner");
+        };
+        assert_eq!(inner.get_kw("x").and_then(Value::as_f64), Some(10.0));
+        assert_eq!(inner.get_kw("flip-x"), Some(&Value::Bool(false)));
+        assert_eq!(inner.get_kw("flip-y"), Some(&Value::Bool(false)));
+    }
+
+    #[test]
+    fn reg_objects_copies_the_first_child_for_masked_groups() {
+        let mut data = base_data();
+        let mut objs = Map::new();
+        objs.insert(Value::Uuid(ROOT_ID), root_shape());
+        objs.insert(
+            Value::Uuid(RECT),
+            geometry_shape(RECT, "rect", MASKED, vec![], (5.0, 6.0, 7.0, 8.0)),
+        );
+        objs.insert(
+            Value::Uuid(OTHER),
+            geometry_shape(OTHER, "rect", MASKED, vec![], (100.0, 100.0, 10.0, 10.0)),
+        );
+        let mut mask = geometry_shape(
+            MASKED,
+            "group",
+            ROOT_ID,
+            vec![RECT, OTHER],
+            (0.0, 0.0, 1.0, 1.0),
+        );
+        if let Value::Map(map) = &mut mask {
+            map.insert(kw("masked-group"), Value::Bool(true));
+        }
+        objs.insert(Value::Uuid(MASKED), mask);
+        set_objects(&mut data, P1, objs);
+
+        apply(&mut data, reg_change(vec![OTHER]));
+        let objs = objects(&data, P1);
+        assert_rect(&objs, MASKED, (5.0, 6.0, 7.0, 8.0));
+        let Some(Value::Map(group)) = objs.get(&Value::Uuid(MASKED)) else {
+            panic!("masked group");
+        };
+        assert_eq!(group.get_kw("x").and_then(Value::as_f64), Some(5.0));
+        assert_eq!(
+            group
+                .get_kw("points")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn reg_objects_accepts_component_containers() {
+        let mut data = base_data();
+        let mut objs = Map::new();
+        objs.insert(Value::Uuid(ROOT_ID), root_shape());
+        objs.insert(
+            Value::Uuid(RECT),
+            geometry_shape(RECT, "rect", GROUP, vec![], (4.0, 5.0, 6.0, 7.0)),
+        );
+        objs.insert(
+            Value::Uuid(GROUP),
+            geometry_shape(GROUP, "group", ROOT_ID, vec![RECT], (0.0, 0.0, 1.0, 1.0)),
+        );
+        let mut components = Map::new();
+        components.insert(
+            Value::Uuid(COMPONENT),
+            Value::map([
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("objects"), Value::Map(objs)),
+            ]),
+        );
+        if let Value::Map(root) = &mut data {
+            root.insert(kw("components"), Value::Map(components));
+        }
+
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("reg-objects")),
+                (kw("component-id"), Value::Uuid(COMPONENT)),
+                (kw("shapes"), Value::List(vec![Value::Uuid(RECT)])),
+            ]),
+        );
+        let Some(Value::Map(components)) = data.get_kw("components") else {
+            panic!("components");
+        };
+        let Some(Value::Map(component)) = components.get(&Value::Uuid(COMPONENT)) else {
+            panic!("component");
+        };
+        let Some(Value::Map(objects)) = component.get_kw("objects") else {
+            panic!("objects");
+        };
+        assert_rect(objects, GROUP, (4.0, 5.0, 6.0, 7.0));
+    }
+
+    #[test]
+    fn reg_objects_keeps_empty_groups_and_ignores_missing_targets() {
+        let mut data = base_data();
+        let mut objs = Map::new();
+        objs.insert(Value::Uuid(ROOT_ID), root_shape());
+        objs.insert(
+            Value::Uuid(GROUP),
+            geometry_shape(GROUP, "group", ROOT_ID, vec![], (0.0, 0.0, 9.0, 9.0)),
+        );
+        set_objects(&mut data, P1, objs);
+
+        apply(&mut data, reg_change(vec![GROUP]));
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("reg-objects")),
+                (kw("page-id"), Value::Uuid(P2)),
+                (kw("shapes"), Value::List(vec![Value::Uuid(RECT)])),
+            ]),
+        );
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("reg-objects")),
+                (kw("shapes"), Value::List(vec![Value::Uuid(RECT)])),
+            ]),
+        );
+
+        assert_rect(&objects(&data, P1), GROUP, (0.0, 0.0, 9.0, 9.0));
+        assert!(objects(&data, P2).get(&Value::Uuid(RECT)).is_none());
+    }
+
+    #[test]
+    fn reg_objects_rebuilds_bool_bounds_from_its_children() {
+        let mut data = base_data();
+        let mut objs = Map::new();
+        objs.insert(Value::Uuid(ROOT_ID), root_shape());
+        objs.insert(
+            Value::Uuid(RECT),
+            geometry_shape(RECT, "rect", BOOLG, vec![], (0.0, 0.0, 10.0, 10.0)),
+        );
+        objs.insert(
+            Value::Uuid(RECT2),
+            geometry_shape(RECT2, "rect", BOOLG, vec![], (20.0, 0.0, 10.0, 10.0)),
+        );
+        objs.insert(
+            Value::Uuid(BOOLG),
+            geometry_shape(
+                BOOLG,
+                "bool",
+                ROOT_ID,
+                vec![RECT, RECT2],
+                (0.0, 0.0, 1.0, 1.0),
+            ),
+        );
+        set_objects(&mut data, P1, objs);
+
+        apply(&mut data, reg_change(vec![RECT]));
+        assert_rect(&objects(&data, P1), BOOLG, (0.0, 0.0, 30.0, 10.0));
     }
 }

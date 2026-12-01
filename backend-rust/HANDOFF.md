@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.273 为 M177（token 集合路径变更）；§7.272 为 M176（token 数据变更族） |
+| 最新记录 | §7.274 为 M178（对象重组）；§7.273 为 M177（token 集合路径变更） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -250,6 +250,12 @@
 | 阶段 B（M174） | **M174 ✅（2026-12-02）**：`update-file` 接线。编辑权限、feature 检查、`vern`/`revn` 冲突与 `changes-with-metadata` 展平；应答只回提交前 `{revn}`。提交后发 `:file-change`，共享文件含库变更时另发 `:library-change` 到团队 topic。rpc 8 条新测；workspace 1478 passed + 82 ignored；记录见 `rewrite.md` §7.270。已知偏差：文件迁移、完整校验、自动 snapshot、媒体引用修复、审计/webhook/climit 未接 |
 
 | 阶段 B（M175） | **M175 ✅（2026-12-02）**：组件变更族。`add/mod/del/restore/purge-component` 全部接入；删除默认复制主实例与子孙并按 `delta` 移动，`skip-undelete?` 直接移除，恢复清 `:objects`/`:deleted` 并更新主实例页与变体引用。changes 37 条测试；workspace 1482 passed + 82 ignored；记录见 `rewrite.md` §7.271。已知偏差：`:reg-objects` 与 token 变更族未移植 |
+
+| 阶段 B（M176） | **M176 ✅（2026-12-02）**：token 数据变更族。`:set-tokens-lib` 整库替换；`:set-token`/`:set-token-set`/`:set-token-theme` 在 attrs 缺失时删除，新增走构造器，更新按参考合并并保持重命名位置；`:set-tokens-status`、`:set-base-font-size`、`:set-tokens-source` 接入；缺库时建空库。changes 47 条测试；workspace 1492 passed + 82 ignored；记录见 `rewrite.md` §7.272。已知偏差：集合路径变更与 `:reg-objects` 未移植 |
+
+| 阶段 B（M177） | **M177 ✅（2026-12-02）**：token 集合路径变更。组改名、单集合移动与整组移动接入，按旧前缀重写后代集合名并同步主题引用，同路径移动走保序重排。changes 51 条测试；workspace 1496 passed + 82 ignored；记录见 `rewrite.md` §7.273。已知偏差：`:reg-objects` 与 `update-file` 迁移/snapshot/媒体引用/审计与 storage 写后端未接 |
+
+| 阶段 B（M178） | **M178 ✅（2026-12-02）**：对象重组。`:reg-objects` 收集 shape 与父级链，只刷新 `:group`/`:bool`，子级先于父级；普通组复刻 `update-group-selrect`，蒙版组复制首个子对象几何，空组不动；页面与组件容器均支持。changes 56 条测试；workspace 1501 passed + 82 ignored；记录见 `rewrite.md` §7.274。已知偏差：布尔组只重算包围盒，`:content` 不重算 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
