@@ -1854,7 +1854,7 @@ changes 前调用 `need_migration`/`migrate_file`；`persist` 用迁移后
 自动快照记录迁移后的版本与集合。新增
 `legacy-10`/`12`/`13`/`37`/`52`、`0014-clear-components-nil-objects`
 与 `0024b` 七条变换。workspace 1563 passed + 82 ignored；fmt 与
-clippy（all targets）通过。已知偏差：其余 67 条变换未移植，迁移新增
+clippy（all targets）通过。已知偏差：其余 74 条变换未移植，迁移新增
 feature 与 `libs` 解析未接。下一步补剩余变换与完整校验。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
