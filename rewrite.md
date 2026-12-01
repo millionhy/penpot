@@ -6031,6 +6031,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.259 本轮（2026-12-01，第二百五十八批：backend-rust M161 归档 JSON 回转 transit）
+
+- 目标：把导入读到的 JSON 文档转回 `file.data` 存的 transit 值，
+  补 malli JSON transformer 的逆变换。
+- 实现：`crates/binfile::typed` 提供 `value_from_json` 与
+  `svg_attrs_from_json`。对象键转 kebab-case 关键字，`svg-attrs`
+  内保持 camelCase；`KEYWORD_VALUE_KEYS` 列的枚举字符串转关键字；
+  `*-at` 的 RFC 3339 转 instant，UUID 形状的字符串转 uuid；
+  `touched` 数组转关键字集合；数组转向量、对象转映射。
+- 测试：4 条（真实导出图形样本、instant、touched、标量与枚举）；
+  `cargo test -p binfile` 82 passed；workspace 1405 passed + 81
+  ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：枚举键表按 schema 列举，未接 malli 校验；UUID 形状的
+  普通字符串无法与 uuid 区分；集合只还原 `touched`。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.258 本轮（2026-12-01，第二百五十七批：backend-rust M160 媒体与缩略图行计划）
 
 - 目标：把 `v3.clj/import-file` 的媒体行与对象缩略图行算成可执行计划，

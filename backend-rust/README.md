@@ -558,6 +558,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M160 已有：媒体与缩略图行计划。`crates/binfile::rows` 用映射后的存储
   id 产出 `MediaRowPlan`（name/width/height/mtype/created-at）与
   `ThumbnailRowPlan`（`file/page/frame/tag` 形式的 object-id）。单测 4 条。
+- M161 已有：归档 JSON 回转 transit。`crates/binfile::typed` 把对象键
+  转 kebab-case 关键字、`svg-attrs` 内保留 camelCase；枚举字符串、
+  `*-at` instant、UUID 字符串与 `touched` 集合按读取器口径还原。
+  单测 4 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
