@@ -251,6 +251,9 @@ struct LockedFile {
     revn: i64,
     vern: i32,
     version: Option<i32>,
+    /// Stored feature set. Writes persist the freshly computed
+    /// [`FileUpdateInput::features`], which already unions this set.
+    #[allow(dead_code)]
     features: Vec<String>,
     migrations: Vec<String>,
     project_id: Uuid,
@@ -298,6 +301,7 @@ impl FileUpdateStore for PgFileUpdateStore {
                 delay,
                 built.version,
                 &built.migrations,
+                &built.features,
             )
             .await?;
         }
@@ -331,6 +335,7 @@ impl FileUpdateStore for PgFileUpdateStore {
             &write,
             built.version,
             &built.migrations,
+            &built.features,
         )
         .await?;
 
@@ -414,6 +419,8 @@ struct BuiltData {
     version: Option<i32>,
     /// `file_migration` rows after the migration pass.
     migrations: Vec<String>,
+    /// `file.features` after the migration pass.
+    features: Vec<String>,
 }
 
 /// Decode the main blob, migrate it, and apply the changes.
@@ -443,6 +450,7 @@ async fn build_data(
     // the incoming changes, so a snapshot holds the migrated pre-change data.
     let mut version = locked.version;
     let mut migrations = locked.migrations.clone();
+    let mut features = input.features.clone();
     let declared = locked.version.map(i64::from);
     if file_migrations::need_migration(declared, &locked.migrations) {
         let outcome =
@@ -454,6 +462,11 @@ async fn build_data(
             )
         })?);
         migrations = outcome.migrations;
+        for feature in outcome.features {
+            if !features.contains(&feature) {
+                features.push(feature);
+            }
+        }
     }
 
     let snapshot = if take_snapshot {
@@ -467,6 +480,7 @@ async fn build_data(
         updated: data,
         version,
         migrations,
+        features,
     })
 }
 
@@ -489,6 +503,7 @@ async fn insert_auto_snapshot(
     deletion_delay_ms: i64,
     version: Option<i32>,
     migrations: &[String],
+    features: &[String],
 ) -> Result<(), Cause> {
     let id = Uuid::new_v4();
     let deleted_at_ms = input.timestamp_ms.saturating_add(deletion_delay_ms);
@@ -500,7 +515,7 @@ async fn insert_auto_snapshot(
         .bind(auto_snapshot_label(locked.revn))
         .bind(input.profile_id)
         .bind(input.session_id)
-        .bind(&input.features)
+        .bind(features)
         .bind(migrations)
         .bind(input.timestamp_ms)
         .bind(deleted_at_ms)
@@ -589,6 +604,7 @@ async fn persist(
     write: &FileDataWrite,
     version: Option<i32>,
     migrations: &[String],
+    features: &[String],
 ) -> Result<(), Cause> {
     let changes_blob = fdata::encode(
         &Value::List(input.changes.clone()),
@@ -608,7 +624,7 @@ async fn persist(
         .bind(input.file_id)
         .bind(revn)
         .bind(version)
-        .bind(&locked.features)
+        .bind(features)
         .bind(&changes_blob)
         .execute(&mut **tx)
         .await
@@ -622,7 +638,7 @@ async fn persist(
     sqlx::query(SQL_UPDATE_FILE)
         .bind(input.file_id)
         .bind(revn)
-        .bind(&input.features)
+        .bind(features)
         .bind(version)
         .bind(input.timestamp_ms)
         .execute(&mut **tx)
@@ -999,11 +1015,18 @@ mod tests {
         locked.version = Some(66);
         locked.migrations = AVAILABLE_MIGRATIONS
             .iter()
-            .filter(|name| **name != "0030-remove-stroke-per-side-attr")
+            .filter(|name| {
+                !matches!(
+                    **name,
+                    "0030-remove-stroke-per-side-attr" | "0021-fix-shape-svg-attrs"
+                )
+            })
             .map(|name| (*name).to_owned())
             .collect();
 
-        let built = build_data(None, &locked, &update_input(), true)
+        let mut input = update_input();
+        input.features = vec!["fdata/pointer-map".to_owned()];
+        let built = build_data(None, &locked, &input, true)
             .await
             .expect("build");
         assert_eq!(
@@ -1011,6 +1034,13 @@ mod tests {
             Some(i32::try_from(FILE_VERSION).expect("fits"))
         );
         assert_eq!(built.migrations.len(), AVAILABLE_MIGRATIONS.len());
+        assert_eq!(
+            built.features,
+            vec![
+                "fdata/pointer-map".to_owned(),
+                "fdata/shape-data-type".to_owned()
+            ]
+        );
 
         let snapshot = fdata::decode(
             built.snapshot.as_deref().expect("snapshot"),

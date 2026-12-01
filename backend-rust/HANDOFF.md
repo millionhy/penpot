@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.289 为 M193（第三批文件迁移）；§7.288 为 M192（迁移执行接线） |
+| 最新记录 | §7.290 为 M194（文本树与几何迁移）；§7.289 为 M193（第三批文件迁移） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -270,6 +270,8 @@
 | 阶段 B（M184） | **M184 ✅（2026-12-02）**：文件迁移读取。`FileBundleRow` 从 `file_migration` 聚合迁移名；`get-file` 返回 `version` 与 `migrations`，查看器信封也带迁移集合。`get-file` 用例断言 v67 与最后一项迁移；workspace 1520 passed + 82 ignored；记录见 `rewrite.md` §7.280。已知偏差：摘要/统计不返回迁移、ETag 仍用固定标记、聚合未跑真实 PG |
 
 | 阶段 B（M185） | **M185 ✅（2026-12-02）**：快照迁移。手动与自动快照写创建时的迁移集合；快照预览返回 `migrations`；恢复在同一事务里替换 `file_migration`，NULL 快照回退到 `legacy-*` 子集。pg 新增回退单测，rpc 快照相关 26 条通过；workspace 1521 passed + 82 ignored；记录见 `rewrite.md` §7.281。已知偏差：相关 SQL 未跑真实 PG，未回填旧快照数据 |
+
+| 阶段 B（M194） | **M194 ✅（2026-12-02）**：文本树与几何迁移。`legacy-38` 把字符串渐变类型转关键字（含文本 content 与 position-data），`legacy-41` 从 selrect 回填缺失几何并跳过 path/bool，`0021-fix-shape-svg-attrs` 转 React prop 名并登记 `fdata/shape-data-type`，`0028` 钳制约束值并按 UTF-16 截断变体属性。`MigrationOutcome` 带 `features`，PG 并入自动快照、`file_change` 与 `file.features`。`file_migrations` 38 条 + pg `file_update` 10 条通过；记录见 `rewrite.md` §7.290。已实现 27/86 条迁移，已知偏差：svg 属性白名单过滤未做 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

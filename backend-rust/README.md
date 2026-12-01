@@ -752,6 +752,15 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `0005-deprecate-image-type`、`0013-fix-component-path`；
   `file_migrations` 32 条测试通过。已知偏差：其余 63 条变换未
   移植，文本树/几何类变换与 feature 登记未接。
+- M194 已有：文本树与几何迁移。新增 `legacy-38`（渐变类型转
+  关键字，含文本 content 与 position-data）、`legacy-41`
+  （selrect 回填几何，跳过 path/bool）、
+  `0021-fix-shape-svg-attrs`（svg 属性转 React prop 名并登记
+  `fdata/shape-data-type`）、`0028`（约束值钳制与变体属性按
+  UTF-16 截断）。`MigrationOutcome` 带 `features`，PG 并入自动
+  快照、`file_change` 与 `file.features`；`file_migrations` 38
+  条测试通过。已实现 27/86 条迁移。已知偏差：svg 属性白名单
+  过滤未做，其余 59 条变换未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

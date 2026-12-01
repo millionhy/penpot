@@ -1864,6 +1864,17 @@ path/bool 几何、objects nil 键、空 content/shapes、bool-content
 --all-targets`）通过。已知偏差：其余 63 条变换未移植，文本树/
 几何类变换与 feature 登记仍未接。下一步 M194：文本树遍历与几何
 钳制类变换（legacy-38/legacy-41/0028）。
+M194 补文本树与几何迁移：`legacy-38` 把填充里的字符串渐变类型转
+关键字（含文本 content 与 position-data），`legacy-41` 从 selrect
+回填缺失几何（跳过 path/bool），`0021-fix-shape-svg-attrs` 把
+svg-attrs 转 React prop 名、style 字符串转映射、svg-viewbox 转
+rect 并登记 `fdata/shape-data-type`，`0028` 钳制圆角、布局、
+描边、阴影、导出、网格与变体属性。`MigrationOutcome` 增
+`features`，PG 把它并进自动快照、`file_change` 与
+`file.features`。`file_migrations` 38 条测试通过；fmt 与 clippy
+（`-p rpc -p pg --all-targets`）通过。已实现 27/86 条迁移。
+已知偏差：svg 属性白名单过滤未做，其余 59 条变换未移植。下一步
+M195：补 token/主题与组件类变换。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -38,8 +38,10 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-34",
     "legacy-36",
     "legacy-37",
+    "legacy-38",
     "legacy-39",
     "legacy-40",
+    "legacy-41",
     "legacy-42",
     "legacy-52",
     "0002-normalize-bool-content-v2",
@@ -47,7 +49,9 @@ pub const IMPLEMENTED: &[&str] = &[
     "0013-fix-component-path",
     "0014-clear-components-nil-objects",
     "0017-fix-layout-flex-dir",
+    "0021-fix-shape-svg-attrs",
     "0024b-fix-stroke-cap-placement",
+    "0028-normalize-constrained-values",
     "0029-move-background-blur-out-of-blur",
     "0030-remove-stroke-per-side-attr",
 ];
@@ -61,6 +65,8 @@ pub struct MigrationOutcome {
     pub applied: Vec<String>,
     /// `app.common.files.defaults/version` after the pass.
     pub version: i64,
+    /// Features the migrations registered (`cfeat/*new*`).
+    pub features: Vec<String>,
 }
 
 /// Available migrations missing from `migrations`, in available order.
@@ -128,9 +134,15 @@ pub fn migrate_file(
 
     set_key(data, "id", Value::Uuid(file_id));
     let mut applied = Vec::with_capacity(pending.len());
+    let mut features = Vec::new();
     for id in pending {
         apply_one(data, id)?;
         applied.push(id.to_owned());
+        for feature in migration_features(id) {
+            if !features.iter().any(|item| item == feature) {
+                features.push((*feature).to_owned());
+            }
+        }
     }
     remove_key(data, "version");
 
@@ -140,6 +152,7 @@ pub fn migrate_file(
         migrations: recorded,
         applied,
         version: FILE_VERSION,
+        features,
     })
 }
 
@@ -179,8 +192,10 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             *data = drop_nil_entries(data);
             Ok(())
         }
+        "legacy-38" => update_containers(data, |shape| Ok(fix_gradient_types(shape))),
         "legacy-39" => update_containers(data, |shape| Ok(add_empty_content(shape))),
         "legacy-40" => update_containers(data, |shape| Ok(fix_frame_with_content(shape))),
+        "legacy-41" => update_containers(data, |shape| Ok(repair_geometry(shape))),
         "legacy-42" => update_containers(data, |shape| Ok(add_empty_children(shape))),
         "legacy-52" => update_pages(data, |page| {
             update_objects(page, |shape| Ok(rename_wrap_type(shape)))
@@ -214,8 +229,23 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             Ok(())
         }
         "0017-fix-layout-flex-dir" => update_containers(data, |shape| Ok(fix_flex_dir(shape))),
+        "0021-fix-shape-svg-attrs" => update_containers(data, |shape| Ok(fix_svg_attrs(shape))),
         "0024b-fix-stroke-cap-placement" => {
             update_containers(data, |shape| Ok(fix_stroke_caps(shape)))
+        }
+        "0028-normalize-constrained-values" => {
+            update_pages(data, |page| Ok(repair_constrained_page(page)))?;
+            let Some(components) = data.get_kw("components").cloned() else {
+                return Ok(());
+            };
+            if !components.is_map() {
+                return Ok(());
+            }
+            let updated = map_values(&components, |component| {
+                Ok(repair_constrained_container(component))
+            })?;
+            set_key(data, "components", updated);
+            Ok(())
         }
         "0029-move-background-blur-out-of-blur" => {
             update_containers(data, |shape| Ok(move_background_blur(shape)))
@@ -228,6 +258,457 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             Err(cause("internal", "migration-not-implemented", Some(&hint)))
         }
     }
+}
+
+fn migration_features(id: &str) -> &'static [&'static str] {
+    match id {
+        "0021-fix-shape-svg-attrs" => &["fdata/shape-data-type"],
+        _ => &[],
+    }
+}
+
+/// legacy-38: gradient types were strings before they became keywords.
+fn fix_gradient_types(shape: &Value) -> Value {
+    let mut out = repair_fills(shape);
+    let is_text = out.get_kw("type").and_then(Value::as_keyword) == Some("text");
+    if !is_text {
+        return out;
+    }
+    if let Some(content) = out.get_kw("content").cloned() {
+        let mut fix = |node: &Value| repair_fills(node);
+        let updated = postwalk(&content, &mut fix);
+        set_key(&mut out, "content", updated);
+    }
+    if let Some(position) = out.get_kw("position-data").cloned() {
+        if let Some(updated) = map_sequence(&position, repair_fills) {
+            set_key(&mut out, "position-data", updated);
+        }
+    }
+    out
+}
+
+fn repair_fills(value: &Value) -> Value {
+    let Some(fills) = value.get_kw("fills") else {
+        return value.clone();
+    };
+    let Some(updated) = map_sequence(fills, fix_gradient) else {
+        return value.clone();
+    };
+    let mut out = value.clone();
+    set_key(&mut out, "fills", updated);
+    out
+}
+
+fn fix_gradient(fill: &Value) -> Value {
+    let Some(gradient) = fill.get_kw("fill-color-gradient") else {
+        return fill.clone();
+    };
+    let Some(Value::Str(kind)) = gradient.get_kw("type") else {
+        return fill.clone();
+    };
+    let kind = kind.clone();
+    let mut gradient = gradient.clone();
+    set_key(&mut gradient, "type", Value::kw(kind));
+    let mut out = fill.clone();
+    set_key(&mut out, "fill-color-gradient", gradient);
+    out
+}
+
+/// 0021: shape svg attributes keep camelCase prop names now.
+fn fix_svg_attrs(shape: &Value) -> Value {
+    let mut out = shape.clone();
+    if let Some(attrs) = shape.get_kw("svg-attrs").and_then(Value::as_map) {
+        set_key(&mut out, "svg-attrs", Value::Map(svg_attrs_to_props(attrs)));
+    }
+    if let Some(viewbox) = shape.get_kw("svg-viewbox").cloned() {
+        set_key(&mut out, "svg-viewbox", viewbox_to_rect(&viewbox));
+    }
+    out
+}
+
+fn svg_attrs_to_props(attrs: &Map) -> Map {
+    let mut out = Map::new();
+    for (key, value) in attrs.iter() {
+        let Some(name) = prop_key(key) else {
+            continue;
+        };
+        if value.is_nil() {
+            continue;
+        }
+        if name == "style" {
+            let style = match value {
+                Value::Str(text) => Value::Map(parse_style(text)),
+                other => other.clone(),
+            };
+            let Some(style) = style.as_map() else {
+                continue;
+            };
+            let props = svg_attrs_to_props(style);
+            if !props.is_empty() {
+                out.insert(Value::kw(name), Value::Map(props));
+            }
+            continue;
+        }
+        let value = match value {
+            Value::Str(text) => Value::Str(text.trim().to_owned()),
+            other => other.clone(),
+        };
+        out.insert(Value::kw(name), value);
+    }
+    out
+}
+
+/// `csvg/prop-key`: map an SVG attribute name to its React prop name.
+fn prop_key(key: &Value) -> Option<String> {
+    let name = match key {
+        Value::Keyword(name) | Value::Symbol(name) => name.clone(),
+        Value::Str(text) => text.clone(),
+        _ => return None,
+    };
+    if name.is_empty() {
+        return None;
+    }
+    Some(match name.as_str() {
+        "class" => "className".to_owned(),
+        "for" => "htmlFor".to_owned(),
+        other => {
+            let camel = camelize(other);
+            if other.chars().next().is_some_and(char::is_uppercase) {
+                let mut chars = camel.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().chain(chars).collect(),
+                    None => camel,
+                }
+            } else {
+                camel
+            }
+        }
+    })
+}
+
+/// `camel-snake-kebab` camel: `stroke-width` -> `strokeWidth`.
+fn camelize(name: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for character in name.chars() {
+        if character == '-' || character == '_' {
+            upper = true;
+            continue;
+        }
+        if upper {
+            out.extend(character.to_uppercase());
+            upper = false;
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+/// `csvg/parse-style`: `fill: red; stroke: blue` into a prop map.
+fn parse_style(text: &str) -> Map {
+    let mut out = Map::new();
+    for item in text.split(';') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (key, value) = match item.split_once(':') {
+            Some((key, value)) => (key.trim(), Some(Value::str(value))),
+            None => (item, None),
+        };
+        let Some(name) = prop_key(&Value::kw(key)) else {
+            continue;
+        };
+        let key = Value::kw(name);
+        if out.get(&key).is_some() {
+            continue;
+        }
+        out.insert(key, value.unwrap_or(Value::Nil));
+    }
+    out
+}
+
+/// `geom.rect/make-rect` on a legacy `svg-viewbox` map.
+fn viewbox_to_rect(viewbox: &Value) -> Value {
+    let map = viewbox.as_map();
+    let x = viewbox_number(map, "x", 0.0);
+    let y = viewbox_number(map, "y", 0.0);
+    let width = viewbox_number(map, "width", 0.01);
+    let height = viewbox_number(map, "height", 0.01);
+    match (x, y, width, height) {
+        (Some(x), Some(y), Some(width), Some(height)) => {
+            make_rect(x, y, width.max(0.01), height.max(0.01))
+        }
+        _ => make_rect(0.0, 0.0, 0.01, 0.01),
+    }
+}
+
+fn viewbox_number(map: Option<&Map>, key: &str, default: f64) -> Option<f64> {
+    match map.and_then(|map| map.get_kw(key)) {
+        None | Some(Value::Nil) => Some(default),
+        Some(value) => number_value(value),
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn number_value(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(current) => Some(*current as f64),
+        Value::Double(current) => Some(*current),
+        _ => None,
+    }
+}
+
+fn make_rect(x: f64, y: f64, width: f64, height: f64) -> Value {
+    Value::map([
+        (Value::kw("x"), Value::Double(x)),
+        (Value::kw("y"), Value::Double(y)),
+        (Value::kw("width"), Value::Double(width)),
+        (Value::kw("height"), Value::Double(height)),
+        (Value::kw("x1"), Value::Double(x)),
+        (Value::kw("y1"), Value::Double(y)),
+        (Value::kw("x2"), Value::Double(x + width)),
+        (Value::kw("y2"), Value::Double(y + height)),
+    ])
+}
+
+/// legacy-41: shapes with a selrect but missing geometry copy it back.
+fn repair_geometry(shape: &Value) -> Value {
+    let kind = shape.get_kw("type").and_then(Value::as_keyword);
+    if matches!(kind, Some("path" | "bool")) {
+        return shape.clone();
+    }
+    let Some(selrect) = shape.get_kw("selrect") else {
+        return shape.clone();
+    };
+    let missing = ["x", "y", "width", "height"]
+        .iter()
+        .any(|attr| shape.get_kw(attr).is_none_or(Value::is_nil));
+    if !missing {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    for attr in ["x", "y", "width", "height"] {
+        let value = selrect.get_kw(attr).cloned().unwrap_or(Value::Nil);
+        set_key(&mut out, attr, value);
+    }
+    out
+}
+
+/// 0028: clamp values that the current schemas reject.
+fn repair_constrained_page(page: &Value) -> Value {
+    let mut out = repair_constrained_container(page);
+    if let Some(grids) = out.get_kw("default-grids").cloned() {
+        set_key(&mut out, "default-grids", repair_default_grids(&grids));
+    }
+    out
+}
+
+fn repair_constrained_container(container: &Value) -> Value {
+    let mut out = container.clone();
+    if let Some(objects) = out.get_kw("objects").cloned() {
+        let updated = map_values_infallible(&objects, repair_constrained_shape);
+        set_key(&mut out, "objects", updated);
+    }
+    if let Some(properties) = out.get_kw("variant-properties").cloned() {
+        let updated = repair_vector(&properties, repair_variant_property);
+        set_key(&mut out, "variant-properties", updated);
+    }
+    out
+}
+
+fn repair_constrained_shape(shape: &Value) -> Value {
+    const RADII: [&str; 4] = ["r1", "r2", "r3", "r4"];
+    const ITEM_LIMITS: [&str; 4] = [
+        "layout-item-min-w",
+        "layout-item-max-w",
+        "layout-item-min-h",
+        "layout-item-max-h",
+    ];
+    let mut out = shape.clone();
+    for attr in RADII.into_iter().chain(ITEM_LIMITS) {
+        update_key(&mut out, attr, |value| clamp_minimum(value, 0.0));
+    }
+    update_key(&mut out, "layout-gap", |value| {
+        clamp_attributes(value, &["row-gap", "column-gap"])
+    });
+    update_key(&mut out, "layout-padding", |value| {
+        clamp_attributes(value, &["p1", "p2", "p3", "p4"])
+    });
+    update_key(&mut out, "layout-grid-rows", |value| {
+        repair_vector(value, repair_grid_track)
+    });
+    update_key(&mut out, "layout-grid-columns", |value| {
+        repair_vector(value, repair_grid_track)
+    });
+    update_key(&mut out, "strokes", |value| {
+        repair_vector(value, repair_stroke)
+    });
+    update_key(&mut out, "shadow", |value| {
+        repair_vector(value, repair_shadow)
+    });
+    update_key(&mut out, "blur", repair_blur);
+    update_key(&mut out, "background-blur", repair_blur);
+    update_key(&mut out, "exports", |value| {
+        repair_vector(value, repair_export)
+    });
+    update_key(&mut out, "grids", |value| repair_vector(value, repair_grid));
+    out
+}
+
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn clamp_minimum(value: &Value, minimum: f64) -> Value {
+    match value {
+        Value::Integer(current) => {
+            if (*current as f64) < minimum {
+                if minimum.fract() == 0.0 {
+                    Value::Integer(minimum as i64)
+                } else {
+                    Value::Double(minimum)
+                }
+            } else {
+                value.clone()
+            }
+        }
+        Value::Double(current) => {
+            if *current < minimum {
+                Value::Double(minimum)
+            } else {
+                value.clone()
+            }
+        }
+        _ => value.clone(),
+    }
+}
+
+fn positive_or_default(value: &Value, default: i64) -> Value {
+    match value {
+        Value::Integer(current) if *current <= 0 => Value::Integer(default),
+        Value::Double(current) if *current <= 0.0 => Value::Integer(default),
+        _ => value.clone(),
+    }
+}
+
+fn clamp_attributes(value: &Value, attrs: &[&str]) -> Value {
+    let mut out = value.clone();
+    for attr in attrs {
+        update_key(&mut out, attr, |current| clamp_minimum(current, 0.0));
+    }
+    out
+}
+
+fn repair_vector(value: &Value, f: impl Fn(&Value) -> Value + Copy) -> Value {
+    map_sequence(value, f).unwrap_or_else(|| value.clone())
+}
+
+fn repair_grid_params(params: &Value, kind: Option<&str>) -> Value {
+    match kind {
+        Some("square") => update_key_clone(params, "size", |value| clamp_minimum(value, 0.01)),
+        Some("row" | "column") => {
+            update_key_clone(params, "size", |value| clamp_minimum(value, 1.0))
+        }
+        _ => params.clone(),
+    }
+}
+
+fn repair_grid(grid: &Value) -> Value {
+    let kind = grid.get_kw("type").and_then(Value::as_keyword);
+    let kind = kind.map(str::to_owned);
+    let Some(params) = grid.get_kw("params").cloned() else {
+        return grid.clone();
+    };
+    let updated = repair_grid_params(&params, kind.as_deref());
+    let mut out = grid.clone();
+    set_key(&mut out, "params", updated);
+    out
+}
+
+fn repair_default_grids(grids: &Value) -> Value {
+    let mut out = grids.clone();
+    for kind in ["square", "row", "column"] {
+        if let Some(current) = out.get_kw(kind).cloned() {
+            let updated = repair_grid_params(&current, Some(kind));
+            set_key(&mut out, kind, updated);
+        }
+    }
+    out
+}
+
+fn repair_grid_track(track: &Value) -> Value {
+    update_key_clone(track, "value", |value| clamp_minimum(value, 0.0))
+}
+
+fn repair_export(export: &Value) -> Value {
+    update_key_clone(export, "scale", |value| positive_or_default(value, 1))
+}
+
+fn repair_stroke(stroke: &Value) -> Value {
+    clamp_attributes(
+        stroke,
+        &[
+            "stroke-width",
+            "stroke-width-top",
+            "stroke-width-right",
+            "stroke-width-bottom",
+            "stroke-width-left",
+        ],
+    )
+}
+
+fn repair_shadow(shadow: &Value) -> Value {
+    update_key_clone(shadow, "blur", |value| clamp_minimum(value, 0.0))
+}
+
+fn repair_blur(blur: &Value) -> Value {
+    update_key_clone(blur, "value", |value| clamp_minimum(value, 0.0))
+}
+
+const VARIANT_PROPERTY_MAX_LENGTH: usize = 60;
+
+fn repair_variant_property(property: &Value) -> Value {
+    let mut out = property.clone();
+    update_key(&mut out, "name", truncate_text);
+    update_key(&mut out, "value", truncate_text);
+    out
+}
+
+fn truncate_text(value: &Value) -> Value {
+    let Value::Str(text) = value else {
+        return value.clone();
+    };
+    if text.encode_utf16().count() <= VARIANT_PROPERTY_MAX_LENGTH {
+        return value.clone();
+    }
+    Value::Str(truncate_utf16(text, VARIANT_PROPERTY_MAX_LENGTH))
+}
+
+fn truncate_utf16(text: &str, max: usize) -> String {
+    let mut units = 0;
+    let mut end = 0;
+    for (index, character) in text.char_indices() {
+        let width = character.len_utf16();
+        if units + width > max {
+            break;
+        }
+        units += width;
+        end = index + character.len_utf8();
+    }
+    text[..end].to_owned()
+}
+
+/// Apply `f` to a map key in place when the key exists.
+fn update_key(value: &mut Value, key: &str, f: impl FnOnce(&Value) -> Value) {
+    let Some(current) = value.get_kw(key).cloned() else {
+        return;
+    };
+    set_key(value, key, f(&current));
+}
+
+fn update_key_clone(value: &Value, key: &str, f: impl FnOnce(&Value) -> Value) -> Value {
+    let mut out = value.clone();
+    update_key(&mut out, key, f);
+    out
 }
 
 /// legacy-7: interactions that point at a missing shape are dropped.
@@ -701,6 +1182,34 @@ fn map_values(
         out.insert(key.clone(), f(item)?);
     }
     Ok(rebuild_like(value, out))
+}
+
+fn map_values_infallible(value: &Value, mut f: impl FnMut(&Value) -> Value) -> Value {
+    let Some(map) = value.as_map() else {
+        return value.clone();
+    };
+    let mut out = Map::new();
+    for (key, item) in map.iter() {
+        out.insert(key.clone(), f(item));
+    }
+    rebuild_like(value, out)
+}
+
+/// `walk/postwalk` over maps and sequences.
+fn postwalk(value: &Value, f: &mut impl FnMut(&Value) -> Value) -> Value {
+    let walked = match value {
+        Value::List(items) => Value::List(items.iter().map(|item| postwalk(item, f)).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(|item| postwalk(item, f)).collect()),
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            let mut out = Map::new();
+            for (key, item) in map.iter() {
+                out.insert(key.clone(), postwalk(item, f));
+            }
+            rebuild_like(value, out)
+        }
+        other => other.clone(),
+    };
+    f(&walked)
 }
 
 fn rebuild_like(original: &Value, map: Map) -> Value {
@@ -1651,5 +2160,357 @@ mod tests {
             payload.data.get_kw("code").and_then(Value::as_keyword),
             Some("migration-not-implemented")
         );
+    }
+
+    fn gradient_fill(kind: &str) -> Value {
+        Value::map([
+            (Value::kw("fill-color"), Value::str("#ffffff")),
+            (
+                Value::kw("fill-color-gradient"),
+                Value::map([(Value::kw("type"), Value::str(kind))]),
+            ),
+        ])
+    }
+
+    fn fill_gradient_type(fill: &Value) -> Option<String> {
+        fill.get_kw("fill-color-gradient")
+            .and_then(|gradient| gradient.get_kw("type"))
+            .and_then(Value::as_keyword)
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn legacy_38_turns_string_gradient_types_into_keywords() {
+        let fills = || Value::List(vec![gradient_fill("linear")]);
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("text")),
+            (Value::kw("fills"), fills()),
+            (
+                Value::kw("content"),
+                Value::map([
+                    (Value::kw("type"), Value::kw("paragraph-set")),
+                    (
+                        Value::kw("children"),
+                        Value::List(vec![Value::map([
+                            (Value::kw("type"), Value::kw("paragraph")),
+                            (
+                                Value::kw("children"),
+                                Value::List(vec![Value::map([
+                                    (Value::kw("type"), Value::kw("text")),
+                                    (Value::kw("fills"), fills()),
+                                ])]),
+                            ),
+                        ])]),
+                    ),
+                ]),
+            ),
+            (
+                Value::kw("position-data"),
+                Value::List(vec![Value::map([(Value::kw("fills"), fills())])]),
+            ),
+        ]);
+
+        let shape = fix_gradient_types(&shape);
+        let Some(Value::List(fills)) = shape.get_kw("fills") else {
+            panic!("fills")
+        };
+        assert_eq!(fill_gradient_type(&fills[0]).as_deref(), Some("linear"));
+        let content = shape.get_kw("content").expect("content");
+        let Some(Value::List(paragraphs)) = content.get_kw("children") else {
+            panic!("paragraphs")
+        };
+        let Some(Value::List(spans)) = paragraphs[0].get_kw("children") else {
+            panic!("spans")
+        };
+        let Some(Value::List(span_fills)) = spans[0].get_kw("fills") else {
+            panic!("span fills")
+        };
+        assert_eq!(
+            fill_gradient_type(&span_fills[0]).as_deref(),
+            Some("linear")
+        );
+        let Some(Value::List(position)) = shape.get_kw("position-data") else {
+            panic!("position-data")
+        };
+        let Some(Value::List(position_fills)) = position[0].get_kw("fills") else {
+            panic!("position fills")
+        };
+        assert_eq!(
+            fill_gradient_type(&position_fills[0]).as_deref(),
+            Some("linear")
+        );
+    }
+
+    #[test]
+    fn legacy_38_runs_through_the_migration_pass() {
+        let mut data = single_shape(Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("fills"),
+                Value::List(vec![gradient_fill("radial")]),
+            ),
+        ]));
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-38"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        let Some(Value::List(fills)) = shape_in(&data).get_kw("fills") else {
+            panic!("fills")
+        };
+        assert_eq!(fill_gradient_type(&fills[0]).as_deref(), Some("radial"));
+    }
+
+    #[test]
+    fn legacy_41_copies_missing_geometry_from_the_selrect() {
+        let selrect = Value::map([
+            (Value::kw("x"), Value::Double(1.0)),
+            (Value::kw("y"), Value::Double(2.0)),
+            (Value::kw("width"), Value::Double(30.0)),
+            (Value::kw("height"), Value::Double(40.0)),
+        ]);
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("selrect"), selrect.clone()),
+            (Value::kw("x"), Value::Nil),
+            (Value::kw("y"), Value::Double(2.0)),
+            (Value::kw("height"), Value::Double(40.0)),
+        ]);
+        let shape = repair_geometry(&shape);
+        assert_eq!(shape.get_kw("x"), Some(&Value::Double(1.0)));
+        assert_eq!(shape.get_kw("width"), Some(&Value::Double(30.0)));
+
+        let path = Value::map([
+            (Value::kw("type"), Value::kw("path")),
+            (Value::kw("selrect"), selrect.clone()),
+            (Value::kw("x"), Value::Nil),
+        ]);
+        assert_eq!(repair_geometry(&path), path);
+        let boolean = Value::map([
+            (Value::kw("type"), Value::kw("bool")),
+            (Value::kw("selrect"), selrect),
+            (Value::kw("x"), Value::Nil),
+        ]);
+        assert_eq!(repair_geometry(&boolean), boolean);
+
+        let complete = Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("x"), Value::Double(5.0)),
+            (Value::kw("y"), Value::Double(6.0)),
+            (Value::kw("width"), Value::Double(7.0)),
+            (Value::kw("height"), Value::Double(8.0)),
+        ]);
+        assert_eq!(repair_geometry(&complete), complete);
+    }
+
+    #[test]
+    fn migration_0021_rewrites_svg_attrs_and_registers_the_feature() {
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("svg-attrs"),
+                Value::map([
+                    (Value::kw("class"), Value::str(" hero ")),
+                    (Value::kw("stroke-width"), Value::Integer(2)),
+                    (Value::kw("fill"), Value::Nil),
+                    (
+                        Value::kw("style"),
+                        Value::str("fill: red; stroke-width: 3;"),
+                    ),
+                    (Value::kw("data-x"), Value::str(" keep ")),
+                ]),
+            ),
+            (
+                Value::kw("svg-viewbox"),
+                Value::map([
+                    (Value::kw("x"), Value::Integer(1)),
+                    (Value::kw("y"), Value::Integer(2)),
+                    (Value::kw("width"), Value::Integer(0)),
+                    (Value::kw("height"), Value::Integer(10)),
+                ]),
+            ),
+        ]);
+        let mut data = single_shape(shape);
+        let outcome = migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0021-fix-shape-svg-attrs"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        assert_eq!(outcome.features, vec!["fdata/shape-data-type".to_owned()]);
+
+        let shape = shape_in(&data);
+        let attrs = shape.get_kw("svg-attrs").expect("svg-attrs");
+        assert_eq!(
+            attrs.get_kw("className").and_then(Value::as_str),
+            Some("hero")
+        );
+        assert_eq!(attrs.get_kw("strokeWidth"), Some(&Value::Integer(2)));
+        assert!(attrs.get_kw("fill").is_none());
+        assert_eq!(attrs.get_kw("dataX").and_then(Value::as_str), Some("keep"));
+        let Some(style) = attrs.get_kw("style").and_then(Value::as_map) else {
+            panic!("style")
+        };
+        assert_eq!(style.get_kw("fill").and_then(Value::as_str), Some("red"));
+        assert_eq!(
+            style.get_kw("strokeWidth").and_then(Value::as_str),
+            Some("3")
+        );
+
+        let viewbox = shape.get_kw("svg-viewbox").expect("svg-viewbox");
+        assert_eq!(viewbox.get_kw("x"), Some(&Value::Double(1.0)));
+        assert_eq!(viewbox.get_kw("width"), Some(&Value::Double(0.01)));
+        assert_eq!(viewbox.get_kw("x2"), Some(&Value::Double(1.01)));
+        assert_eq!(viewbox.get_kw("y2"), Some(&Value::Double(12.0)));
+    }
+
+    fn constrained_shape() -> Value {
+        Value::map([
+            (Value::kw("r1"), Value::Double(-4.5)),
+            (
+                Value::kw("layout-gap"),
+                Value::map([
+                    (Value::kw("row-gap"), Value::Integer(-3)),
+                    (Value::kw("column-gap"), Value::Integer(8)),
+                ]),
+            ),
+            (
+                Value::kw("layout-padding"),
+                Value::map([(Value::kw("p1"), Value::Double(-1.0))]),
+            ),
+            (
+                Value::kw("strokes"),
+                Value::List(vec![Value::map([
+                    (Value::kw("stroke-width"), Value::Double(-1.0)),
+                    (Value::kw("stroke-width-top"), Value::Integer(2)),
+                ])]),
+            ),
+            (
+                Value::kw("shadow"),
+                Value::List(vec![Value::map([(Value::kw("blur"), Value::Integer(-2))])]),
+            ),
+            (
+                Value::kw("blur"),
+                Value::map([(Value::kw("value"), Value::Double(-1.0))]),
+            ),
+            (
+                Value::kw("exports"),
+                Value::List(vec![Value::map([(Value::kw("scale"), Value::Integer(0))])]),
+            ),
+            (
+                Value::kw("grids"),
+                Value::List(vec![Value::map([
+                    (Value::kw("type"), Value::kw("square")),
+                    (
+                        Value::kw("params"),
+                        Value::map([(Value::kw("size"), Value::Double(-2.0))]),
+                    ),
+                ])]),
+            ),
+        ])
+    }
+
+    #[test]
+    fn migration_0028_clamps_constrained_values() {
+        let shape = constrained_shape();
+        let page = Value::map([
+            (
+                Value::kw("objects"),
+                Value::ObjectsMap(Map::from_iter([(Value::Uuid(Uuid::from_u128(7)), shape)])),
+            ),
+            (
+                Value::kw("default-grids"),
+                Value::map([(
+                    Value::kw("column"),
+                    Value::map([(Value::kw("size"), Value::Double(0.5))]),
+                )]),
+            ),
+        ]);
+
+        let page = repair_constrained_page(&page);
+        let shape = page
+            .get_kw("objects")
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::from_u128(7))))
+            .expect("shape");
+        assert_eq!(shape.get_kw("r1"), Some(&Value::Double(0.0)));
+        assert_eq!(
+            shape
+                .get_kw("layout-gap")
+                .and_then(|gap| gap.get_kw("row-gap")),
+            Some(&Value::Integer(0))
+        );
+        assert_eq!(
+            shape
+                .get_kw("layout-padding")
+                .and_then(|padding| padding.get_kw("p1")),
+            Some(&Value::Double(0.0))
+        );
+        let Some(Value::List(strokes)) = shape.get_kw("strokes") else {
+            panic!("strokes")
+        };
+        assert_eq!(strokes[0].get_kw("stroke-width"), Some(&Value::Double(0.0)));
+        let Some(Value::List(shadows)) = shape.get_kw("shadow") else {
+            panic!("shadow")
+        };
+        assert_eq!(shadows[0].get_kw("blur"), Some(&Value::Integer(0)));
+        assert_eq!(
+            shape.get_kw("blur").and_then(|blur| blur.get_kw("value")),
+            Some(&Value::Double(0.0))
+        );
+        let Some(Value::List(exports)) = shape.get_kw("exports") else {
+            panic!("exports")
+        };
+        assert_eq!(exports[0].get_kw("scale"), Some(&Value::Integer(1)));
+        let Some(Value::List(grids)) = shape.get_kw("grids") else {
+            panic!("grids")
+        };
+        assert_eq!(
+            grids[0]
+                .get_kw("params")
+                .and_then(|params| params.get_kw("size")),
+            Some(&Value::Double(0.01))
+        );
+
+        let Some(grids) = page.get_kw("default-grids") else {
+            panic!("default-grids")
+        };
+        assert_eq!(
+            grids
+                .get_kw("column")
+                .and_then(|column| column.get_kw("size")),
+            Some(&Value::Double(1.0))
+        );
+    }
+
+    #[test]
+    fn migration_0028_truncates_variant_properties_by_utf16_units() {
+        let name = "n".repeat(VARIANT_PROPERTY_MAX_LENGTH + 5);
+        let emoji = "\u{1f642}".repeat(40);
+        let page = Value::map([(
+            Value::kw("variant-properties"),
+            Value::List(vec![Value::map([
+                (Value::kw("name"), Value::str(name.clone())),
+                (Value::kw("value"), Value::str(emoji)),
+            ])]),
+        )]);
+
+        let page = repair_constrained_page(&page);
+        let Some(Value::List(properties)) = page.get_kw("variant-properties") else {
+            panic!("variant-properties")
+        };
+        let expected_name = name[..VARIANT_PROPERTY_MAX_LENGTH].to_owned();
+        assert_eq!(
+            properties[0].get_kw("name").and_then(Value::as_str),
+            Some(expected_name.as_str())
+        );
+        let value = properties[0]
+            .get_kw("value")
+            .and_then(Value::as_str)
+            .expect("value");
+        assert_eq!(value.encode_utf16().count(), VARIANT_PROPERTY_MAX_LENGTH);
+        assert_eq!(value, "\u{1f642}".repeat(30));
     }
 }

@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.290 本轮（2026-12-02，第二百八十九批：backend-rust M194 文本树与几何迁移）
+
+- 目标：补齐依赖文本树与几何/约束归一化的四条变换，并让迁移新增
+  feature 进入 `file_change` 与 `file` 行。
+- 新增 `legacy-38`（填充里的字符串渐变类型转关键字，含文本 content
+  与 position-data）、`legacy-41`（selrect 回填缺失
+  x/y/width/height，跳过 path/bool）、`0021-fix-shape-svg-attrs`
+  （svg-attrs 键转 React prop 名、style 字符串转映射、svg-viewbox
+  转 rect；登记 `fdata/shape-data-type`）、
+  `0028-normalize-constrained-values`（圆角、布局间距/内边距、描边
+  宽度、阴影/模糊、导出缩放、网格、变体属性按 UTF-16 截到 60）。
+- 新增 `postwalk`、`map_values_infallible`、`prop_key`/`camelize`
+  与 `make_rect` 等助手；`MigrationOutcome` 增 `features`。
+- `PgFileUpdateStore` 把迁移后的 feature 并进自动快照、
+  `file_change` 与 `file.features`。
+- 测试：`file_migrations` 38 条通过；`rpc` 全量通过；`pg`
+  `file_update` 10 条通过；fmt 与 clippy
+  （`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已知偏差：svg 属性白名单过滤未做；其余 59 条变换未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.289 本轮（2026-12-02，第二百八十八批：backend-rust M193 第三批文件迁移）
 
 - 目标：继续扩迁移覆盖面，本轮再落 11 条不依赖几何/文本库的变换。
