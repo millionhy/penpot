@@ -5,11 +5,13 @@
 //!   cargo test -p pg --test nitrate_live -- --ignored
 //! ```
 
+use std::collections::HashMap;
 use std::time::Duration;
 
-use pg::{PgNitrateProfiles, PgTeamStore};
-use rpc::commands::nitrate::{NitrateProfileStore, NitrateTeamStore};
+use pg::{PgNitrateProfiles, PgSessionStore, PgTeamStore};
+use rpc::commands::nitrate::{NitrateProfileStore, NitrateTeamStore, SsoSessionStore};
 use rpc::commands::teams::TeamStore;
+use transit::Value;
 use uuid::Uuid;
 
 fn database() -> db::Database {
@@ -115,6 +117,55 @@ async fn team_member_ids_lists_every_relation() {
         .execute(database.pool())
         .await
         .expect("cleanup profiles");
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn session_sso_expiries_read_the_transit_props() {
+    let database = database();
+    let profile = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let organization_id = Uuid::new_v4();
+    let expiry = 1_900_000_000_000_i64;
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Sso', '!', true)",
+    )
+    .bind(profile)
+    .bind(format!("rust-sso-{profile}@example.com"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+
+    let props = transit::encode(&Value::map([(
+        Value::kw("sso"),
+        Value::map([(Value::Uuid(organization_id), Value::Instant(expiry))]),
+    )]));
+    sqlx::query("INSERT INTO http_session_v2 (id, profile_id, props) VALUES ($1, $2, $3::jsonb)")
+        .bind(session_id)
+        .bind(profile)
+        .bind(&props)
+        .execute(database.pool())
+        .await
+        .expect("insert session");
+
+    let sessions = PgSessionStore::new(database.clone());
+    let expiries = sessions.sso_expiries(session_id).await.expect("expiries");
+    assert_eq!(expiries.get(&organization_id), Some(&expiry));
+    assert_eq!(
+        sessions
+            .sso_expiries(Uuid::new_v4())
+            .await
+            .expect("missing session"),
+        HashMap::new()
+    );
+
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(profile)
+        .execute(database.pool())
+        .await
+        .expect("cleanup profile");
 }
 
 #[tokio::test]

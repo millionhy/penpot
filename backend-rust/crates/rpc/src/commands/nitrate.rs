@@ -19,6 +19,7 @@ use chrono::DateTime;
 use errors::Cause;
 use httpclient::{HttpRequest, HttpResponse, Transport, TransportError};
 use serde_json::Value as Json;
+use session::Token;
 use transit::Value;
 use uuid::Uuid;
 
@@ -124,6 +125,17 @@ pub struct OrganizationSummary {
 pub struct OrganizationTeam {
     pub id: Uuid,
     pub is_your_penpot: bool,
+}
+
+/// `schema:nitrate-sso`: the organization SSO configuration Nitrate keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizationSso {
+    pub organization_id: Uuid,
+    pub active: bool,
+    pub provider: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub issuer: Option<String>,
 }
 
 /// `sql:get-member-teams-info`: one organization team joined with the
@@ -234,6 +246,33 @@ pub trait NitrateClient: Send + Sync {
 
     /// DELETE `api/teams/<id>`, the Nitrate mirror of `teams/delete-team`.
     async fn delete_team(&self, team_id: Uuid) -> Result<(), Cause>;
+
+    /// GET `api/organizations/<org>/sso`.
+    async fn organization_sso(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationSso>, Cause>;
+
+    /// GET `api/teams/<team>/sso`.
+    async fn organization_sso_by_team(
+        &self,
+        team_id: Uuid,
+    ) -> Result<Option<OrganizationSso>, Cause>;
+}
+
+/// `http_session_v2.props` reads `check-nitrate-sso` needs.
+#[async_trait]
+pub trait SsoSessionStore: Send + Sync {
+    /// `(:sso props)` keyed by organization id, with epoch-millisecond
+    /// expiries.
+    async fn sso_expiries(&self, session_id: Uuid) -> Result<HashMap<Uuid, i64>, Cause>;
+}
+
+/// OIDC discovery for the issuer of an organization SSO configuration.
+#[async_trait]
+pub trait OidcDiscovery: Send + Sync {
+    /// The provider's `authorization_endpoint`.
+    async fn authorization_endpoint(&self, issuer: &str) -> Result<String, Cause>;
 }
 
 /// The team reads `all-organization-members-in-team` needs. Kept apart from
@@ -315,6 +354,12 @@ pub struct NitrateCommands {
     /// `deletion-delay` in milliseconds.
     deletion_delay_ms: i64,
     clock: Clock,
+    /// `http_session_v2.props` reader used by `check-nitrate-sso`.
+    sso_sessions: Arc<dyn SsoSessionStore>,
+    /// OIDC discovery used to build the organization SSO redirect.
+    oidc: Arc<dyn OidcDiscovery>,
+    /// One-shot token issuer for the OIDC state.
+    token: Option<Token>,
 }
 
 impl NitrateCommands {
@@ -337,12 +382,29 @@ impl NitrateCommands {
             queue: queue.into(),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             clock: Arc::new(system_now_ms),
+            sso_sessions: Arc::new(NoopSsoSessions),
+            oidc: Arc::new(UnavailableOidc),
+            token: None,
         }
     }
 
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Wire the session props reader, OIDC discovery and state-token issuer.
+    #[must_use]
+    pub fn with_sso(
+        mut self,
+        sso_sessions: Arc<dyn SsoSessionStore>,
+        oidc: Arc<dyn OidcDiscovery>,
+        token: Token,
+    ) -> Self {
+        self.sso_sessions = sso_sessions;
+        self.oidc = oidc;
+        self.token = Some(token);
         self
     }
 
@@ -504,6 +566,34 @@ impl NitrateCommands {
                 ParamSpec::required("default-team-id", ParamKind::Uuid),
                 ParamSpec::required("teams-to-delete", ParamKind::Vec(Box::new(ParamKind::Uuid))),
                 ParamSpec::required("teams-to-leave", ParamKind::Vec(Box::new(ParamKind::Any))),
+            ])),
+        );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        let sso_sessions = Arc::clone(&self.sso_sessions);
+        let oidc = Arc::clone(&self.oidc);
+        let token = self.token.clone();
+        let public_uri = self.public_uri.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("check-nitrate-sso", move |ctx| {
+                check_nitrate_sso(
+                    enabled,
+                    client.clone(),
+                    Arc::clone(&teams),
+                    Arc::clone(&sso_sessions),
+                    Arc::clone(&oidc),
+                    token.clone(),
+                    &public_uri,
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::optional("team-id", ParamKind::Uuid),
+                ParamSpec::optional("organization-id", ParamKind::Uuid),
+                ParamSpec::required("url", ParamKind::Uri),
             ])),
         );
     }
@@ -1502,6 +1592,217 @@ fn leave_organization(
     })
 }
 
+/// `ct/in-future "4h"` of the OIDC state token.
+const SSO_STATE_LIFETIME_MS: i64 = 4 * 60 * 60 * 1000;
+/// `default-oidc-scopes`, joined the way `build-auth-redirect-uri` does.
+const OIDC_SCOPES: &str = "email openid profile";
+
+fn sso_satisfied() -> Value {
+    Value::map([
+        (Value::kw("authorized"), Value::Bool(true)),
+        (Value::kw("reason"), Value::kw("sso-satisfied")),
+    ])
+}
+
+fn sso_no_team_access() -> Value {
+    Value::map([
+        (Value::kw("authorized"), Value::Bool(true)),
+        (Value::kw("reason"), Value::kw("no-team-access")),
+    ])
+}
+
+fn sso_redirect_value(redirect_uri: Option<&str>) -> Value {
+    Value::map([
+        (Value::kw("authorized"), Value::Bool(false)),
+        (
+            Value::kw("redirect-uri"),
+            redirect_uri.map_or(Value::Nil, |uri| Value::str(uri.to_owned())),
+        ),
+    ])
+}
+
+/// `build-redirect-uri`: replace the public URI's path with the OIDC
+/// callback and drop any query or fragment.
+fn oidc_callback_uri(public_uri: &str) -> Result<String, Cause> {
+    let mut url = url::Url::parse(public_uri)
+        .map_err(|error| Cause::other(format!("invalid public-uri: {error}")))?;
+    url.set_path("/api/auth/oidc/callback");
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url.to_string())
+}
+
+/// `build-organization-sso-auth-redirect-uri`: sign a four-hour state token
+/// and append the authorization parameters to the provider's auth endpoint.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the OIDC state mirrors the Clojure call shape"
+)]
+fn build_sso_redirect(
+    token: &Token,
+    public_uri: &str,
+    sso: &OrganizationSso,
+    issuer: &str,
+    auth_uri: &str,
+    dest_url: &str,
+    organization_id: Uuid,
+    now_ms: i64,
+) -> Result<String, Cause> {
+    let claims = Value::map([
+        (Value::kw("iss"), Value::str("oidc")),
+        (Value::kw("dest-url"), Value::str(dest_url.to_owned())),
+        (Value::kw("organization-id"), Value::Uuid(organization_id)),
+        (Value::kw("issuer"), Value::str(issuer.to_owned())),
+        (
+            Value::kw("exp"),
+            Value::Instant(now_ms.saturating_add(SSO_STATE_LIFETIME_MS)),
+        ),
+    ]);
+    let state = token
+        .without_header()
+        .encode_claims(&claims, now_ms)
+        .map_err(|error| Cause::other(format!("could not encode the oidc state: {error}")))?;
+    let redirect_uri = oidc_callback_uri(public_uri)?;
+    let client_id = sso.client_id.as_deref().unwrap_or_default();
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("state", &state)
+        .append_pair("scope", OIDC_SCOPES)
+        .finish();
+    let mut url = url::Url::parse(auth_uri)
+        .map_err(|error| Cause::other(format!("invalid authorization endpoint: {error}")))?;
+    url.set_query(Some(&query));
+    Ok(url.to_string())
+}
+
+/// `check-nitrate-sso`: tell the client whether the organization SSO gate is
+/// satisfied or where to send the user.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one registration table per Nitrate command"
+)]
+fn check_nitrate_sso(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    sso_sessions: Arc<dyn SsoSessionStore>,
+    oidc: Arc<dyn OidcDiscovery>,
+    token: Option<Token>,
+    public_uri: &str,
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    let public_uri = public_uri.to_owned();
+    Box::pin(async move {
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(url) = ctx.param("url").and_then(|value| match value {
+            Value::Uri(url) | Value::Str(url) => Some(url.clone()),
+            _ => None,
+        }) else {
+            return Err(params_validation());
+        };
+        let team_id = ctx.param("team-id").and_then(Value::as_uuid);
+        let organization_id = ctx.param("organization-id").and_then(Value::as_uuid);
+        if team_id.is_none() && organization_id.is_none() {
+            return Err(params_validation());
+        }
+        if !enabled {
+            return Ok(CommandResult::ok(sso_satisfied()));
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+
+        if let Some(team_id) = team_id {
+            if teams.team_permissions(profile_id, team_id).await?.is_none() {
+                return Ok(CommandResult::ok(sso_no_team_access()));
+            }
+        }
+        let sso = match organization_id {
+            Some(organization_id) => client.organization_sso(organization_id).await?,
+            None => {
+                client
+                    .organization_sso_by_team(team_id.expect("checked above"))
+                    .await?
+            }
+        };
+        let Some(sso) = sso else {
+            return Ok(CommandResult::ok(sso_satisfied()));
+        };
+        if !sso.active {
+            return Ok(CommandResult::ok(sso_satisfied()));
+        }
+        let issuer = sso
+            .issuer
+            .as_deref()
+            .map(str::trim)
+            .filter(|issuer| !issuer.is_empty());
+        let Some(issuer) = issuer else {
+            return Ok(CommandResult::ok(sso_redirect_value(None)));
+        };
+
+        let now_ms = clock();
+        let authorized = match ctx.identity.auth_session_id {
+            Some(session_id) => sso_sessions
+                .sso_expiries(session_id)
+                .await?
+                .get(&sso.organization_id)
+                .is_some_and(|expiry| *expiry > now_ms),
+            None => false,
+        };
+        if authorized {
+            return Ok(CommandResult::ok(sso_satisfied()));
+        }
+
+        let Some(token) = token else {
+            return Err(not_configured());
+        };
+        let auth_uri = oidc.authorization_endpoint(issuer).await?;
+        let organization_id = organization_id.unwrap_or(sso.organization_id);
+        let redirect = build_sso_redirect(
+            &token,
+            &public_uri,
+            &sso,
+            issuer,
+            &auth_uri,
+            &url,
+            organization_id,
+            now_ms,
+        )?;
+        Ok(CommandResult::ok(sso_redirect_value(Some(&redirect))))
+    })
+}
+
+struct NoopSsoSessions;
+
+#[async_trait]
+impl SsoSessionStore for NoopSsoSessions {
+    async fn sso_expiries(&self, _session_id: Uuid) -> Result<HashMap<Uuid, i64>, Cause> {
+        Ok(HashMap::new())
+    }
+}
+
+struct UnavailableOidc;
+
+#[async_trait]
+impl OidcDiscovery for UnavailableOidc {
+    async fn authorization_endpoint(&self, issuer: &str) -> Result<String, Cause> {
+        let discover_uri = format!(
+            "{}/.well-known/openid-configuration",
+            issuer.trim_end_matches('/')
+        );
+        Err(invalid_sso_config(
+            "unable to discover OIDC configuration",
+            &discover_uri,
+            None,
+        ))
+    }
+}
+
 fn invalid_activation_code() -> Cause {
     cause(
         "validation",
@@ -1754,6 +2055,26 @@ impl NitrateClient for NitrateHttpClient {
     async fn delete_team(&self, team_id: Uuid) -> Result<(), Cause> {
         self.delete(&format!("api/teams/{team_id}")).await
     }
+
+    async fn organization_sso(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationSso>, Cause> {
+        let body = self
+            .fetch(&format!("api/organizations/{organization_id}/sso"), None)
+            .await?;
+        Ok(body.and_then(|body| parse_organization_sso(&body)))
+    }
+
+    async fn organization_sso_by_team(
+        &self,
+        team_id: Uuid,
+    ) -> Result<Option<OrganizationSso>, Cause> {
+        let body = self
+            .fetch(&format!("api/teams/{team_id}/sso"), None)
+            .await?;
+        Ok(body.and_then(|body| parse_organization_sso(&body)))
+    }
 }
 
 impl NitrateHttpClient {
@@ -1827,6 +2148,90 @@ impl NitrateHttpClient {
         );
         Err(unavailable(uri, None))
     }
+}
+
+/// OIDC discovery over the shared HTTP transport, mirroring
+/// `app.auth.oidc/discover-oidc-config`.
+pub struct HttpOidcDiscovery {
+    transport: Arc<dyn Transport>,
+}
+
+impl HttpOidcDiscovery {
+    #[must_use]
+    pub fn new(transport: Arc<dyn Transport>) -> Self {
+        Self { transport }
+    }
+}
+
+#[async_trait]
+impl OidcDiscovery for HttpOidcDiscovery {
+    async fn authorization_endpoint(&self, issuer: &str) -> Result<String, Cause> {
+        let uri = format!(
+            "{}/.well-known/openid-configuration",
+            issuer.trim_end_matches('/')
+        );
+        let request = HttpRequest {
+            method: "GET".to_owned(),
+            uri: uri.clone(),
+            headers: vec![("accept".to_owned(), "application/json".to_owned())],
+            body: String::new(),
+            timeout: TIMEOUT,
+        };
+        let response = match self.transport.send(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::error!(%error, %uri, "oidc discovery failed");
+                return Err(invalid_sso_config(
+                    "unable to discover OIDC configuration",
+                    &uri,
+                    None,
+                ));
+            }
+        };
+        if response.status != 200 {
+            tracing::error!(
+                status = response.status,
+                %uri,
+                "oidc discovery answered a non-200 status"
+            );
+            return Err(invalid_sso_config(
+                "unable to discover OIDC configuration",
+                &uri,
+                Some(response.status),
+            ));
+        }
+        let Some(Json::Object(map)) = decode_json(&response.body) else {
+            return Err(invalid_sso_config(
+                "unable to discover OIDC configuration",
+                &uri,
+                Some(response.status),
+            ));
+        };
+        match map.get("authorization_endpoint") {
+            Some(Json::String(endpoint)) if !endpoint.trim().is_empty() => Ok(endpoint.clone()),
+            _ => Err(invalid_sso_config(
+                "unable to discover OIDC configuration",
+                &uri,
+                Some(response.status),
+            )),
+        }
+    }
+}
+
+fn invalid_sso_config(hint: &str, discover_uri: &str, status: Option<u16>) -> Cause {
+    let mut entries = vec![
+        (Value::kw("type"), Value::kw("validation")),
+        (Value::kw("code"), Value::kw("invalid-sso-config")),
+        (Value::kw("hint"), Value::str(hint)),
+        (Value::kw("discover-uri"), Value::str(discover_uri)),
+    ];
+    if let Some(status) = status {
+        entries.push((
+            Value::kw("response-status-code"),
+            Value::Integer(i64::from(status)),
+        ));
+    }
+    Cause::error(Value::map(entries))
 }
 
 /// `:nitrate-http-error` with its status, which the redeem command maps.
@@ -2129,6 +2534,37 @@ fn parse_organization_summary(body: &str) -> Option<OrganizationSummary> {
         name,
         owner_id,
         teams,
+    })
+}
+
+/// `schema:nitrate-sso`: only `organization-id` is required, and every
+/// other field may be absent or null.
+fn parse_organization_sso(body: &str) -> Option<OrganizationSso> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    let organization_id = uuid_field(&map, &["organization-id", "organizationId"])?;
+    let active = match map.get("active") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(flag)) => *flag,
+        Some(_) => return None,
+    };
+    let optional = |keys: &[&str]| match keys.iter().find_map(|key| map.get(*key)) {
+        None | Some(Json::Null) => Some(None),
+        Some(Json::String(text)) => Some(Some(text.clone())),
+        Some(_) => None,
+    };
+    let provider = optional(&["provider"])?;
+    let client_id = optional(&["client-id", "clientId"])?;
+    let client_secret = optional(&["client-secret", "clientSecret"])?;
+    let issuer = optional(&["issuer"])?;
+    Some(OrganizationSso {
+        organization_id,
+        active,
+        provider,
+        client_id,
+        client_secret,
+        issuer,
     })
 }
 
@@ -2978,5 +3414,230 @@ mod tests {
             plan.detach_team_ids,
             vec![Uuid::from_u128(2), Uuid::from_u128(1)]
         );
+    }
+
+    #[test]
+    fn parses_organization_sso() {
+        let organization_id = Uuid::from_u128(0x11);
+        let full = parse_organization_sso(&format!(
+            r#"{{"organization-id":"{organization_id}","active":true,
+                 "provider":"okta","client-id":"cid","client-secret":"secret",
+                 "issuer":"https://idp.example"}}"#
+        ))
+        .expect("sso");
+        assert_eq!(
+            full,
+            OrganizationSso {
+                organization_id,
+                active: true,
+                provider: Some("okta".to_owned()),
+                client_id: Some("cid".to_owned()),
+                client_secret: Some("secret".to_owned()),
+                issuer: Some("https://idp.example".to_owned()),
+            }
+        );
+
+        let minimal =
+            parse_organization_sso(&format!(r#"{{"organizationId":"{organization_id}"}}"#))
+                .expect("minimal");
+        assert!(!minimal.active);
+        assert_eq!(minimal.issuer, None);
+
+        for body in [
+            "null",
+            "[]",
+            "{}",
+            r#"{"organization-id":"nope"}"#,
+            r#"{"organization-id":"00000000-0000-0000-0000-000000000011",
+                "active":"yes"}"#,
+            r#"{"organization-id":"00000000-0000-0000-0000-000000000011",
+                "issuer":7}"#,
+            "nope",
+        ] {
+            assert_eq!(parse_organization_sso(body), None, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn organization_sso_reads_the_admin_console_endpoint() {
+        let organization_id = Uuid::from_u128(0x21);
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"organization-id":"00000000-0000-0000-0000-000000000021",
+                "active":true,"issuer":"https://idp.example"}"#,
+        )]);
+        let sso = client(Arc::clone(&transport))
+            .organization_sso(organization_id)
+            .await
+            .expect("sso")
+            .expect("some");
+        assert!(sso.active);
+
+        let requests = transport.requests();
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/sso")
+        );
+        assert!(requests[0]
+            .headers
+            .contains(&("x-shared-key".to_owned(), "shared-key".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn organization_sso_by_team_reads_the_team_endpoint() {
+        let team_id = Uuid::from_u128(0x22);
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"organization-id":"00000000-0000-0000-0000-000000000021",
+                "active":false}"#,
+        )]);
+        let sso = client(Arc::clone(&transport))
+            .organization_sso_by_team(team_id)
+            .await
+            .expect("sso")
+            .expect("some");
+        assert!(!sso.active);
+        assert_eq!(
+            transport.requests()[0].uri,
+            format!("http://nitrate.test/api/teams/{team_id}/sso")
+        );
+    }
+
+    #[tokio::test]
+    async fn discovers_the_authorization_endpoint() {
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"authorization_endpoint":"https://idp.example/authorize",
+                "token_endpoint":"https://idp.example/token"}"#,
+        )]);
+        let endpoint = HttpOidcDiscovery::new(Arc::clone(&transport) as Arc<dyn Transport>)
+            .authorization_endpoint("https://idp.example/")
+            .await
+            .expect("endpoint");
+        assert_eq!(endpoint, "https://idp.example/authorize");
+
+        let requests = transport.requests();
+        assert_eq!(
+            requests[0].uri,
+            "https://idp.example/.well-known/openid-configuration"
+        );
+        assert_eq!(requests[0].method, "GET");
+        assert!(requests[0]
+            .headers
+            .contains(&("accept".to_owned(), "application/json".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn discovery_failures_become_invalid_sso_config() {
+        for (answer, status_code) in [
+            (Err(TransportError::Connect), None),
+            (response(503, "down"), Some(503)),
+            (
+                response(200, r#"{"token_endpoint":"https://idp.example/token"}"#),
+                Some(200),
+            ),
+            (response(200, "nope"), Some(200)),
+        ] {
+            let transport = FakeTransport::new(vec![answer]);
+            let error = HttpOidcDiscovery::new(Arc::clone(&transport) as Arc<dyn Transport>)
+                .authorization_endpoint("https://idp.example")
+                .await
+                .expect_err("invalid config");
+            let data = error.data().expect("data");
+            assert_eq!(
+                data.get_kw("type").and_then(Value::as_keyword),
+                Some("validation")
+            );
+            assert_eq!(
+                data.get_kw("code").and_then(Value::as_keyword),
+                Some("invalid-sso-config")
+            );
+            assert_eq!(
+                data.get_kw("discover-uri").and_then(Value::as_str),
+                Some("https://idp.example/.well-known/openid-configuration")
+            );
+            assert_eq!(
+                data.get_kw("response-status-code"),
+                status_code.map(Value::Integer).as_ref()
+            );
+        }
+    }
+
+    #[test]
+    fn builds_the_organization_sso_redirect() {
+        let token = Token::new("state-secret").expect("token");
+        let now_ms = 1_700_000_000_000;
+        let organization_id = Uuid::from_u128(0x31);
+        let sso = OrganizationSso {
+            organization_id,
+            active: true,
+            provider: None,
+            client_id: Some("client-123".to_owned()),
+            client_secret: None,
+            issuer: Some("https://idp.example".to_owned()),
+        };
+        let redirect = build_sso_redirect(
+            &token,
+            "http://penpot.test/?ignored=1#/workspace",
+            &sso,
+            "https://idp.example",
+            "https://idp.example/authorize",
+            "https://penpot.example/#/workspace",
+            organization_id,
+            now_ms,
+        )
+        .expect("redirect");
+
+        let url = url::Url::parse(&redirect).expect("url");
+        assert_eq!(url.origin().ascii_serialization(), "https://idp.example");
+        assert_eq!(url.path(), "/authorize");
+        let query = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+        assert_eq!(
+            query.get("client_id").map(String::as_str),
+            Some("client-123")
+        );
+        assert_eq!(
+            query.get("redirect_uri").map(String::as_str),
+            Some("http://penpot.test/api/auth/oidc/callback")
+        );
+        assert_eq!(query.get("response_type").map(String::as_str), Some("code"));
+        assert_eq!(query.get("scope").map(String::as_str), Some(OIDC_SCOPES));
+
+        let state = token
+            .without_header()
+            .decode_claims(query.get("state").expect("state"))
+            .expect("claims");
+        assert_eq!(state.get_kw("iss").and_then(Value::as_str), Some("oidc"));
+        assert_eq!(
+            state.get_kw("dest-url").and_then(Value::as_str),
+            Some("https://penpot.example/#/workspace")
+        );
+        assert_eq!(
+            state.get_kw("organization-id").and_then(Value::as_uuid),
+            Some(organization_id)
+        );
+        assert_eq!(
+            state.get_kw("issuer").and_then(Value::as_str),
+            Some("https://idp.example")
+        );
+        assert_eq!(
+            state.get_kw("exp"),
+            Some(&Value::Instant(now_ms + SSO_STATE_LIFETIME_MS))
+        );
+        assert!(state.get_kw("iat").is_some());
+    }
+
+    #[test]
+    fn sso_callback_replaces_the_public_path() {
+        assert_eq!(
+            oidc_callback_uri("http://penpot.test/?a=1#frag").expect("callback"),
+            "http://penpot.test/api/auth/oidc/callback"
+        );
+        assert_eq!(
+            oidc_callback_uri("https://penpot.test/base/path").expect("callback"),
+            "https://penpot.test/api/auth/oidc/callback"
+        );
+        assert!(oidc_callback_uri("not a uri").is_err());
     }
 }

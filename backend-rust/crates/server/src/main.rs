@@ -56,7 +56,9 @@ use rpc::commands::files::{
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
-use rpc::commands::nitrate::{NitrateClient, NitrateCommands, NitrateHttpClient};
+use rpc::commands::nitrate::{
+    HttpOidcDiscovery, NitrateClient, NitrateCommands, NitrateHttpClient,
+};
 use rpc::commands::plugins::PluginCommands;
 use rpc::commands::profile::{ProfileCommands, ProfileMediaStore, DEFAULT_PROPS_MAX_SIZE};
 use rpc::commands::projects::{ProjectCommands, ProjectStore};
@@ -231,7 +233,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
-    register_nitrate_commands(&mut registry, &database, &config);
+    register_nitrate_commands(&mut registry, &database, &config, token.clone());
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -573,7 +575,12 @@ fn register_demo_commands(registry: &mut Registry, database: &Database, config: 
     .register(registry);
 }
 
-fn register_nitrate_commands(registry: &mut Registry, database: &Database, config: &Config) {
+fn register_nitrate_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    token: Token,
+) {
     let enabled = config.flags().contains("admin-console");
     let client = match (
         config.admin_console_uri(),
@@ -594,6 +601,13 @@ fn register_nitrate_commands(registry: &mut Registry, database: &Database, confi
         config.public_uri(),
         format!("{}:default", config.tenant()),
         deletion_delay(config),
+    )
+    .with_sso(
+        Arc::new(PgSessionStore::new(database.clone())),
+        Arc::new(HttpOidcDiscovery::new(Arc::new(ReqwestTransport::new(
+            SsrfPolicy::from_config(config),
+        )))),
+        token,
     )
     .register(registry);
 }

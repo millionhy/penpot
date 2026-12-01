@@ -1553,8 +1553,11 @@ M119 补了 `leave-organization` 的完整离开流程：校验组织 owner、�
 与转移/退出集合的精确匹配及转移目标，随后删除无文件团队、离开共享团队、
 按需给默认团队加组织名前缀并清 `is_default`，最后 POST
 `api/organizations/<org>/remove-user`；删除团队同时镜像到 Nitrate。
-下一步转向 `check-nitrate-sso` 与剩余管理端命令；
-`check-nitrate-sso` 需要 OIDC 发现与会话 SSO 状态，留到之后；`update-file`
+M120 补了 `check-nitrate-sso`：按 `team-id`/`organization-id` 查 Nitrate
+的组织 SSO 配置，先校验团队读权限，再用 `http_session_v2.props` 判断
+会话是否已满足；活跃且无可用会话时走 OIDC 发现并签 4 小时 state，回
+`authorization_endpoint` 的授权重定向，缺 issuer 回空 `redirect-uri`。
+下一步转向 `add-team-to-organization` 与剩余管理端命令；`update-file`
 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile 约束。
 
 ## 10. 换机器 / devenv 起来之后的采集清单

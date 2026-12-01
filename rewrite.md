@@ -6031,6 +6031,37 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.218 本轮（2026-12-01，第二百一十七批：backend-rust M120 组织 SSO 检查）
+
+- 目标：补 `check-nitrate-sso`，让工作区跳转前能判断是否需要先走组织 SSO。
+- 参数：可选 `team-id`、可选 `organization-id`、必填 `url`；两者都缺回
+  `params-validation`（对应 schema `contains-any`）。
+- 行为：flag 关闭直接回 `{authorized true, reason sso-satisfied}`。打开时
+  先查团队读权限，不可读回 `{authorized true, reason no-team-access}`，不
+  触发 IdP。随后按组织或团队读 Nitrate 的
+  `api/organizations/<org>/sso` 与 `api/teams/<team>/sso`：无配置或
+  `active` 为假回 satisfied；活跃且会话
+  `http_session_v2.props[:sso][org]` 未过期也回 satisfied。活跃但缺 issuer
+  回 `{authorized false, redirect-uri null}`；否则做 OIDC 发现，取
+  `authorization_endpoint`，签 4 小时无头 JWE state（`iss=oidc`、
+  `dest-url`、`organization-id`、`issuer`、`exp`），拼接
+  `client_id`/`redirect_uri`/`response_type=code`/`state`/`scope`，回调
+  固定为 `<public-uri>/api/auth/oidc/callback`。
+- 公共件：`NitrateClient` 增 `organization_sso` 与
+  `organization_sso_by_team`；新增 `SsoSessionStore`（`PgSessionStore`
+  解 `props` 的 Transit JSONB）与 `OidcDiscovery`（`HttpOidcDiscovery`
+  走共享传输）；`NitrateCommands::with_sso` 注入会话存储、发现器与令牌，
+  server 完成装配。
+- 测试：rpc 路由 9 条 + 命令内 7 条单测（解析、两条请求形状、发现及失败、
+  redirect、回调）+ pg 1 条 `#[ignore]` live；workspace 1188 passed +
+  77 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：未发 SSO 审计事件（started/failed）、发现请求没有重试、
+  `public-uri` 的 query 与 fragment 被丢弃；未跑真实 Nitrate、OIDC 提供方
+  与 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.217 本轮（2026-12-01，第二百一十六批：backend-rust M119 离开组织）
 
 - 目标：补 `leave-organization`，完成成员离开组织的整条写入流程。

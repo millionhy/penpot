@@ -1,9 +1,12 @@
 //! PostgreSQL adapter for the Nitrate commands' profile read.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use errors::Cause;
-use rpc::commands::nitrate::NitrateProfileStore;
+use rpc::commands::nitrate::{NitrateProfileStore, SsoSessionStore};
 use sqlx::Row;
+use transit::Value;
 use uuid::Uuid;
 
 /// `(db/get cfg :profile {:id profile-id})`, which skips soft-deleted rows.
@@ -52,5 +55,49 @@ impl NitrateProfileStore for PgNitrateProfiles {
                 Ok((email, id))
             })
             .collect()
+    }
+}
+
+/// `http_session_v2.props` is verbose Transit JSONB.
+const SQL_SESSION_PROPS: &str = "SELECT props::text AS props FROM http_session_v2 WHERE id = $1";
+
+#[async_trait]
+impl SsoSessionStore for crate::PgSessionStore {
+    /// `(:sso props)`, dropping entries whose value is not an instant.
+    async fn sso_expiries(&self, session_id: Uuid) -> Result<HashMap<Uuid, i64>, Cause> {
+        let row = sqlx::query(SQL_SESSION_PROPS)
+            .bind(session_id)
+            .fetch_optional(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(HashMap::new());
+        };
+        let text: Option<String> = row.try_get("props").map_err(db::map_sqlx)?;
+        let Some(text) = text else {
+            return Ok(HashMap::new());
+        };
+        let Ok(decoded) = transit::decode(&text) else {
+            return Ok(HashMap::new());
+        };
+        let Some(Value::Map(sso)) = decoded.get_kw("sso") else {
+            return Ok(HashMap::new());
+        };
+        let mut expiries = HashMap::with_capacity(sso.len());
+        for (key, value) in sso.iter() {
+            let organization_id = match key {
+                Value::Uuid(id) => Some(*id),
+                Value::Str(text) => Uuid::parse_str(text).ok(),
+                _ => None,
+            };
+            let expiry = match value {
+                Value::Instant(ms) | Value::Integer(ms) => Some(*ms),
+                _ => None,
+            };
+            if let (Some(organization_id), Some(expiry)) = (organization_id, expiry) {
+                expiries.insert(organization_id, expiry);
+            }
+        }
+        Ok(expiries)
     }
 }

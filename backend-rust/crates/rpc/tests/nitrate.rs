@@ -11,17 +11,19 @@ use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
     NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateProfileStore,
-    NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OrganizationMembership,
-    OrganizationPermissions, OrganizationSummary, OrganizationTeam, OwnedOrganizationSummary,
-    SubscriptionWarning,
+    NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery, OrganizationMembership,
+    OrganizationPermissions, OrganizationSso, OrganizationSummary, OrganizationTeam,
+    OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
+use session::Token;
 use tower::ServiceExt;
 use transit::Value;
 use uuid::Uuid;
 
 const PROFILE: Uuid = Uuid::from_u128(7);
+const STATE_SECRET: &str = "state-secret";
 
 type RemovedProfile = (Uuid, Uuid, Option<Uuid>, Option<String>);
 
@@ -38,9 +40,14 @@ impl SessionResolver for Resolver {
             .get("x-test-profile")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| Uuid::parse_str(value).ok());
+        let auth_session_id = headers
+            .get("x-test-auth-session")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| Uuid::parse_str(value).ok());
         Ok(Identity {
             profile_id: profile,
             auth_type: profile.map(|_| AuthType::Session),
+            auth_session_id,
             ..Identity::default()
         })
     }
@@ -67,6 +74,10 @@ struct Client {
     members_by_org: Vec<(Uuid, Option<Vec<Uuid>>)>,
     permissions: Option<OrganizationPermissions>,
     summary: Option<OrganizationSummary>,
+    sso: Option<OrganizationSso>,
+    sso_by_team: Option<OrganizationSso>,
+    sso_org_calls: Mutex<Vec<Uuid>>,
+    sso_team_calls: Mutex<Vec<Uuid>>,
     error: Option<Cause>,
 }
 
@@ -242,6 +253,34 @@ impl NitrateClient for Client {
             .expect("deleted teams")
             .push(team_id);
         Ok(())
+    }
+
+    async fn organization_sso(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationSso>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.sso_org_calls
+            .lock()
+            .expect("sso org calls")
+            .push(organization_id);
+        Ok(self.sso.clone())
+    }
+
+    async fn organization_sso_by_team(
+        &self,
+        team_id: Uuid,
+    ) -> Result<Option<OrganizationSso>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.sso_team_calls
+            .lock()
+            .expect("sso team calls")
+            .push(team_id);
+        Ok(self.sso_by_team.clone())
     }
 }
 
@@ -2595,5 +2634,461 @@ async fn leave_organization_is_not_valid_when_the_flag_is_off() {
             .get_kw("code")
             .and_then(Value::as_keyword),
         Some("not-valid-teams")
+    );
+}
+
+const SSO_ORG: Uuid = Uuid::from_u128(0x50);
+const SSO_TEAM: Uuid = Uuid::from_u128(0x51);
+const AUTH_SESSION: Uuid = Uuid::from_u128(0x52);
+const SSO_URL: &str = "https://penpot.example/#/workspace";
+
+fn active_sso() -> OrganizationSso {
+    OrganizationSso {
+        organization_id: SSO_ORG,
+        active: true,
+        provider: Some("okta".to_owned()),
+        client_id: Some("client-123".to_owned()),
+        client_secret: Some("secret".to_owned()),
+        issuer: Some("https://idp.example".to_owned()),
+    }
+}
+
+fn satisfied() -> Value {
+    Value::map([
+        (Value::kw("authorized"), Value::Bool(true)),
+        (Value::kw("reason"), Value::kw("sso-satisfied")),
+    ])
+}
+
+fn no_team_access() -> Value {
+    Value::map([
+        (Value::kw("authorized"), Value::Bool(true)),
+        (Value::kw("reason"), Value::kw("no-team-access")),
+    ])
+}
+
+#[derive(Default)]
+struct SsoSessions {
+    expiries: HashMap<Uuid, i64>,
+    calls: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait::async_trait]
+impl SsoSessionStore for SsoSessions {
+    async fn sso_expiries(&self, session_id: Uuid) -> Result<HashMap<Uuid, i64>, Cause> {
+        self.calls.lock().expect("sso calls").push(session_id);
+        Ok(self.expiries.clone())
+    }
+}
+
+struct Discovery {
+    answer: Result<String, Cause>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Discovery {
+    fn answering(endpoint: &str) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Ok(endpoint.to_owned()),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn failing(error: Cause) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Err(error),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl OidcDiscovery for Discovery {
+    async fn authorization_endpoint(&self, issuer: &str) -> Result<String, Cause> {
+        self.calls
+            .lock()
+            .expect("discovery calls")
+            .push(issuer.to_owned());
+        self.answer.clone()
+    }
+}
+
+fn sso_router(
+    enabled: bool,
+    client: Arc<Client>,
+    teams: Arc<dyn NitrateTeamStore>,
+    sessions: Arc<SsoSessions>,
+    oidc: Arc<Discovery>,
+) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        enabled,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles {
+            email: Some("user@example.com".to_owned()),
+            ids: Vec::new(),
+        }),
+        teams,
+        "http://penpot.test/",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_sso(
+        sessions,
+        oidc,
+        Token::new(STATE_SECRET).expect("state token"),
+    )
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn sso_params(team: Option<Uuid>, organization: Option<Uuid>, url: &str) -> Value {
+    let mut entries = vec![(Value::kw("url"), Value::str(url.to_owned()))];
+    if let Some(team) = team {
+        entries.push((Value::kw("team-id"), Value::Uuid(team)));
+    }
+    if let Some(organization) = organization {
+        entries.push((Value::kw("organization-id"), Value::Uuid(organization)));
+    }
+    Value::map(entries)
+}
+
+fn post_sso(profile: Option<Uuid>, session: Option<Uuid>, params: Value) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/main/methods/check-nitrate-sso")
+        .header(header::CONTENT_TYPE, "application/transit+json");
+    if let Some(profile) = profile {
+        request = request.header("x-test-profile", profile.to_string());
+    }
+    if let Some(session) = session {
+        request = request.header("x-test-auth-session", session.to_string());
+    }
+    request
+        .body(Body::from(transit::encode(&params)))
+        .expect("request")
+}
+
+#[tokio::test]
+async fn check_sso_is_satisfied_when_the_flag_is_off() {
+    let client = Arc::new(Client::default());
+    let router = sso_router(
+        false,
+        Arc::clone(&client),
+        Arc::new(Teams::default()),
+        Arc::new(SsoSessions::default()),
+        Discovery::answering("https://idp.example/authorize"),
+    );
+    let response = send(
+        &router,
+        post_sso(
+            Some(PROFILE),
+            None,
+            sso_params(None, Some(SSO_ORG), SSO_URL),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, satisfied());
+    assert!(client.sso_org_calls.lock().expect("calls").is_empty());
+}
+
+#[tokio::test]
+async fn check_sso_requires_a_session() {
+    let router = sso_router(
+        true,
+        Arc::new(Client::default()),
+        Arc::new(Teams::default()),
+        Arc::new(SsoSessions::default()),
+        Discovery::answering("https://idp.example/authorize"),
+    );
+    let response = send(
+        &router,
+        post_sso(None, None, sso_params(None, Some(SSO_ORG), SSO_URL)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn check_sso_needs_a_team_or_an_organization() {
+    let router = sso_router(
+        true,
+        Arc::new(Client::default()),
+        Arc::new(Teams::default()),
+        Arc::new(SsoSessions::default()),
+        Discovery::answering("https://idp.example/authorize"),
+    );
+    let response = send(
+        &router,
+        post_sso(Some(PROFILE), None, sso_params(None, None, SSO_URL)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("params-validation")
+    );
+}
+
+#[tokio::test]
+async fn check_sso_skips_the_gate_without_team_access() {
+    let client = Arc::new(Client {
+        sso_by_team: Some(active_sso()),
+        ..Client::default()
+    });
+    let router = sso_router(
+        true,
+        Arc::clone(&client),
+        Arc::new(Teams::default()),
+        Arc::new(SsoSessions::default()),
+        Discovery::answering("https://idp.example/authorize"),
+    );
+    let response = send(
+        &router,
+        post_sso(
+            Some(PROFILE),
+            None,
+            sso_params(Some(SSO_TEAM), None, SSO_URL),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, no_team_access());
+    assert!(client.sso_team_calls.lock().expect("calls").is_empty());
+}
+
+#[tokio::test]
+async fn check_sso_is_satisfied_when_the_organization_has_no_active_sso() {
+    for sso in [
+        None,
+        Some(OrganizationSso {
+            active: false,
+            ..active_sso()
+        }),
+    ] {
+        let client = Arc::new(Client {
+            sso: sso.clone(),
+            ..Client::default()
+        });
+        let router = sso_router(
+            true,
+            Arc::clone(&client),
+            Arc::new(Teams::default()),
+            Arc::new(SsoSessions::default()),
+            Discovery::answering("https://idp.example/authorize"),
+        );
+        let response = send(
+            &router,
+            post_sso(
+                Some(PROFILE),
+                None,
+                sso_params(None, Some(SSO_ORG), SSO_URL),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await, satisfied());
+        assert_eq!(
+            client.sso_org_calls.lock().expect("calls").as_slice(),
+            &[SSO_ORG]
+        );
+    }
+}
+
+#[tokio::test]
+async fn check_sso_is_satisfied_by_a_live_session() {
+    let sessions = Arc::new(SsoSessions {
+        expiries: HashMap::from([(SSO_ORG, 4_000_000_000_000)]),
+        calls: Mutex::new(Vec::new()),
+    });
+    let client = Arc::new(Client {
+        sso: Some(active_sso()),
+        ..Client::default()
+    });
+    let router = sso_router(
+        true,
+        Arc::clone(&client),
+        Arc::new(Teams::default()),
+        Arc::clone(&sessions),
+        Discovery::answering("https://idp.example/authorize"),
+    );
+    let response = send(
+        &router,
+        post_sso(
+            Some(PROFILE),
+            Some(AUTH_SESSION),
+            sso_params(None, Some(SSO_ORG), SSO_URL),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, satisfied());
+    assert_eq!(
+        sessions.calls.lock().expect("calls").as_slice(),
+        &[AUTH_SESSION]
+    );
+}
+
+#[tokio::test]
+async fn check_sso_without_an_issuer_returns_no_redirect() {
+    let client = Arc::new(Client {
+        sso: Some(OrganizationSso {
+            issuer: None,
+            ..active_sso()
+        }),
+        ..Client::default()
+    });
+    let router = sso_router(
+        true,
+        Arc::clone(&client),
+        Arc::new(Teams::default()),
+        Arc::new(SsoSessions::default()),
+        Discovery::answering("https://idp.example/authorize"),
+    );
+    let response = send(
+        &router,
+        post_sso(
+            Some(PROFILE),
+            Some(AUTH_SESSION),
+            sso_params(None, Some(SSO_ORG), SSO_URL),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await,
+        Value::map([
+            (Value::kw("authorized"), Value::Bool(false)),
+            (Value::kw("redirect-uri"), Value::Nil),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn check_sso_redirects_to_the_discovered_provider() {
+    let discovery = Discovery::answering("https://idp.example/authorize");
+    let client = Arc::new(Client {
+        sso_by_team: Some(active_sso()),
+        ..Client::default()
+    });
+    let router = sso_router(
+        true,
+        Arc::clone(&client),
+        Arc::new(Teams {
+            flags: Some(owner_flags()),
+            ..Teams::default()
+        }),
+        Arc::new(SsoSessions::default()),
+        Arc::clone(&discovery),
+    );
+    let response = send(
+        &router,
+        post_sso(
+            Some(PROFILE),
+            None,
+            sso_params(Some(SSO_TEAM), None, SSO_URL),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("authorized"), Some(&Value::Bool(false)));
+    let redirect = data
+        .get_kw("redirect-uri")
+        .and_then(Value::as_str)
+        .expect("redirect");
+    let url = url::Url::parse(redirect).expect("redirect url");
+    assert_eq!(url.origin().ascii_serialization(), "https://idp.example");
+    assert_eq!(url.path(), "/authorize");
+    let query = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+    assert_eq!(
+        query.get("client_id").map(String::as_str),
+        Some("client-123")
+    );
+    assert_eq!(
+        query.get("redirect_uri").map(String::as_str),
+        Some("http://penpot.test/api/auth/oidc/callback")
+    );
+    assert_eq!(query.get("response_type").map(String::as_str), Some("code"));
+    assert_eq!(
+        discovery.calls.lock().expect("calls").as_slice(),
+        &["https://idp.example".to_owned()]
+    );
+
+    let token = Token::new(STATE_SECRET)
+        .expect("state token")
+        .without_header();
+    let state = token
+        .decode_claims(query.get("state").expect("state"))
+        .expect("claims");
+    assert_eq!(state.get_kw("iss").and_then(Value::as_str), Some("oidc"));
+    assert_eq!(
+        state.get_kw("dest-url").and_then(Value::as_str),
+        Some(SSO_URL)
+    );
+    assert_eq!(
+        state.get_kw("organization-id").and_then(Value::as_uuid),
+        Some(SSO_ORG)
+    );
+    assert_eq!(
+        state.get_kw("issuer").and_then(Value::as_str),
+        Some("https://idp.example")
+    );
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("clock fits i64");
+    let exp = match state.get_kw("exp") {
+        Some(Value::Instant(exp)) => *exp,
+        other => panic!("unexpected exp {other:?}"),
+    };
+    assert!(
+        (now + 4 * 60 * 60 * 1000 - 120_000..=now + 4 * 60 * 60 * 1000 + 120_000).contains(&exp),
+        "exp {exp} is not four hours from {now}"
+    );
+}
+
+#[tokio::test]
+async fn check_sso_surfaces_a_broken_provider_config() {
+    let router = sso_router(
+        true,
+        Arc::new(Client {
+            sso: Some(active_sso()),
+            ..Client::default()
+        }),
+        Arc::new(Teams::default()),
+        Arc::new(SsoSessions::default()),
+        Discovery::failing(Cause::error(Value::map([
+            (Value::kw("type"), Value::kw("validation")),
+            (Value::kw("code"), Value::kw("invalid-sso-config")),
+            (
+                Value::kw("discover-uri"),
+                Value::str("https://idp.example/.well-known/openid-configuration"),
+            ),
+        ]))),
+    );
+    let response = send(
+        &router,
+        post_sso(
+            Some(PROFILE),
+            None,
+            sso_params(None, Some(SSO_ORG), SSO_URL),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("invalid-sso-config")
     );
 }

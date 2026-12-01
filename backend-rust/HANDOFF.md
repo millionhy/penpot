@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.216 为 M118 团队移出组织；§7.215 为 M117 建团队并邀请 |
+| 最新记录 | §7.218 为 M120 组织 SSO 检查；§7.217 为 M119 离开组织 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -179,6 +179,7 @@
 | 阶段 B（M117） | **M117 ✅（2026-12-01）**：`create-team-with-invitations`。参数 `name`/可选 `features`/`emails`/`role`，封闭 schema 拒绝 `id`。清理并去重邮箱，超过 25 回 `max-invitations-by-request`；确认邀请者未静音后建团队，再复用邀请流水线写行、签令牌并入队邮件；回团队对象。新增 `TeamCreationStore` 窄接口并由 `PgTeamStore` 实现，服务器注入邀请命令。邀请路由 22 条；workspace 1153 passed + 76 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.215。已知偏差：quotes/audit/broadcast/feature 白名单未接、团队与邀请行不在同一事务、未跑真实 Nitrate 与邮件投递 |
 | 阶段 B（M118） | **M118 ✅（2026-12-01）**：`remove-team-from-organization`。参数 `team-id`/`organization-id`/`organization-name`；要求团队 owner 且非默认团队，flag 关闭回 `organization-does-not-exist`；打开时校验组织成员与 `move-teams` 策略（缺省 `"always"`，否则仅 `"always"` 放行），再 POST `api/organizations/<org>/remove-team`，成功回 204。新增 `remove_team_from_organization`、POST 助手、`team_is_default` 与 `allows_move_team`。rpc 路由 7 条 + 命令内 1 条单测；workspace 1161 passed + 76 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.216。已知偏差：未发团队变更 broadcast、未跑真实 Nitrate |
 | 阶段 B（M119） | **M119 ✅（2026-12-01）**：`leave-organization`。参数 `id`/`name`/`default-team-id`/`teams-to-delete`/`teams-to-leave`；flag 关闭回 `not-valid-teams`。打开时复算可删/可转/可退集合，owner 回 `organization-owner-cannot-leave`，集合不精确或转移目标不合规回 `not-valid-teams`；再 `assert-membership`，删除无文件团队（默认团队有文件则加 `[组织名] ` 前缀并清 `is_default`）、离开共享团队、脱离有文件的自有团队，最后 POST `remove-user` 回 204。新增 `remove_profile_from_organization`、`delete_team`、`leave_team`、`prefix_team_name_and_unset_default` 与 `soft_delete_team`。rpc 路由 7 条 + 命令内 4 条单测；workspace 1172 passed + 76 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.217。已知偏差：整条命令非单事务、broadcast 未接、未跑真实 Nitrate 与 live PG |
+| 阶段 B（M120） | **M120 ✅（2026-12-01）**：`check-nitrate-sso`。参数可选 `team-id`/`organization-id`（至少一个）与必填 `url`；flag 关闭回 satisfied，团队不可读回 `{authorized true, reason no-team-access}`。打开时读 `api/organizations/<org>/sso` 或 `api/teams/<team>/sso`：无配置或未启用回 satisfied，活跃且 `http_session_v2.props[:sso]` 未过期也回 satisfied；缺 issuer 回 `{authorized false, redirect-uri null}`，否则 OIDC 发现 + 4 小时 state 签名 + 授权重定向。新增 `OrganizationSso`、`organization_sso`/`organization_sso_by_team`、`SsoSessionStore`（`PgSessionStore` 解 Transit JSONB）、`OidcDiscovery`/`HttpOidcDiscovery` 与 `NitrateCommands::with_sso`。rpc 路由 9 条 + 命令内 7 条单测 + pg 1 条 `#[ignore]` live；workspace 1188 passed + 77 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.218。已知偏差：未发 SSO 审计事件、发现请求无重试、`public-uri` 的 query/fragment 被丢弃、未跑真实 Nitrate/OIDC 与 live PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

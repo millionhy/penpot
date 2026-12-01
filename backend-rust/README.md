@@ -338,6 +338,15 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   转移目标须为团队成员且非请求者。随后删除无文件团队、离开共享团队、
   给有文件的默认团队加 `[组织名] ` 前缀并清 `is_default`，最后 POST
   `api/organizations/<org>/remove-user`，成功回 204。
+- M120 已有：`check-nitrate-sso`。参数可选 `team-id` 或
+  `organization-id`（至少一个）与必填 `url`。flag 关闭回
+  `{authorized true, reason "sso-satisfied"}`；打开时团队不可读回
+  `{authorized true, reason "no-team-access"}`，随后读 Nitrate 的
+  `api/organizations/<org>/sso` 或 `api/teams/<team>/sso`。无配置或
+  未启用回 satisfied；活跃且 `http_session_v2.props` 里的会话未过期也回
+  satisfied。活跃但缺 `issuer` 回 `{authorized false, redirect-uri null}`；
+  否则做 OIDC 发现，签 4 小时 state 并回 `authorization_endpoint` 的
+  授权重定向，回调固定 `<public-uri>/api/auth/oidc/callback`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
