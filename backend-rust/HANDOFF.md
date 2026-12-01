@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.243 为 M145 LDAP 登录命令；§7.242 为 M144 LDAP 客户端 |
+| 最新记录 | §7.244 为 M146 binfile JSON 编码器；§7.243 为 M145 LDAP 登录命令 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -205,6 +205,7 @@
 | 阶段 B（M143） | **M143 ✅（2026-12-01）**：`create-font-variant`。需团队编辑权限，`font-id` 已有别队变体时回 not-found；校验字族、字重（十档）与字形，`uploads` 为 `{mtype: session-id}`。逐段复用 chunked-upload 的会话列表与对象读取，mtype 限四种字体格式、默认 30 MiB；资产写入 `team-font-variant` 桶后插 `team_font_variant` 行并回整行。rpc fonts 21 条；workspace 1306 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.241。已知偏差：媒体服务的缺格式转换、配额、审计/webhook 未接；`font-max-file-size` 走默认值 |
 | 阶段 B（M144） | **M144 ✅（2026-12-01）**：`crates/ldap`。明文、LDAPS 与 StartTLS 三种连接，证书走系统 trust store；自写最小 BER 编解码覆盖 bind/search/extended，过滤支持 RFC 4515 的 `&`、`|`、`!`、`=`、`=*` 子集并转义值。先服务账号 bind，再按邮箱检索（sizeLimit 1），最后以条目 DN 与用户密码 bind。4 条测试；workspace 1310 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.242。已知偏差：`login-with-ldap` 命令与自动建号未接；属性 option、分页、referral、SASL 未做 |
 | 阶段 B（M145） | **M145 ✅（2026-12-01）**：`login-with-ldap`。11 个 `ldap-*` 键解码；provider 只在 flag 打开且 host 与 bind 凭证齐全时建立，否则 `ldap-not-initialized`。先按输入邮箱做锁定门，目录拒绝记失败并可按阈值回 `account-locked`，应答缺属性回 `wrong-ldap-response`；认证通过后按目录邮箱取或走注册事务建 `auth-backend = ldap` 的激活资料（默认团队与 `Drafts` 同事务、`create-profile` 默认 props），再复用密码登录的会话应答。rpc `ldap_login` 6 条；workspace 1316 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.243。已知偏差：属性 option/分页/referral/SASL 未做；`wrong-ldap-response` 不带 explain；邀请 token 不重签 |
+| 阶段 B（M146） | **M146 ✅（2026-12-01）**：`crates/binfile` 的 JSON 编码器。关键字键转 lowerCamelCase、字符串键原样；关键字/符号值去标记；UUID 与 instant 转字符串；集合与向量转数组；二进制转 base64；`PathData` 转段数组。非有限浮点、未知 tag 与非标量键报错。9 条单测；记录见 `rewrite.md` §7.244。已知偏差：BigDecimal 走 JSON 数字可能丢尾随零；未与真实产物逐字节比对 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

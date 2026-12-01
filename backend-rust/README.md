@@ -498,6 +498,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   = ldap`、激活、密码占位 `!`、`create-profile` 默认 props），复用
   密码登录的 session/cookie 应答。`ldap_login` 6 条；workspace
   1316 passed + 81 ignored。
+- M146 已有：`crates/binfile` 的 JSON 编码器。关键字键转 lowerCamelCase、
+  字符串键原样，关键字/符号值去标记，UUID 与 instant 转字符串，集合与
+  向量转数组，二进制转 base64，`PathData` 转段数组；非有限浮点、未知
+  tag 与非标量键报错。9 条单测。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -6031,6 +6031,23 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.244 本轮（2026-12-01，第二百四十三批：backend-rust M146 binfile JSON 编码器）
+
+- 目标：新增 `crates/binfile`，为 `export-binfile` 提供 transit→JSON 的
+  文档编码。
+- 规则：关键字键转 lowerCamelCase（`page-id`→`pageId`），字符串键保持
+  原样；关键字与符号值去掉标记；UUID 与 instant 转字符串；集合与向量转
+  数组；二进制转 base64；`PathData` 转段数组（`{command,x,y,…}`）。
+- 边界：非有限浮点、未知 tag 与非标量键直接报错，避免静默写出错误数据。
+- 测试：9 条（camel 键、关键字值、UUID/instant、嵌套 map、字符串键、
+  集合、非法值、路径段、二进制）；`cargo test -p binfile` 全过，clippy
+  干净。
+- 已知偏差：BigDecimal 走 JSON 数字，可能丢尾随零；未与真实
+  `export-binfile` 产物逐字节比对。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.243 本轮（2026-12-01，第二百四十二批：backend-rust M145 LDAP 登录命令）
 
 - 目标：把 `login-with-ldap` 接进 RPC 注册表，并补齐 `ldap-*` 配置解码。
