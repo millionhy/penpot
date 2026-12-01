@@ -10,6 +10,7 @@ use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use httpclient::{BinaryTransport, FetchRequest, FetchResponse, TransportError};
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -357,6 +358,26 @@ struct Updates {
 impl Updates {
     fn calls(&self) -> Vec<FileUpdateInput> {
         self.calls.lock().expect("update calls").clone()
+    }
+}
+
+/// Records the backend audit rows written by `update-file`.
+#[derive(Clone, Default)]
+struct AuditRows {
+    rows: Arc<Mutex<Vec<AuditRow>>>,
+}
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.rows.lock().expect("audit rows").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.rows.lock().expect("audit rows").extend(rows);
+        Ok(())
     }
 }
 
@@ -1725,6 +1746,35 @@ fn app_full(
     notifier: Arc<dyn Notifier>,
     updates: Updates,
 ) -> Router {
+    app_full_with_audit(
+        files,
+        projects,
+        blobs,
+        media,
+        fetch,
+        enabled_features,
+        public_uri,
+        media_max_file_size,
+        notifier,
+        updates,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn app_full_with_audit(
+    files: Files,
+    projects: Projects,
+    blobs: Option<Arc<dyn FileBlobStore>>,
+    media: Option<Arc<dyn FileMediaStore>>,
+    fetch: Option<Arc<dyn BinaryTransport>>,
+    enabled_features: BTreeSet<String>,
+    public_uri: &str,
+    media_max_file_size: usize,
+    notifier: Arc<dyn Notifier>,
+    updates: Updates,
+    audit: Option<Arc<dyn AuditStore>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -1778,11 +1828,14 @@ fn app_full(
         files = files.with_image_transport(fetch);
     }
     files.register(&mut registry);
-    UpdateFileCommands::new(file_store.clone(), Arc::new(updates))
+    let mut update_commands = UpdateFileCommands::new(file_store.clone(), Arc::new(updates))
         .with_enabled_features(enabled_features.clone())
         .with_notifier(Arc::clone(&notifier))
-        .with_clock(Arc::new(|| NOW))
-        .register(&mut registry);
+        .with_clock(Arc::new(|| NOW));
+    if let Some(audit) = audit {
+        update_commands = update_commands.with_audit(audit);
+    }
+    update_commands.register(&mut registry);
     CreateFileCommands::new(create_store, Arc::clone(&projects), enabled_features)
         .with_clock(Arc::new(|| NOW))
         .register(&mut registry);
@@ -3976,6 +4029,27 @@ fn app_with_update(files: Files, updates: Updates, notifier: Arc<dyn Notifier>) 
     )
 }
 
+fn app_with_update_audit(
+    files: Files,
+    updates: Updates,
+    notifier: Arc<dyn Notifier>,
+    audit: Arc<dyn AuditStore>,
+) -> Router {
+    app_full_with_audit(
+        files,
+        Projects::same_team(),
+        None,
+        None,
+        None,
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+        notifier,
+        updates,
+        Some(audit),
+    )
+}
+
 fn update_params(revn: i64, vern: i64, changes: Value) -> Value {
     Value::map([
         (Value::kw("id"), Value::Uuid(FILE_A)),
@@ -4271,6 +4345,61 @@ async fn update_file_rejects_a_non_vector_change_list() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(code(&body(response).await), Some("params-validation"));
     assert!(updates.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_records_a_backend_audit_event() {
+    let updates = Updates {
+        revn: 7,
+        ..Updates::default()
+    };
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_update_audit(
+        unshared_bundle(),
+        updates,
+        Arc::new(NoopNotifier),
+        audit.clone(),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows = audit.rows();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.name, "update-file");
+    assert_eq!(row.source, "backend");
+    assert_eq!(row.kind, "action");
+    assert_eq!(row.profile_id, PROFILE);
+    assert_eq!(row.tracked_at_ms, NOW);
+    assert_eq!(row.created_at_ms, NOW);
+    assert_eq!(row.ip_addr, "0.0.0.0");
+    assert_eq!(
+        row.props,
+        Value::map([
+            (Value::kw("id"), Value::Uuid(FILE_A)),
+            (Value::kw("name"), Value::str("Landing")),
+            (
+                Value::kw("features"),
+                Value::vector([Value::str("components/v2")]),
+            ),
+            (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+            (Value::kw("team-id"), Value::Uuid(TEAM)),
+        ])
+    );
+    let Value::Map(context) = &row.context else {
+        panic!("unexpected audit context: {:?}", row.context);
+    };
+    assert_eq!(context.len(), 1);
+    assert!(matches!(context.get_kw("request-id"), Some(Value::Uuid(_))));
 }
 
 #[tokio::test]

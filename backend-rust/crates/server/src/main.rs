@@ -964,6 +964,61 @@ async fn login_lockout(
     Ok(Some(Arc::new(lockout)))
 }
 
+fn register_file_list_commands(
+    registry: &mut Registry,
+    config: &Config,
+    store: Arc<PgFileStore>,
+    projects: Arc<dyn rpc::commands::projects::ProjectStore>,
+    deletion_delay: std::time::Duration,
+    blob_store: Arc<dyn FileBlobStore>,
+    media_store: Arc<dyn FileMediaStore>,
+    notifier: Arc<dyn rpc::notify::Notifier>,
+) {
+    FileCommands::new(store, projects, config.tenant(), deletion_delay)
+        .with_blob_store(blob_store)
+        .with_media_store(media_store)
+        .with_image_transport(Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(
+            config,
+        ))))
+        .with_upload_limits(
+            config
+                .i64("quotes-upload-chunks-per-session")
+                .and_then(|value| i32::try_from(value).ok())
+                .unwrap_or(DEFAULT_MAX_CHUNKS_PER_SESSION),
+            config
+                .i64("upload-max-chunk-size")
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or(DEFAULT_UPLOAD_MAX_CHUNK_SIZE),
+        )
+        .with_upload_session_quota(
+            config
+                .i64("quotes-upload-sessions-per-profile")
+                .and_then(|value| i32::try_from(value).ok())
+                .unwrap_or(DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE),
+        )
+        .with_public_uri(config.public_uri())
+        .with_enabled_features(config::enabled_features(config.flags()))
+        .with_notifier(notifier)
+        .register(registry);
+}
+
+fn register_update_file_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    store: Arc<PgFileStore>,
+    update_store: Arc<PgFileUpdateStore>,
+    notifier: Arc<dyn rpc::notify::Notifier>,
+) {
+    let mut commands = UpdateFileCommands::new(store, update_store)
+        .with_enabled_features(config::enabled_features(config.flags()))
+        .with_notifier(notifier);
+    if config.flags().contains("audit-log") {
+        commands = commands.with_audit(Arc::new(PgAuditStore::new(database.clone())));
+    }
+    commands.register(registry);
+}
+
 fn update_file_store(
     database: &Database,
     config: &Config,
@@ -1001,37 +1056,16 @@ fn register_file_commands(
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()));
     let notifier: Arc<dyn rpc::notify::Notifier> = Arc::new(ws_runtime::BusNotifier::new(bus));
-    FileCommands::new(
+    register_file_list_commands(
+        registry,
+        config,
         store.clone(),
         Arc::clone(&projects),
-        config.tenant(),
         deletion_delay,
-    )
-    .with_blob_store(Arc::clone(&blob_store))
-    .with_media_store(media_store)
-    .with_image_transport(Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(
-        config,
-    ))))
-    .with_upload_limits(
-        config
-            .i64("quotes-upload-chunks-per-session")
-            .and_then(|value| i32::try_from(value).ok())
-            .unwrap_or(DEFAULT_MAX_CHUNKS_PER_SESSION),
-        config
-            .i64("upload-max-chunk-size")
-            .and_then(|value| usize::try_from(value).ok())
-            .unwrap_or(DEFAULT_UPLOAD_MAX_CHUNK_SIZE),
-    )
-    .with_upload_session_quota(
-        config
-            .i64("quotes-upload-sessions-per-profile")
-            .and_then(|value| i32::try_from(value).ok())
-            .unwrap_or(DEFAULT_MAX_UPLOAD_SESSIONS_PER_PROFILE),
-    )
-    .with_public_uri(config.public_uri())
-    .with_enabled_features(config::enabled_features(config.flags()))
-    .with_notifier(Arc::clone(&notifier))
-    .register(registry);
+        Arc::clone(&blob_store),
+        media_store,
+        Arc::clone(&notifier),
+    );
     let update_store = update_file_store(
         database,
         config,
@@ -1039,10 +1073,14 @@ fn register_file_commands(
         file_data_writer,
         deletion_delay,
     );
-    UpdateFileCommands::new(store.clone(), update_store)
-        .with_enabled_features(config::enabled_features(config.flags()))
-        .with_notifier(Arc::clone(&notifier))
-        .register(registry);
+    register_update_file_commands(
+        registry,
+        database,
+        config,
+        store.clone(),
+        update_store,
+        Arc::clone(&notifier),
+    );
     let viewer_store: Arc<dyn ViewerStore> = store.clone();
     ViewerCommands::new(viewer_store)
         .with_blob_store(Arc::clone(&blob_store))

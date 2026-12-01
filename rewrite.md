@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M185 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（迁移变换/校验/审计与 webhook/climit），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M186 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（迁移变换/校验/webhook/climit 与审计中间件），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.282 本轮（2026-12-02，第二百八十一批：backend-rust M186 update-file 审计）
+
+- 目标：`update-file` 成功后要像 Clojure 命令一样落一条审计事件，
+  字段取文件身份，不取请求参数。
+- `UpdateFileCommands` 增加可选 `AuditStore` 与 `with_audit`；server
+  只在 `audit-log` flag 打开时注入 `PgAuditStore`，与
+  `clone-template` 的做法一致。
+- 事件 `name = update-file`、`source = backend`、`kind = action`，
+  props 为 `id`/`name`/`features`/`project-id`/`team-id`，context
+  带 `request-id`；ip 取客户端地址，缺省 `0.0.0.0`。
+- 写审计失败只记 warn，不影响应答，复刻中间件的 try/catch。
+- server 拆出 `register_file_list_commands` 与
+  `register_update_file_commands`，保持 clippy 的行数上限。
+- 测试：files 新增 1 条审计用例，update-file 相关 13 条通过；
+  workspace 1522 passed + 82 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：只在命令层发事件，`audit` 中间件阶段仍为空操作；
+  真实 PG 未跑。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

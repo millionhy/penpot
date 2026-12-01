@@ -1801,7 +1801,13 @@ M185 补快照迁移：手动与自动快照都写创建时的迁移集合；
 `file_migration`，NULL 快照回退到 `legacy-*` 子集。pg 新增回退
 单测，rpc 快照相关 26 条通过；workspace 1521 passed + 82
 ignored。已知偏差：相关 SQL 未跑真实 PG，未回填旧快照数据。
-下一步补迁移变换、完整校验与审计/webhook/climit。
+下一步补迁移变换、完整校验与 webhook/climit。
+M186 补 `update-file` 审计事件：命令持可选 `AuditStore`，server
+在 `audit-log` flag 打开时注入 `PgAuditStore`；成功后写
+`name = update-file`、props 为文件身份（`id`/`name`/`features`/
+`project-id`/`team-id`）的行，失败只 warn。files 新增 1 条用例；
+workspace 1522 passed + 82 ignored。已知偏差：中间件审计阶段
+仍为空操作，未跑真实 PG。下一步补 webhook 事件与 climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
