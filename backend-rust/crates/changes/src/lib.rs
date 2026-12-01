@@ -77,6 +77,8 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
         "mod-obj" => mod_obj(data, change),
         "del-obj" => del_obj(data, change),
         "mov-objects" => mov_objects(data, change),
+        "reorder-children" => reorder_children(data, change),
+        "fix-obj" => fix_obj(data, change),
         "add-color" => add_color(data, change, timestamp_ms),
         "mod-color" => mod_color(data, change, timestamp_ms),
         "del-color" => del_entry(data, "colors", change),
@@ -696,6 +698,105 @@ fn update_frame_id(objects: &mut Map, frame_id: Uuid, id: Uuid) {
 
 fn is_frame(shape: &Value) -> bool {
     shape.get_kw("type").and_then(Value::as_keyword) == Some("frame")
+}
+
+/// `:reorder-children` / `process-children-reordering`: reorder the parent's
+/// child list by the position each id has in the change. Children the change
+/// does not mention keep their relative order and sort first, which mirrors
+/// the `-1` fallback in the reference.
+fn reorder_children(data: &mut Value, change: &Value) -> Result<(), Cause> {
+    let parent_id = required_uuid(change, "parent-id")?;
+    let shapes: Vec<Uuid> = change
+        .get_kw("shapes")
+        .and_then(Value::items)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(Value::as_uuid)
+        .collect();
+    let allow_altering = is_true(change.get_kw("allow-altering-copies"));
+
+    with_container(data, change, |container| {
+        let Some(Value::Map(mut objects)) = take(container, "objects") else {
+            return;
+        };
+        let Some(parent) = objects.get(&Value::Uuid(parent_id)).cloned() else {
+            container.insert(kw("objects"), Value::Map(objects));
+            return;
+        };
+        let Some(Value::List(old_shapes) | Value::Array(old_shapes)) =
+            parent.get_kw("shapes").cloned()
+        else {
+            container.insert(kw("objects"), Value::Map(objects));
+            return;
+        };
+        if !allow_altering && parent.get_kw("shape-ref").is_some() {
+            container.insert(kw("objects"), Value::Map(objects));
+            return;
+        }
+
+        // `(group-by second ...)` keeps the first index for a repeated id.
+        let mut index_of: std::collections::BTreeMap<Uuid, usize> =
+            std::collections::BTreeMap::new();
+        for (index, id) in shapes.iter().enumerate() {
+            index_of.entry(*id).or_insert(index);
+        }
+        let mut new_shapes = old_shapes.clone();
+        new_shapes.sort_by_key(|item| {
+            item.as_uuid()
+                .and_then(|id| index_of.get(&id).copied())
+                .map_or(-1, |index| i64::try_from(index).unwrap_or(i64::MAX))
+        });
+        // The `-1` fallback matches the reference: unlisted children sort
+        // first, and the stable sort keeps their original relative order.
+        if new_shapes != old_shapes {
+            if let Some(Value::Map(mut parent)) = objects.remove(&Value::Uuid(parent_id)) {
+                parent.insert(kw("shapes"), Value::List(new_shapes));
+                objects.insert(Value::Uuid(parent_id), Value::Map(parent));
+            }
+        }
+        container.insert(kw("objects"), Value::Map(objects));
+    });
+    Ok(())
+}
+
+/// `:fix-obj` / `ctst/fix-broken-children`: drop child ids missing from the
+/// object map. Any other repair code is a controlled internal error.
+fn fix_obj(data: &mut Value, change: &Value) -> Result<(), Cause> {
+    let id = required_uuid(change, "id")?;
+    let fix = change
+        .get_kw("fix")
+        .and_then(Value::as_keyword)
+        .unwrap_or("broken-children");
+    if fix != "broken-children" {
+        return Err(Cause::error(Value::map([
+            (kw("type"), kw("internal")),
+            (kw("code"), kw("fix-not-implemented")),
+            (kw("fix"), kw(fix)),
+        ])));
+    }
+
+    with_container(data, change, |container| {
+        let Some(Value::Map(mut objects)) = take(container, "objects") else {
+            return;
+        };
+        if let Some(Value::Map(mut shape)) = objects.remove(&Value::Uuid(id)) {
+            if let Some(Value::List(children) | Value::Array(children)) =
+                shape.remove(&kw("shapes"))
+            {
+                let kept: Vec<Value> = children
+                    .into_iter()
+                    .filter(|item| {
+                        item.as_uuid()
+                            .is_some_and(|child| objects.get(&Value::Uuid(child)).is_some())
+                    })
+                    .collect();
+                shape.insert(kw("shapes"), Value::List(kept));
+            }
+            objects.insert(Value::Uuid(id), Value::Map(shape));
+        }
+        container.insert(kw("objects"), Value::Map(objects));
+    });
+    Ok(())
 }
 
 fn apply_operation(shape: &mut Map, operation: &Value) -> Result<(), Cause> {
@@ -2740,5 +2841,122 @@ mod tests {
         }
         apply(&mut data, allowed);
         assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![GROUP, RECT]);
+    }
+
+    fn reorder_change(parent: Uuid, shapes: Vec<Uuid>) -> Value {
+        Value::map([
+            (kw("type"), kw("reorder-children")),
+            (kw("page-id"), Value::Uuid(P1)),
+            (kw("parent-id"), Value::Uuid(parent)),
+            (
+                kw("shapes"),
+                Value::List(shapes.into_iter().map(Value::Uuid).collect()),
+            ),
+        ])
+    }
+
+    #[test]
+    fn reorder_children_sorts_listed_ids_and_keeps_unlisted_first() {
+        let mut data = tree_data();
+        let mut objs = objects(&data, P1);
+        let Some(Value::Map(mut root)) = objs.remove(&Value::Uuid(ROOT_ID)) else {
+            panic!("root");
+        };
+        root.insert(
+            kw("shapes"),
+            Value::List(vec![
+                Value::Uuid(GROUP),
+                Value::Uuid(RECT),
+                Value::Uuid(COMPONENT),
+            ]),
+        );
+        objs.insert(Value::Uuid(ROOT_ID), Value::Map(root));
+        set_objects(&mut data, P1, objs);
+
+        apply(&mut data, reorder_change(ROOT_ID, vec![COMPONENT, GROUP]));
+        // RECT is unlisted and therefore keeps its place ahead of the pair.
+        assert_eq!(
+            shapes_of(&objects(&data, P1), ROOT_ID),
+            vec![RECT, COMPONENT, GROUP]
+        );
+    }
+
+    #[test]
+    fn reorder_children_refuses_to_restructure_a_component_copy() {
+        let mut data = tree_data();
+        let mut objs = objects(&data, P1);
+        let Some(Value::Map(mut root)) = objs.remove(&Value::Uuid(ROOT_ID)) else {
+            panic!("root");
+        };
+        root.insert(kw("shape-ref"), Value::Uuid(GROUP));
+        root.insert(
+            kw("shapes"),
+            Value::List(vec![Value::Uuid(GROUP), Value::Uuid(RECT)]),
+        );
+        objs.insert(Value::Uuid(ROOT_ID), Value::Map(root));
+        set_objects(&mut data, P1, objs);
+
+        apply(&mut data, reorder_change(ROOT_ID, vec![RECT, GROUP]));
+        assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![GROUP, RECT]);
+
+        let mut allowed = reorder_change(ROOT_ID, vec![RECT, GROUP]);
+        if let Value::Map(map) = &mut allowed {
+            map.insert(kw("allow-altering-copies"), Value::Bool(true));
+        }
+        apply(&mut data, allowed);
+        assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![RECT, GROUP]);
+    }
+
+    #[test]
+    fn fix_obj_drops_children_missing_from_the_object_map() {
+        let missing = Uuid::from_u128(0x9999);
+        let mut data = tree_data();
+        let mut objs = objects(&data, P1);
+        let Some(Value::Map(mut root)) = objs.remove(&Value::Uuid(ROOT_ID)) else {
+            panic!("root");
+        };
+        root.insert(
+            kw("shapes"),
+            Value::List(vec![Value::Uuid(GROUP), Value::Uuid(missing)]),
+        );
+        objs.insert(Value::Uuid(ROOT_ID), Value::Map(root));
+        set_objects(&mut data, P1, objs);
+
+        apply(
+            &mut data,
+            Value::map([
+                (kw("type"), kw("fix-obj")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("id"), Value::Uuid(ROOT_ID)),
+            ]),
+        );
+        // `missing` has no object entry, so the repair drops it and the list
+        // keeps only the ids that resolve.
+        assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![GROUP]);
+    }
+
+    #[test]
+    fn fix_obj_rejects_an_unknown_repair_code() {
+        let mut data = tree_data();
+        let cause = process_changes_at(
+            &mut data,
+            &[Value::map([
+                (kw("type"), kw("fix-obj")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("id"), Value::Uuid(ROOT_ID)),
+                (kw("fix"), kw("parents")),
+            ])],
+            AT,
+        )
+        .expect_err("unknown fix");
+        let data = cause.data().expect("ex-data");
+        assert_eq!(
+            data.get_kw("code").and_then(Value::as_keyword),
+            Some("fix-not-implemented")
+        );
+        assert_eq!(
+            data.get_kw("fix").and_then(Value::as_keyword),
+            Some("parents")
+        );
     }
 }
