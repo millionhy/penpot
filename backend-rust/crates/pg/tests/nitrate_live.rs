@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use pg::{PgNitrateProfiles, PgSessionStore, PgTeamStore};
-use rpc::commands::nitrate::{NitrateProfileStore, NitrateTeamStore, SsoSessionStore};
+use rpc::commands::nitrate::{
+    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamStore, SsoSessionStore,
+};
 use rpc::commands::teams::TeamStore;
 use transit::Value;
 use uuid::Uuid;
@@ -161,6 +163,79 @@ async fn session_sso_expiries_read_the_transit_props() {
         HashMap::new()
     );
 
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(profile)
+        .execute(database.pool())
+        .await
+        .expect("cleanup profile");
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn organization_writes_create_the_personal_team_and_drop_invitations() {
+    let database = database();
+    let store = PgTeamStore::new(database.clone());
+    let profile = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Member', '!', true)",
+    )
+    .bind(profile)
+    .bind(format!("rust-org-{profile}@example.com"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+
+    let team_id = store
+        .create_default_team(profile, &["components/v2".to_owned()], 1_700_000_000_000)
+        .await
+        .expect("default team");
+    let (name, is_default): (String, bool) =
+        sqlx::query_as("SELECT name, is_default FROM team WHERE id = $1")
+            .bind(team_id)
+            .fetch_one(database.pool())
+            .await
+            .expect("team row");
+    assert_eq!(name, "Personal Projects");
+    assert!(is_default);
+
+    let owner = sqlx::query_scalar::<_, bool>(
+        "SELECT is_owner FROM team_profile_rel WHERE team_id = $1 AND profile_id = $2",
+    )
+    .bind(team_id)
+    .bind(profile)
+    .fetch_one(database.pool())
+    .await
+    .expect("owner relation");
+    assert!(owner);
+
+    sqlx::query(
+        "INSERT INTO team_invitation (id, team_id, email_to, role, valid_until) \
+         VALUES ($1, $2, 'external@example.com', 'editor', now() + interval '1 hour')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(team_id)
+    .execute(database.pool())
+    .await
+    .expect("insert invitation");
+    store
+        .delete_team_external_invitations(team_id, &["external@example.com".to_owned()])
+        .await
+        .expect("delete invitations");
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM team_invitation WHERE team_id = $1")
+            .bind(team_id)
+            .fetch_one(database.pool())
+            .await
+            .expect("count invitations");
+    assert_eq!(remaining, 0);
+
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team_id)
+        .execute(database.pool())
+        .await
+        .expect("cleanup team");
     sqlx::query("DELETE FROM profile WHERE id = $1")
         .bind(profile)
         .execute(database.pool())

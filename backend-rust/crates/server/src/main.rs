@@ -609,7 +609,24 @@ fn register_nitrate_commands(
         )))),
         token,
     )
+    .with_organizations(
+        Arc::new(PgTeamStore::new(database.clone())),
+        default_organization_team_features(config),
+    )
     .register(registry);
+}
+
+/// `teams/create-default-organization-team`: the global feature set minus the
+/// frontend-only and no-team-inheritable features.
+fn default_organization_team_features(config: &Config) -> Vec<String> {
+    const NO_TEAM_INHERITABLE: &[&str] = &["fdata/path-data", "fdata/shape-data-type"];
+    config::enabled_features(config.flags())
+        .into_iter()
+        .filter(|feature| {
+            !config::FRONTEND_ONLY_FEATURES.contains(&feature.as_str())
+                && !NO_TEAM_INHERITABLE.contains(&feature.as_str())
+        })
+        .collect()
 }
 
 fn email_change_options(config: &Config) -> EmailChangeOptions {

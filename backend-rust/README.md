@@ -347,6 +347,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   satisfied。活跃但缺 `issuer` 回 `{authorized false, redirect-uri null}`；
   否则做 OIDC 发现，签 4 小时 state 并回 `authorization_endpoint` 的
   授权重定向，回调固定 `<public-uri>/api/auth/oidc/callback`。
+- M121 已有：`add-team-to-organization`。参数 `team-id` 与
+  `organization-id`；要求团队 owner 且非默认团队、请求者是目标组织成员。
+  打开时读团队当前组织与双方权限：源组织按 `move-teams` 判断（`never`
+  拒绝、`myOrganizations` 仅同 owner、缺省 `always`），目标组织按
+  `create-teams` 判断；随后为组织外的团队成员建 `Personal Projects`
+  默认团队并 `POST add-user`，再 `POST add-team`，最后按
+  `new-team-members` 删除不属于组织的待处理邀请，成功回 204。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

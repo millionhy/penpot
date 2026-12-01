@@ -1557,8 +1557,13 @@ M120 补了 `check-nitrate-sso`：按 `team-id`/`organization-id` 查 Nitrate
 的组织 SSO 配置，先校验团队读权限，再用 `http_session_v2.props` 判断
 会话是否已满足；活跃且无可用会话时走 OIDC 发现并签 4 小时 state，回
 `authorization_endpoint` 的授权重定向，缺 issuer 回空 `redirect-uri`。
-下一步转向 `add-team-to-organization` 与剩余管理端命令；`update-file`
-与 binfile 依赖仍暂缓，`clone-template` 也受 binfile 约束。
+M121 补了 `add-team-to-organization`：要求团队 owner 且非默认团队、请求者
+是目标组织成员，读双方组织权限后按源 `move-teams`（`never`/`myOrganizations`
+/`always`）与目标 `create-teams` 放行或拒绝；随后为组织外的团队成员建
+`Personal Projects` 默认团队并 `POST add-user`，再 `POST add-team`，最后
+按 `new-team-members` 删除不属于组织的待处理邀请。下一步转向剩余管理端
+命令；`update-file` 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile
+约束。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

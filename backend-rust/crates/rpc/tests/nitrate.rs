@@ -10,10 +10,11 @@ use base64::Engine as _;
 use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
-    NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateProfileStore,
-    NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery, OrganizationMembership,
-    OrganizationPermissions, OrganizationSso, OrganizationSummary, OrganizationTeam,
-    OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning,
+    NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateOrganizationStore,
+    NitrateProfileStore, NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery,
+    OrganizationMembership, OrganizationPermissions, OrganizationSso, OrganizationSummary,
+    OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore, SubscriptionWarning,
+    TeamOrganization,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
@@ -78,6 +79,12 @@ struct Client {
     sso_by_team: Option<OrganizationSso>,
     sso_org_calls: Mutex<Vec<Uuid>>,
     sso_team_calls: Mutex<Vec<Uuid>>,
+    team_org: Option<TeamOrganization>,
+    set_team_calls: Mutex<Vec<(Uuid, Uuid)>>,
+    add_profile_calls: Mutex<Vec<(Uuid, Uuid, Uuid)>>,
+    added_membership: Option<OrganizationMembership>,
+    memberships_by_profile: Vec<(Uuid, OrganizationMembership)>,
+    permissions_by_org: Vec<(Uuid, Option<OrganizationPermissions>)>,
     error: Option<Cause>,
 }
 
@@ -161,6 +168,13 @@ impl NitrateClient for Client {
             return Err(error.clone());
         }
         if let Some((_, membership)) = self
+            .memberships_by_profile
+            .iter()
+            .find(|(id, _)| *id == profile_id)
+        {
+            return Ok(Some(membership.clone()));
+        }
+        if let Some((_, membership)) = self
             .memberships_by_org
             .iter()
             .find(|(id, _)| *id == organization_id)
@@ -189,10 +203,17 @@ impl NitrateClient for Client {
 
     async fn organization_permissions(
         &self,
-        _organization_id: Uuid,
+        organization_id: Uuid,
     ) -> Result<Option<OrganizationPermissions>, Cause> {
         if let Some(error) = &self.error {
             return Err(error.clone());
+        }
+        if let Some((_, permissions)) = self
+            .permissions_by_org
+            .iter()
+            .find(|(id, _)| *id == organization_id)
+        {
+            return Ok(permissions.clone());
         }
         Ok(self.permissions.clone())
     }
@@ -281,6 +302,51 @@ impl NitrateClient for Client {
             .expect("sso team calls")
             .push(team_id);
         Ok(self.sso_by_team.clone())
+    }
+
+    async fn team_organization(&self, _team_id: Uuid) -> Result<Option<TeamOrganization>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.team_org)
+    }
+
+    async fn set_team_organization(
+        &self,
+        organization_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<(), Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.set_team_calls
+            .lock()
+            .expect("set team calls")
+            .push((organization_id, team_id));
+        Ok(())
+    }
+
+    async fn add_profile_to_organization(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+        team_id: Uuid,
+        _email: Option<&str>,
+    ) -> Result<Option<OrganizationMembership>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.add_profile_calls
+            .lock()
+            .expect("add profile calls")
+            .push((profile_id, organization_id, team_id));
+        Ok(Some(self.added_membership.clone().unwrap_or(
+            OrganizationMembership {
+                is_member: true,
+                organization_id: Some(organization_id),
+                created_at: None,
+            },
+        )))
     }
 }
 
@@ -3091,4 +3157,574 @@ async fn check_sso_surfaces_a_broken_provider_config() {
             .and_then(Value::as_keyword),
         Some("invalid-sso-config")
     );
+}
+
+const ORG_TARGET: Uuid = Uuid::from_u128(0x60);
+const ORG_SOURCE: Uuid = Uuid::from_u128(0x61);
+const MOVED_TEAM: Uuid = Uuid::from_u128(0x62);
+const JOINING_MEMBER: Uuid = Uuid::from_u128(0x63);
+const NEW_DEFAULT_TEAM: Uuid = Uuid::from_u128(0x64);
+
+/// [`Teams`] with a fixed `is-default` answer.
+struct DefaultTeams {
+    inner: Teams,
+}
+
+#[async_trait::async_trait]
+impl NitrateTeamStore for DefaultTeams {
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        self.inner.team_permissions(profile_id, team_id).await
+    }
+
+    async fn team_member_ids(&self, team_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        self.inner.team_member_ids(team_id).await
+    }
+
+    async fn team_invitation_emails(&self, team_id: Uuid) -> Result<Vec<String>, Cause> {
+        self.inner.team_invitation_emails(team_id).await
+    }
+
+    async fn organization_teams_for_profile(
+        &self,
+        profile_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamRow>, Cause> {
+        self.inner
+            .organization_teams_for_profile(profile_id, team_ids)
+            .await
+    }
+
+    async fn team_file_counts(&self, team_ids: &[Uuid]) -> Result<HashMap<Uuid, i64>, Cause> {
+        self.inner.team_file_counts(team_ids).await
+    }
+
+    async fn team_member_rows(
+        &self,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
+        self.inner.team_member_rows(team_ids).await
+    }
+
+    async fn team_is_default(&self, _team_id: Uuid) -> Result<Option<bool>, Cause> {
+        Ok(Some(true))
+    }
+
+    async fn leave_team(
+        &self,
+        team_id: Uuid,
+        profile_id: Uuid,
+        reassign_to: Option<Uuid>,
+    ) -> Result<(), Cause> {
+        self.inner
+            .leave_team(team_id, profile_id, reassign_to)
+            .await
+    }
+
+    async fn delete_team(
+        &self,
+        team_id: Uuid,
+        allow_default: bool,
+        deleted_at_ms: i64,
+        now_ms: i64,
+        queue: &str,
+    ) -> Result<(), Cause> {
+        self.inner
+            .delete_team(team_id, allow_default, deleted_at_ms, now_ms, queue)
+            .await
+    }
+
+    async fn prefix_team_name_and_unset_default(
+        &self,
+        team_id: Uuid,
+        prefix: &str,
+    ) -> Result<(), Cause> {
+        self.inner
+            .prefix_team_name_and_unset_default(team_id, prefix)
+            .await
+    }
+}
+
+#[derive(Default)]
+struct OrganizationWrites {
+    created: Mutex<Vec<(Uuid, Vec<String>)>>,
+    deleted_invitations: Mutex<Vec<(Uuid, Vec<String>)>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateOrganizationStore for OrganizationWrites {
+    async fn create_default_team(
+        &self,
+        profile_id: Uuid,
+        features: &[String],
+        _now_ms: i64,
+    ) -> Result<Uuid, Cause> {
+        self.created
+            .lock()
+            .expect("created teams")
+            .push((profile_id, features.to_vec()));
+        Ok(NEW_DEFAULT_TEAM)
+    }
+
+    async fn delete_team_external_invitations(
+        &self,
+        team_id: Uuid,
+        emails: &[String],
+    ) -> Result<(), Cause> {
+        self.deleted_invitations
+            .lock()
+            .expect("deleted invitations")
+            .push((team_id, emails.to_vec()));
+        Ok(())
+    }
+}
+
+fn organization_membership(is_member: bool) -> OrganizationMembership {
+    OrganizationMembership {
+        is_member,
+        organization_id: Some(ORG_TARGET),
+        created_at: None,
+    }
+}
+
+fn organization_permissions(
+    owner_id: Uuid,
+    permissions: &[(&str, &str)],
+) -> OrganizationPermissions {
+    OrganizationPermissions {
+        organization_id: ORG_TARGET,
+        owner_id,
+        permissions: permissions
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect(),
+    }
+}
+
+fn add_team_params() -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(MOVED_TEAM)),
+        (Value::kw("organization-id"), Value::Uuid(ORG_TARGET)),
+    ])
+}
+
+fn add_team_router(
+    enabled: bool,
+    client: Arc<Client>,
+    teams: Arc<dyn NitrateTeamStore>,
+    profiles: Arc<Profiles>,
+    writes: Arc<OrganizationWrites>,
+) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        enabled,
+        Some(client as Arc<dyn NitrateClient>),
+        profiles,
+        teams,
+        "http://penpot.test/",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_organizations(writes, vec!["components/v2".to_owned()])
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn joining_client(permissions: OrganizationPermissions) -> Arc<Client> {
+    joining_client_with_members(permissions, Vec::new())
+}
+
+fn joining_client_with_members(
+    permissions: OrganizationPermissions,
+    memberships_by_profile: Vec<(Uuid, OrganizationMembership)>,
+) -> Arc<Client> {
+    Arc::new(Client {
+        membership: Some(organization_membership(true)),
+        members: Some(vec![PROFILE]),
+        permissions: Some(permissions),
+        memberships_by_profile,
+        ..Client::default()
+    })
+}
+
+fn owner_team_store() -> Arc<dyn NitrateTeamStore> {
+    Arc::new(Teams {
+        flags: Some(owner_flags()),
+        member_ids: vec![PROFILE, JOINING_MEMBER],
+    })
+}
+
+#[tokio::test]
+async fn add_team_attaches_it_and_prepares_new_members() {
+    let client = joining_client_with_members(
+        organization_permissions(
+            PROFILE,
+            &[
+                ("create-teams", "any"),
+                ("move-teams", "always"),
+                ("new-team-members", "members"),
+            ],
+        ),
+        vec![(JOINING_MEMBER, organization_membership(false))],
+    );
+    let writes = Arc::new(OrganizationWrites::default());
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        owner_team_store(),
+        Arc::new(Profiles::default()),
+        Arc::clone(&writes),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        writes.created.lock().expect("created").as_slice(),
+        &[(JOINING_MEMBER, vec!["components/v2".to_owned()])]
+    );
+    assert_eq!(
+        client.add_profile_calls.lock().expect("added").as_slice(),
+        &[(JOINING_MEMBER, ORG_TARGET, NEW_DEFAULT_TEAM)]
+    );
+    assert_eq!(
+        client.set_team_calls.lock().expect("moved").as_slice(),
+        &[(ORG_TARGET, MOVED_TEAM)]
+    );
+    assert!(writes
+        .deleted_invitations
+        .lock()
+        .expect("deleted")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn add_team_deletes_pending_external_invitations() {
+    let client = joining_client(organization_permissions(
+        PROFILE,
+        &[("create-teams", "any"), ("new-team-members", "members")],
+    ));
+    let teams = Arc::new(InvitingTeams {
+        inner: Teams {
+            flags: Some(owner_flags()),
+            member_ids: vec![PROFILE],
+        },
+        emails: vec!["external@example.com".to_owned()],
+    });
+    let writes = Arc::new(OrganizationWrites::default());
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        teams,
+        Arc::new(Profiles::default()),
+        Arc::clone(&writes),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        writes
+            .deleted_invitations
+            .lock()
+            .expect("deleted")
+            .as_slice(),
+        &[(MOVED_TEAM, vec!["external@example.com".to_owned()])]
+    );
+}
+
+#[tokio::test]
+async fn add_team_keeps_invitations_when_anybody_can_join() {
+    let client = joining_client(organization_permissions(
+        PROFILE,
+        &[("create-teams", "any"), ("new-team-members", "anyone")],
+    ));
+    let teams = Arc::new(InvitingTeams {
+        inner: Teams {
+            flags: Some(owner_flags()),
+            member_ids: vec![PROFILE],
+        },
+        emails: vec!["external@example.com".to_owned()],
+    });
+    let writes = Arc::new(OrganizationWrites::default());
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        teams,
+        Arc::new(Profiles::default()),
+        Arc::clone(&writes),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(writes
+        .deleted_invitations
+        .lock()
+        .expect("deleted")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn add_team_requires_the_owner() {
+    let client = Arc::new(Client::default());
+    let writes = Arc::new(OrganizationWrites::default());
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        Arc::new(Teams::default()),
+        Arc::new(Profiles::default()),
+        Arc::clone(&writes),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("insufficient-permissions")
+    );
+    assert!(client.set_team_calls.lock().expect("moved").is_empty());
+}
+
+#[tokio::test]
+async fn add_team_rejects_the_default_team() {
+    let client = Arc::new(Client::default());
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        Arc::new(DefaultTeams {
+            inner: Teams {
+                flags: Some(owner_flags()),
+                member_ids: Vec::new(),
+            },
+        }),
+        Arc::new(Profiles::default()),
+        Arc::new(OrganizationWrites::default()),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("cant-move-default-team")
+    );
+}
+
+#[tokio::test]
+async fn add_team_is_not_valid_when_the_flag_is_off() {
+    let client = Arc::new(Client::default());
+    let router = add_team_router(
+        false,
+        Arc::clone(&client),
+        owner_team_store(),
+        Arc::new(Profiles::default()),
+        Arc::new(OrganizationWrites::default()),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("organization-does-not-exist")
+    );
+    assert!(client.set_team_calls.lock().expect("moved").is_empty());
+}
+
+#[tokio::test]
+async fn add_team_requires_organization_membership() {
+    let client = Arc::new(Client {
+        membership: Some(organization_membership(false)),
+        ..Client::default()
+    });
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        owner_team_store(),
+        Arc::new(Profiles::default()),
+        Arc::new(OrganizationWrites::default()),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("user-doesnt-belong-organization")
+    );
+}
+
+#[tokio::test]
+async fn add_team_honors_the_source_move_policy() {
+    for (policy, source_owner, expected) in [
+        ("never", PROFILE, StatusCode::BAD_REQUEST),
+        ("myOrganizations", PROFILE, StatusCode::NO_CONTENT),
+        (
+            "myOrganizations",
+            Uuid::from_u128(0x99),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let client = Arc::new(Client {
+            membership: Some(organization_membership(true)),
+            members: Some(vec![PROFILE]),
+            team_org: Some(TeamOrganization {
+                organization_id: Some(ORG_SOURCE),
+            }),
+            permissions_by_org: vec![
+                (
+                    ORG_SOURCE,
+                    Some(OrganizationPermissions {
+                        organization_id: ORG_SOURCE,
+                        owner_id: source_owner,
+                        permissions: HashMap::from([("move-teams".to_owned(), policy.to_owned())]),
+                    }),
+                ),
+                (
+                    ORG_TARGET,
+                    Some(organization_permissions(
+                        PROFILE,
+                        &[
+                            ("create-teams", "any"),
+                            ("move-teams", "always"),
+                            ("new-team-members", "members"),
+                        ],
+                    )),
+                ),
+            ],
+            ..Client::default()
+        });
+        let router = add_team_router(
+            true,
+            Arc::clone(&client),
+            Arc::new(Teams {
+                flags: Some(owner_flags()),
+                member_ids: vec![PROFILE],
+            }),
+            Arc::new(Profiles::default()),
+            Arc::new(OrganizationWrites::default()),
+        );
+        let response = send(
+            &router,
+            post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+        )
+        .await;
+        assert_eq!(response.status(), expected, "policy {policy}");
+        if expected == StatusCode::BAD_REQUEST {
+            assert_eq!(
+                body(response)
+                    .await
+                    .get_kw("code")
+                    .and_then(Value::as_keyword),
+                Some("not-allowed")
+            );
+            assert!(client.set_team_calls.lock().expect("moved").is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn add_team_honors_the_target_create_team_policy() {
+    let client = joining_client(organization_permissions(
+        Uuid::from_u128(0x99),
+        &[("create-teams", "onlyMe")],
+    ));
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        owner_team_store(),
+        Arc::new(Profiles::default()),
+        Arc::new(OrganizationWrites::default()),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let data = body(response).await;
+    assert_eq!(
+        data.get_kw("code").and_then(Value::as_keyword),
+        Some("not-allowed")
+    );
+    assert_eq!(
+        data.get_kw("hint").and_then(Value::as_str),
+        Some("You are not allowed to add teams in this organization")
+    );
+}
+
+#[tokio::test]
+async fn add_team_reports_a_rejected_member() {
+    let client = Arc::new(Client {
+        membership: Some(organization_membership(true)),
+        members: Some(vec![PROFILE]),
+        permissions: Some(organization_permissions(
+            PROFILE,
+            &[
+                ("create-teams", "any"),
+                ("move-teams", "always"),
+                ("new-team-members", "members"),
+            ],
+        )),
+        added_membership: Some(OrganizationMembership {
+            is_member: false,
+            organization_id: Some(ORG_TARGET),
+            created_at: None,
+        }),
+        memberships_by_profile: vec![(JOINING_MEMBER, organization_membership(false))],
+        ..Client::default()
+    });
+    let router = add_team_router(
+        true,
+        Arc::clone(&client),
+        owner_team_store(),
+        Arc::new(Profiles::default()),
+        Arc::new(OrganizationWrites::default()),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("failed-add-profile-organization-nitrate")
+    );
+    assert!(client.set_team_calls.lock().expect("moved").is_empty());
 }

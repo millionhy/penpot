@@ -105,9 +105,30 @@ impl OrganizationPermissions {
     /// value except `"always"` denies the move.
     #[must_use]
     pub fn allows_move_team(&self) -> bool {
-        self.permissions
-            .get("move-teams")
-            .is_none_or(|value| value == "always")
+        self.allows_move_team_to(false)
+    }
+
+    /// `(cto/allowed? :move-team ...)` with a target organization: the
+    /// missing value defaults to `"always"`, `"myOrganizations"` follows the
+    /// owner comparison, and `"never"` denies every caller.
+    #[must_use]
+    pub fn allows_move_team_to(&self, target_organization_same_owner: bool) -> bool {
+        match self.permissions.get("move-teams").map(String::as_str) {
+            None | Some("always") => true,
+            Some("myOrganizations") => target_organization_same_owner,
+            _ => false,
+        }
+    }
+
+    /// `(cto/allowed? :create-team ...)`: the organization owner always
+    /// passes, and the missing policy defaults to `"any"`.
+    #[must_use]
+    pub fn allows_create_team(&self, profile_id: Uuid) -> bool {
+        self.owner_id == profile_id
+            || self
+                .permissions
+                .get("create-teams")
+                .is_none_or(|value| value == "any")
     }
 }
 
@@ -136,6 +157,12 @@ pub struct OrganizationSso {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub issuer: Option<String>,
+}
+
+/// `cto/schema:team-with-organization` narrowed to the organization id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeamOrganization {
+    pub organization_id: Option<Uuid>,
 }
 
 /// `sql:get-member-teams-info`: one organization team joined with the
@@ -258,6 +285,46 @@ pub trait NitrateClient: Send + Sync {
         &self,
         team_id: Uuid,
     ) -> Result<Option<OrganizationSso>, Cause>;
+
+    /// GET `api/teams/<team>`, the team's current organization.
+    async fn team_organization(&self, team_id: Uuid) -> Result<Option<TeamOrganization>, Cause>;
+
+    /// POST `api/organizations/<org>/add-team`.
+    async fn set_team_organization(
+        &self,
+        organization_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<(), Cause>;
+
+    /// POST `api/organizations/<org>/add-user`.
+    async fn add_profile_to_organization(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+        team_id: Uuid,
+        email: Option<&str>,
+    ) -> Result<Option<OrganizationMembership>, Cause>;
+}
+
+/// `teams/initialize-user-in-organization` writes
+/// `add-team-to-organization` needs.
+#[async_trait]
+pub trait NitrateOrganizationStore: Send + Sync {
+    /// `teams/create-default-organization-team`: a `Personal Projects` team
+    /// with its owner relation and `Drafts` project.
+    async fn create_default_team(
+        &self,
+        profile_id: Uuid,
+        features: &[String],
+        now_ms: i64,
+    ) -> Result<Uuid, Cause>;
+
+    /// `sql:delete-team-external-invitations`.
+    async fn delete_team_external_invitations(
+        &self,
+        team_id: Uuid,
+        emails: &[String],
+    ) -> Result<(), Cause>;
 }
 
 /// `http_session_v2.props` reads `check-nitrate-sso` needs.
@@ -360,6 +427,11 @@ pub struct NitrateCommands {
     oidc: Arc<dyn OidcDiscovery>,
     /// One-shot token issuer for the OIDC state.
     token: Option<Token>,
+    /// Organization writes of `add-team-to-organization`; absent in the
+    /// read-only test routers.
+    organizations: Option<Arc<dyn NitrateOrganizationStore>>,
+    /// `teams/create-default-organization-team`'s feature set.
+    default_team_features: Vec<String>,
 }
 
 impl NitrateCommands {
@@ -385,6 +457,8 @@ impl NitrateCommands {
             sso_sessions: Arc::new(NoopSsoSessions),
             oidc: Arc::new(UnavailableOidc),
             token: None,
+            organizations: None,
+            default_team_features: Vec::new(),
         }
     }
 
@@ -405,6 +479,18 @@ impl NitrateCommands {
         self.sso_sessions = sso_sessions;
         self.oidc = oidc;
         self.token = Some(token);
+        self
+    }
+
+    /// Wire the organization writes of `add-team-to-organization`.
+    #[must_use]
+    pub fn with_organizations(
+        mut self,
+        organizations: Arc<dyn NitrateOrganizationStore>,
+        default_team_features: Vec<String>,
+    ) -> Self {
+        self.organizations = Some(organizations);
+        self.default_team_features = default_team_features;
         self
     }
 
@@ -540,6 +626,31 @@ impl NitrateCommands {
                 ParamSpec::required("team-id", ParamKind::Uuid),
                 ParamSpec::required("organization-id", ParamKind::Uuid),
                 ParamSpec::required("organization-name", ParamKind::Str),
+            ])),
+        );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        let profiles = Arc::clone(&self.profiles);
+        let organizations = self.organizations.clone();
+        let features = self.default_team_features.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("add-team-to-organization", move |ctx| {
+                add_team_to_organization(
+                    enabled,
+                    client.clone(),
+                    Arc::clone(&teams),
+                    Arc::clone(&profiles),
+                    organizations.clone(),
+                    &features,
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required("organization-id", ParamKind::Uuid),
             ])),
         );
 
@@ -1360,6 +1471,249 @@ fn remove_team_from_organization(
     })
 }
 
+fn failed_add_profile_organization(
+    profile_id: Uuid,
+    organization_id: Uuid,
+    default_team_id: Uuid,
+) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("internal")),
+        (
+            Value::kw("code"),
+            Value::kw("failed-add-profile-organization-nitrate"),
+        ),
+        (
+            Value::kw("context"),
+            Value::map([
+                (Value::kw("profile-id"), Value::Uuid(profile_id)),
+                (Value::kw("organization-id"), Value::Uuid(organization_id)),
+                (Value::kw("default-team-id"), Value::Uuid(default_team_id)),
+            ]),
+        ),
+    ]))
+}
+
+/// `teams/initialize-user-in-organization`: give a new member a default
+/// team and register them with Nitrate.
+async fn initialize_user_in_organization(
+    client: &dyn NitrateClient,
+    store: &dyn NitrateOrganizationStore,
+    features: &[String],
+    profile_id: Uuid,
+    organization_id: Uuid,
+    now_ms: i64,
+) -> Result<(), Cause> {
+    let membership = client
+        .organization_membership(profile_id, organization_id)
+        .await?;
+    let Some(membership) = membership else {
+        return Ok(());
+    };
+    if membership.organization_id.is_none() || membership.is_member {
+        return Ok(());
+    }
+    let default_team_id = store
+        .create_default_team(profile_id, features, now_ms)
+        .await?;
+    let added = client
+        .add_profile_to_organization(profile_id, organization_id, default_team_id, None)
+        .await?;
+    if !added.is_some_and(|membership| membership.is_member) {
+        return Err(failed_add_profile_organization(
+            profile_id,
+            organization_id,
+            default_team_id,
+        ));
+    }
+    Ok(())
+}
+
+/// `get-external-invitation-info`: pending invitations whose recipient is
+/// not an organization member, unless the organization admits anybody.
+async fn external_invitation_emails(
+    client: &dyn NitrateClient,
+    profiles: &dyn NitrateProfileStore,
+    teams: &dyn NitrateTeamStore,
+    team_id: Uuid,
+    organization_id: Uuid,
+) -> Result<Vec<String>, Cause> {
+    let allows_anybody = client
+        .organization_permissions(organization_id)
+        .await?
+        .is_none_or(|permissions| permissions.allows_anybody());
+    if allows_anybody {
+        return Ok(Vec::new());
+    }
+    let emails = teams.team_invitation_emails(team_id).await?;
+    if emails.is_empty() {
+        return Ok(Vec::new());
+    }
+    let member_ids: HashSet<Uuid> = client
+        .organization_members(organization_id)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let member_emails: HashSet<String> = profiles
+        .profile_ids_by_emails(&emails)
+        .await?
+        .into_iter()
+        .filter(|(_, profile_id)| member_ids.contains(profile_id))
+        .map(|(email, _)| email)
+        .collect();
+    Ok(emails
+        .into_iter()
+        .filter(|email| !member_emails.contains(email))
+        .collect())
+}
+
+/// `add-team-to-organization`'s gate: read both organizations' policies and
+/// apply the source `move-teams` and target `create-teams` rules.
+async fn check_organization_policies(
+    client: &dyn NitrateClient,
+    profile_id: Uuid,
+    team_id: Uuid,
+    organization_id: Uuid,
+) -> Result<(), Cause> {
+    let source_organization_id = client
+        .team_organization(team_id)
+        .await?
+        .and_then(|team| team.organization_id);
+    let source_permissions = match source_organization_id {
+        Some(source_organization_id) => {
+            client
+                .organization_permissions(source_organization_id)
+                .await?
+        }
+        None => None,
+    };
+    let target_permissions = client.organization_permissions(organization_id).await?;
+    let same_owner = matches!(
+        (&source_permissions, &target_permissions),
+        (Some(source), Some(target)) if source.owner_id == target.owner_id
+    );
+    let Some(target_permissions) = target_permissions else {
+        return Err(not_allowed("Unable to verify organization permissions"));
+    };
+    if source_organization_id.is_some() {
+        let Some(source_permissions) = source_permissions else {
+            return Err(not_allowed("Unable to verify organization permissions"));
+        };
+        if !source_permissions.allows_move_team_to(same_owner) {
+            return Err(not_allowed(
+                "You are not allowed to move teams that are part of this organization. \
+                 If you need more information, contact the owner.",
+            ));
+        }
+    }
+    if !target_permissions.allows_create_team(profile_id) {
+        return Err(not_allowed(
+            "You are not allowed to add teams in this organization",
+        ));
+    }
+    Ok(())
+}
+
+/// `add-team-to-organization`: attach one owned, non-default team to an
+/// organization after checking both organizations' policies.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one registration table per Nitrate command"
+)]
+fn add_team_to_organization(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    profiles: Arc<dyn NitrateProfileStore>,
+    organizations: Option<Arc<dyn NitrateOrganizationStore>>,
+    features: &[String],
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    let features = features.to_vec();
+    Box::pin(async move {
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(team_id) = ctx.param("team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+
+        let flags = teams.team_permissions(profile_id, team_id).await?;
+        if !flags.is_some_and(|flags| flags.is_owner) {
+            return Err(insufficient_permissions());
+        }
+        if teams.team_is_default(team_id).await? == Some(true) {
+            return Err(cant_move_default_team());
+        }
+        if !enabled {
+            // `nitrate/call` returns nil with the flag off, so the membership
+            // check answers that the organization does not exist.
+            return Err(organization_does_not_exist());
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        assert_membership(client.as_ref(), profile_id, organization_id).await?;
+
+        let members_before: HashSet<Uuid> = client
+            .organization_members(organization_id)
+            .await?
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        check_organization_policies(client.as_ref(), profile_id, team_id, organization_id).await?;
+
+        let member_ids = teams.team_member_ids(team_id).await?;
+        let new_member_ids: Vec<Uuid> = member_ids
+            .into_iter()
+            .filter(|member_id| *member_id != profile_id && !members_before.contains(member_id))
+            .collect();
+        if !new_member_ids.is_empty() {
+            let Some(organizations) = organizations.as_ref() else {
+                return Err(not_configured());
+            };
+            let now_ms = clock();
+            for member_id in new_member_ids {
+                initialize_user_in_organization(
+                    client.as_ref(),
+                    organizations.as_ref(),
+                    &features,
+                    member_id,
+                    organization_id,
+                    now_ms,
+                )
+                .await?;
+            }
+        }
+
+        client
+            .set_team_organization(organization_id, team_id)
+            .await?;
+
+        let external_emails = external_invitation_emails(
+            client.as_ref(),
+            profiles.as_ref(),
+            teams.as_ref(),
+            team_id,
+            organization_id,
+        )
+        .await?;
+        if !external_emails.is_empty() {
+            let Some(organizations) = organizations.as_ref() else {
+                return Err(not_configured());
+            };
+            organizations
+                .delete_team_external_invitations(team_id, &external_emails)
+                .await?;
+        }
+        Ok(CommandResult::empty())
+    })
+}
+
 /// One item of `leave-organization`'s `teams-to-leave`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LeaveTeam {
@@ -2075,6 +2429,51 @@ impl NitrateClient for NitrateHttpClient {
             .await?;
         Ok(body.and_then(|body| parse_organization_sso(&body)))
     }
+
+    async fn team_organization(&self, team_id: Uuid) -> Result<Option<TeamOrganization>, Cause> {
+        let body = self.fetch(&format!("api/teams/{team_id}"), None).await?;
+        Ok(body.and_then(|body| parse_team_organization(&body)))
+    }
+
+    async fn set_team_organization(
+        &self,
+        organization_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<(), Cause> {
+        let document = serde_json::json!({
+            "teamId": team_id.to_string(),
+            "isYourPenpot": false,
+        });
+        self.post(
+            &format!("api/organizations/{organization_id}/add-team"),
+            None,
+            document.to_string(),
+        )
+        .await
+    }
+
+    async fn add_profile_to_organization(
+        &self,
+        profile_id: Uuid,
+        organization_id: Uuid,
+        team_id: Uuid,
+        email: Option<&str>,
+    ) -> Result<Option<OrganizationMembership>, Cause> {
+        let mut document = serde_json::Map::new();
+        document.insert("userId".to_owned(), Json::String(profile_id.to_string()));
+        document.insert("teamId".to_owned(), Json::String(team_id.to_string()));
+        if let Some(email) = email {
+            document.insert("email".to_owned(), Json::String(email.to_owned()));
+        }
+        let body = self
+            .post_fetch(
+                &format!("api/organizations/{organization_id}/add-user"),
+                None,
+                Json::Object(document).to_string(),
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_membership(&body)))
+    }
 }
 
 impl NitrateHttpClient {
@@ -2089,10 +2488,20 @@ impl NitrateHttpClient {
     /// POST with the mutable calls' schema of `nil`: any 2xx, 4xx or 204 is
     /// accepted, and only a 5xx or transport failure becomes an error.
     async fn post(&self, path: &str, profile_id: Option<Uuid>, body: String) -> Result<(), Cause> {
+        self.post_fetch(path, profile_id, body).await?;
+        Ok(())
+    }
+
+    /// `post` for the calls whose 2xx body the command still reads.
+    async fn post_fetch(
+        &self,
+        path: &str,
+        profile_id: Option<Uuid>,
+        body: String,
+    ) -> Result<Option<String>, Cause> {
         let uri = join_uri(&self.base_uri, path);
         let response = self.request("POST", &uri, profile_id, body).await?;
-        interpret(&uri, response)?;
-        Ok(())
+        interpret(&uri, response)
     }
 
     /// DELETE with the mutable calls' schema of `nil`.
@@ -2566,6 +2975,22 @@ fn parse_organization_sso(body: &str) -> Option<OrganizationSso> {
         client_secret,
         issuer,
     })
+}
+
+/// `cto/schema:team-with-organization` narrowed to `[:organization :id]`.
+fn parse_team_organization(body: &str) -> Option<TeamOrganization> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    let organization_id = match map.get("organization") {
+        None | Some(Json::Null) => None,
+        Some(Json::Object(organization)) => {
+            let id = uuid_field(organization, &["id"])?;
+            Some(id)
+        }
+        Some(_) => return None,
+    };
+    Some(TeamOrganization { organization_id })
 }
 
 /// `json/read-kebab-key`'s effect on the permission names.
@@ -3639,5 +4064,143 @@ mod tests {
             "https://penpot.test/api/auth/oidc/callback"
         );
         assert!(oidc_callback_uri("not a uri").is_err());
+    }
+
+    #[test]
+    fn parses_team_organization() {
+        let organization_id = Uuid::from_u128(0x41);
+        assert_eq!(
+            parse_team_organization(&format!(
+                r#"{{"id":"00000000-0000-0000-0000-000000000042",
+                     "organization":{{"id":"{organization_id}"}}}}"#
+            )),
+            Some(TeamOrganization {
+                organization_id: Some(organization_id)
+            })
+        );
+        assert_eq!(
+            parse_team_organization(r#"{"organization":null}"#),
+            Some(TeamOrganization {
+                organization_id: None
+            })
+        );
+        assert_eq!(
+            parse_team_organization(r#"{"id":"00000000-0000-0000-0000-000000000042"}"#),
+            Some(TeamOrganization {
+                organization_id: None
+            })
+        );
+        for body in [
+            "null",
+            "[]",
+            r#"{"organization":7}"#,
+            r#"{"organization":{}}"#,
+            r#"{"organization":{"id":"nope"}}"#,
+            "nope",
+        ] {
+            assert_eq!(parse_team_organization(body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn reads_the_organization_policies() {
+        let owner = Uuid::from_u128(1);
+        let stranger = Uuid::from_u128(2);
+        let with = |key: &str, value: &str| OrganizationPermissions {
+            organization_id: Uuid::from_u128(9),
+            owner_id: owner,
+            permissions: HashMap::from([(key.to_owned(), value.to_owned())]),
+        };
+
+        assert!(with("create-teams", "any").allows_create_team(stranger));
+        assert!(!with("create-teams", "onlyMe").allows_create_team(stranger));
+        assert!(with("create-teams", "onlyMe").allows_create_team(owner));
+        assert!(OrganizationPermissions {
+            organization_id: Uuid::from_u128(9),
+            owner_id: owner,
+            permissions: HashMap::new(),
+        }
+        .allows_create_team(stranger));
+
+        assert!(with("move-teams", "always").allows_move_team_to(false));
+        assert!(with("move-teams", "myOrganizations").allows_move_team_to(true));
+        assert!(!with("move-teams", "myOrganizations").allows_move_team_to(false));
+        assert!(!with("move-teams", "never").allows_move_team_to(true));
+        assert!(OrganizationPermissions {
+            organization_id: Uuid::from_u128(9),
+            owner_id: owner,
+            permissions: HashMap::new(),
+        }
+        .allows_move_team_to(false));
+    }
+
+    #[tokio::test]
+    async fn team_organization_reads_the_admin_console_team() {
+        let team_id = Uuid::from_u128(0x43);
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"id":"00000000-0000-0000-0000-000000000043",
+                "is-your-penpot":false,
+                "organization":{"id":"00000000-0000-0000-0000-000000000044"}}"#,
+        )]);
+        let team = client(Arc::clone(&transport))
+            .team_organization(team_id)
+            .await
+            .expect("team")
+            .expect("some");
+        assert_eq!(team.organization_id, Some(Uuid::from_u128(0x44)));
+        assert_eq!(
+            transport.requests()[0].uri,
+            format!("http://nitrate.test/api/teams/{team_id}")
+        );
+    }
+
+    #[tokio::test]
+    async fn set_team_organization_posts_the_team() {
+        let organization_id = Uuid::from_u128(0x45);
+        let team_id = Uuid::from_u128(0x46);
+        let transport = FakeTransport::new(vec![response(200, r#"{"id":"x"}"#)]);
+        client(Arc::clone(&transport))
+            .set_team_organization(organization_id, team_id)
+            .await
+            .expect("added");
+
+        let requests = transport.requests();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/add-team")
+        );
+        let body: Json = serde_json::from_str(&requests[0].body).expect("json");
+        assert_eq!(body["teamId"], team_id.to_string());
+        assert_eq!(body["isYourPenpot"], false);
+    }
+
+    #[tokio::test]
+    async fn add_profile_to_organization_posts_the_member() {
+        let organization_id = Uuid::from_u128(0x47);
+        let team_id = Uuid::from_u128(0x48);
+        let profile_id = Uuid::from_u128(0x49);
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"is-member":true,"organization-id":"00000000-0000-0000-0000-000000000047"}"#,
+        )]);
+        let membership = client(Arc::clone(&transport))
+            .add_profile_to_organization(profile_id, organization_id, team_id, Some("a@b.c"))
+            .await
+            .expect("membership")
+            .expect("some");
+        assert!(membership.is_member);
+
+        let requests = transport.requests();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/add-user")
+        );
+        let body: Json = serde_json::from_str(&requests[0].body).expect("json");
+        assert_eq!(body["userId"], profile_id.to_string());
+        assert_eq!(body["teamId"], team_id.to_string());
+        assert_eq!(body["email"], "a@b.c");
     }
 }

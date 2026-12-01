@@ -6031,6 +6031,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.219 本轮（2026-12-01，第二百一十八批：backend-rust M121 团队加入组织）
+
+- 目标：补 `add-team-to-organization`，把自有团队挂到组织下并初始化新成员。
+- 参数：`team-id`、`organization-id`。
+- 行为：要求请求者是团队 owner 且团队非默认团队（`cant-move-default-team`）；
+  flag 关闭按 `nitrate/call` 的 nil 语义回 `organization-does-not-exist`。打开
+  时先 `assert-membership`，再读团队成员、团队当前组织与双方组织权限：目标
+  权限读不到或 `create-teams` 不放行回 `not-allowed`（hint 区分“无法验证”与
+  “无权添加”）；团队已在其他组织时按源组织 `move-teams` 判断，`never` 拒绝、
+  `myOrganizations` 仅同 owner、缺省 `always` 放行。随后对不在组织里的团队
+  成员逐个建 `Personal Projects` 默认团队并 `POST add-user`，再 `POST
+  add-team`；最后按 `new-team-members` 策略删除不属于组织的待处理邀请，回
+  204。
+- 公共件：`NitrateClient` 增 `team_organization`、`set_team_organization`
+  与 `add_profile_to_organization`；新增 `NitrateOrganizationStore`
+  （`create_default_team` 复用 `TeamStore::create_team`、
+  `delete_team_external_invitations`），server 注入并传入默认团队 feature
+  （全局 feature 去掉 frontend-only 与 no-team-inheritable）；权限结构补
+  `allows_create_team` 与 `allows_move_team_to`。
+- 测试：rpc 路由 10 条 + 命令内 5 条单测（解析、策略、三条请求形状）+ pg
+  1 条 `#[ignore]` live；workspace 1203 passed + 78 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：未发 `dashboard.team-belong-organization` broadcast 与组织 SSO
+  通知邮件；成员初始化按人独立事务，整条命令非单事务；未跑真实 Nitrate 与
+  live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.218 本轮（2026-12-01，第二百一十七批：backend-rust M120 组织 SSO 检查）
 
 - 目标：补 `check-nitrate-sso`，让工作区跳转前能判断是否需要先走组织 SSO。

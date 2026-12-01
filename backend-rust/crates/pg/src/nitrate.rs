@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use errors::Cause;
-use rpc::commands::nitrate::{NitrateProfileStore, SsoSessionStore};
+use rpc::commands::nitrate::{NitrateOrganizationStore, NitrateProfileStore, SsoSessionStore};
+use rpc::commands::teams::TeamStore;
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
@@ -99,5 +100,47 @@ impl SsoSessionStore for crate::PgSessionStore {
             }
         }
         Ok(expiries)
+    }
+}
+
+#[async_trait]
+impl NitrateOrganizationStore for crate::PgTeamStore {
+    /// `teams/create-default-organization-team`: the caller's default team
+    /// inside an organization is a plain `Personal Projects` team.
+    async fn create_default_team(
+        &self,
+        profile_id: Uuid,
+        features: &[String],
+        now_ms: i64,
+    ) -> Result<Uuid, Cause> {
+        let team = <Self as TeamStore>::create_team(
+            self,
+            profile_id,
+            "Personal Projects",
+            features,
+            true,
+            now_ms,
+        )
+        .await?;
+        Ok(team.id)
+    }
+
+    async fn delete_team_external_invitations(
+        &self,
+        team_id: Uuid,
+        emails: &[String],
+    ) -> Result<(), Cause> {
+        sqlx::query(
+            "DELETE FROM team_invitation \
+              WHERE team_id = $1 \
+                AND email_to = ANY($2) \
+                AND valid_until > now()",
+        )
+        .bind(team_id)
+        .bind(emails)
+        .execute(self.database().pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        Ok(())
     }
 }
