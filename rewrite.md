@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.293 本轮（2026-12-02，第二百九十二批：backend-rust M197 描边填充清洗与阴影颜色）
+
+- 目标：按当前 schema 清洗旧描边、填充与阴影数据，并修空白文本属性。
+- 新增 `0013-clear-invalid-strokes-and-fills`（stroke/fill 白名单、
+  嵌套 fill 展开、`svg`/`none` 描边样式转 `solid`、文本 content
+  与 position-data 同步清洗、paragraph-set 去掉 fills）、
+  `0015-clean-shadow-color`（颜色键收敛，`:id`/`:file-id` 转
+  `ref-id`/`ref-file`，过滤无效阴影）、`legacy-54`（阴影颜色去
+  nil 后过滤）、`0015-fix-text-attrs-blank-strings`（空白字体属性
+  回默认值）。
+- 新增 stroke/fill/gradient/image/color/shadow 校验器与属性白名单。
+- 测试：`file_migrations` 54 条通过；`rpc` 全量通过；fmt 与 clippy
+  （`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已实现 43/86 条迁移。
+- 已知偏差：malli 的 json 解码只按字段与类型手写检查；渐变
+  stops 数量上限未限制；其余 43 条变换未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.292 本轮（2026-12-02，第二百九十一批：backend-rust M196 附件、touched 与旧文本填充迁移）
 
 - 目标：继续补不依赖 libs 的小型清洗变换。

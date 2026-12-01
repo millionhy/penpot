@@ -1888,7 +1888,15 @@ plugin-data nil、`legacy-66` 把 `rx` 复制到四角、`legacy-67`
 `file_migrations` 50 条测试通过；fmt 与 clippy
 （`-p rpc -p pg --all-targets`）通过。已实现 39/86 条迁移。
 已知偏差：`0006` 在无填充时不补 nil `:fills`，其余 47 条变换
-未移植。下一步 M197：描边/填充清洗与阴影颜色。
+未移植。M197 补描边/填充清洗与阴影颜色：
+`0013-clear-invalid-strokes-and-fills` 按白名单清洗 stroke/fill
+并展开嵌套 fill，`0015-clean-shadow-color` 收敛颜色键并过滤
+无效阴影，`legacy-54` 先给阴影颜色去 nil 再过滤，
+`0015-fix-text-attrs-blank-strings` 回填空白字体属性默认值。
+`file_migrations` 54 条测试通过；fmt 与 clippy
+（`-p rpc -p pg --all-targets`）通过。已实现 43/86 条迁移。
+已知偏差：手写检查替代 malli json 解码，渐变 stops 数量上限未限，
+其余 43 条变换未移植。下一步 M198：路径内容与组件清理。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

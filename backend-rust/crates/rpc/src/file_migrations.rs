@@ -47,6 +47,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-42",
     "legacy-52",
     "legacy-53",
+    "legacy-54",
     "legacy-59",
     "legacy-65",
     "legacy-66",
@@ -56,7 +57,10 @@ pub const IMPLEMENTED: &[&str] = &[
     "0006-fix-old-texts-fills",
     "0011-fix-invalid-text-touched-flags",
     "0013-fix-component-path",
+    "0013-clear-invalid-strokes-and-fills",
     "0014-clear-components-nil-objects",
+    "0015-fix-text-attrs-blank-strings",
+    "0015-clean-shadow-color",
     "0017-fix-layout-flex-dir",
     "0021-fix-shape-svg-attrs",
     "0023-repair-token-themes-with-inexistent-sets",
@@ -219,6 +223,7 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             update_objects(page, |shape| Ok(rename_wrap_type(shape)))
         }),
         "legacy-53" => update_containers(data, |shape| Ok(fix_nil_transforms(shape))),
+        "legacy-54" => update_containers(data, |shape| Ok(fix_legacy_shadows(shape))),
         "legacy-59" => update_containers(data, |shape| Ok(keywordize_touched(shape))),
         "legacy-65" => {
             strip_plugin_data_nils_everywhere(data);
@@ -249,6 +254,9 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             set_key(data, "components", updated);
             Ok(())
         }
+        "0013-clear-invalid-strokes-and-fills" => {
+            update_containers(data, |shape| Ok(clear_invalid_paints(shape)))
+        }
         "0014-clear-components-nil-objects" => {
             let Some(components) = data.get_kw("components").cloned() else {
                 return Ok(());
@@ -259,6 +267,12 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             let updated = map_values(&components, |component| Ok(drop_nil_entries(component)))?;
             set_key(data, "components", updated);
             Ok(())
+        }
+        "0015-fix-text-attrs-blank-strings" => {
+            update_containers(data, |shape| Ok(fix_blank_text_attrs(shape)))
+        }
+        "0015-clean-shadow-color" => {
+            update_containers(data, |shape| Ok(clean_shadow_colors(shape)))
         }
         "0017-fix-layout-flex-dir" => update_containers(data, |shape| Ok(fix_flex_dir(shape))),
         "0021-fix-shape-svg-attrs" => update_containers(data, |shape| Ok(fix_svg_attrs(shape))),
@@ -1045,6 +1059,671 @@ fn sanitize_fill_reference(key: &str, value: &Value) -> Value {
         }
         _ => value.clone(),
     }
+}
+
+const STROKE_ATTRS: [&str; 18] = [
+    "stroke-color-ref-file",
+    "stroke-color-ref-id",
+    "stroke-opacity",
+    "stroke-style",
+    "stroke-width",
+    "stroke-width-top",
+    "stroke-width-right",
+    "stroke-width-bottom",
+    "stroke-width-left",
+    "stroke-dash",
+    "stroke-gap",
+    "stroke-alignment",
+    "stroke-cap-start",
+    "stroke-cap-end",
+    "stroke-color",
+    "stroke-color-gradient",
+    "stroke-image",
+    "hidden",
+];
+
+const STROKE_CAPS: [&str; 7] = [
+    "round",
+    "square",
+    "line-arrow",
+    "triangle-arrow",
+    "square-marker",
+    "circle-marker",
+    "diamond-marker",
+];
+
+const GRADIENT_ATTRS: [&str; 7] = [
+    "type", "start-x", "start-y", "end-x", "end-y", "width", "stops",
+];
+
+const IMAGE_ATTRS: [&str; 7] = [
+    "width",
+    "height",
+    "mtype",
+    "id",
+    "name",
+    "keep-aspect-ratio",
+    "transform",
+];
+
+const IMAGE_TYPES: [&str; 5] = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/svg+xml",
+];
+
+fn select_keys(map: &Map, keys: &[&str]) -> Map {
+    let mut out = Map::new();
+    for key in keys {
+        if let Some(value) = map.get_kw(key) {
+            out.insert(Value::kw(*key), value.clone());
+        }
+    }
+    out
+}
+
+/// 0013: drop stroke and fill data the current schemas reject.
+fn clear_invalid_paints(shape: &Value) -> Value {
+    let mut out = clear_shape_paints(shape);
+    if out.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return out;
+    }
+    if let Some(position) = out.get_kw("position-data").cloned() {
+        if let Some(updated) = map_sequence(&position, clear_shape_paints) {
+            set_key(&mut out, "position-data", updated);
+        }
+    }
+    if let Some(content) = out.get_kw("content").cloned() {
+        let mut fix = |node: &Value| clear_shape_paints(node);
+        let updated = transform_text_nodes(&content, &mut fix);
+        set_key(&mut out, "content", strip_paragraph_set_fills(&updated));
+    }
+    out
+}
+
+fn clear_shape_paints(value: &Value) -> Value {
+    let mut out = value.clone();
+    if let Some(strokes) = out.get_kw("strokes").cloned() {
+        set_key(&mut out, "strokes", fix_strokes(&strokes));
+    }
+    if let Some(fills) = out.get_kw("fills").cloned() {
+        set_key(&mut out, "fills", fix_fills(&fills));
+    }
+    out
+}
+
+fn fix_strokes(strokes: &Value) -> Value {
+    let Some(updated) = map_sequence(strokes, clear_stroke) else {
+        return strokes.clone();
+    };
+    filter_sequence(&updated, valid_stroke).unwrap_or(updated)
+}
+
+fn clear_stroke(stroke: &Value) -> Value {
+    let Some(map) = stroke.as_map() else {
+        return stroke.clone();
+    };
+    let mut out = select_keys(map, &STROKE_ATTRS);
+    if let Some(gradient) = map.get_kw("stroke-color-gradient") {
+        out.insert(
+            Value::kw("stroke-color-gradient"),
+            Value::Map(clear_gradient(gradient)),
+        );
+    }
+    if let Some(image) = map.get_kw("stroke-image") {
+        out.insert(Value::kw("stroke-image"), Value::Map(clear_image(image)));
+    }
+    if let Some(style) = map.get_kw("stroke-style").and_then(Value::as_keyword) {
+        if matches!(style, "svg" | "none") {
+            out.insert(Value::kw("stroke-style"), Value::kw("solid"));
+        }
+    }
+    Value::Map(out)
+}
+
+fn fix_fills(fills: &Value) -> Value {
+    let flatten = remove_nested_fills(fills);
+    let Some(updated) = map_sequence(&flatten, clear_fill) else {
+        return fills.clone();
+    };
+    filter_sequence(&updated, valid_fill).unwrap_or(updated)
+}
+
+fn remove_nested_fills(fills: &Value) -> Value {
+    let Some(items) = fills.items() else {
+        return fills.clone();
+    };
+    if items.len() != 1 {
+        return fills.clone();
+    }
+    let Some(nested) = items[0].get_kw("fills") else {
+        return fills.clone();
+    };
+    nested.clone()
+}
+
+fn clear_fill(fill: &Value) -> Value {
+    let Some(map) = fill.as_map() else {
+        return fill.clone();
+    };
+    let mut out = select_keys(map, &FILL_ATTRS);
+    if let Some(image) = map.get_kw("fill-image") {
+        out.insert(Value::kw("fill-image"), Value::Map(clear_image(image)));
+    }
+    if let Some(gradient) = map.get_kw("fill-color-gradient") {
+        out.insert(
+            Value::kw("fill-color-gradient"),
+            Value::Map(clear_gradient(gradient)),
+        );
+    }
+    Value::Map(out)
+}
+
+fn clear_gradient(gradient: &Value) -> Map {
+    gradient
+        .as_map()
+        .map(|map| select_keys(map, &GRADIENT_ATTRS))
+        .unwrap_or_default()
+}
+
+fn clear_image(image: &Value) -> Map {
+    image
+        .as_map()
+        .map(|map| select_keys(map, &IMAGE_ATTRS))
+        .unwrap_or_default()
+}
+
+fn strip_paragraph_set_fills(value: &Value) -> Value {
+    match value {
+        Value::List(items) => Value::List(items.iter().map(strip_paragraph_set_fills).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(strip_paragraph_set_fills).collect()),
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            let mut out = Map::new();
+            for (key, item) in map.iter() {
+                out.insert(key.clone(), strip_paragraph_set_fills(item));
+            }
+            let mut rebuilt = rebuild_like(value, out);
+            if rebuilt.get_kw("type").and_then(Value::as_str) == Some("paragraph-set") {
+                remove_key(&mut rebuilt, "fills");
+            }
+            rebuilt
+        }
+        other => other.clone(),
+    }
+}
+
+fn valid_stroke(stroke: &Value) -> bool {
+    let Some(map) = stroke.as_map() else {
+        return false;
+    };
+    if !keys_within(map, &STROKE_ATTRS) {
+        return false;
+    }
+    let paints = ["stroke-color", "stroke-color-gradient", "stroke-image"]
+        .iter()
+        .filter(|key| map.get_kw(key).is_some())
+        .count();
+    if paints != 1 {
+        return false;
+    }
+    if let Some(style) = optional_keyword(map, "stroke-style") {
+        if !matches!(style, "solid" | "dotted" | "dashed" | "mixed") {
+            return false;
+        }
+    }
+    for key in ["stroke-opacity", "stroke-dash", "stroke-gap"] {
+        if let Some(value) = map.get_kw(key) {
+            if !is_safe_number(value) {
+                return false;
+            }
+        }
+    }
+    for key in [
+        "stroke-width",
+        "stroke-width-top",
+        "stroke-width-right",
+        "stroke-width-bottom",
+        "stroke-width-left",
+    ] {
+        if let Some(value) = map.get_kw(key) {
+            if !is_number_at_least(value, 0.0) {
+                return false;
+            }
+        }
+    }
+    if let Some(alignment) = optional_keyword(map, "stroke-alignment") {
+        if !matches!(alignment, "center" | "inner" | "outer") {
+            return false;
+        }
+    }
+    for key in ["stroke-cap-start", "stroke-cap-end"] {
+        if let Some(value) = map.get_kw(key) {
+            if !value.is_nil() {
+                let Some(cap) = value.as_keyword() else {
+                    return false;
+                };
+                if !STROKE_CAPS.contains(&cap) {
+                    return false;
+                }
+            }
+        }
+    }
+    for key in ["stroke-color-ref-file", "stroke-color-ref-id"] {
+        if let Some(value) = map.get_kw(key) {
+            if value.as_uuid().is_none() {
+                return false;
+            }
+        }
+    }
+    if let Some(color) = map.get_kw("stroke-color") {
+        if !is_hex_color(color) {
+            return false;
+        }
+    }
+    if let Some(gradient) = map.get_kw("stroke-color-gradient") {
+        if !valid_gradient(gradient) {
+            return false;
+        }
+    }
+    if let Some(image) = map.get_kw("stroke-image") {
+        if !valid_image(image) {
+            return false;
+        }
+    }
+    if let Some(hidden) = map.get_kw("hidden") {
+        if !matches!(hidden, Value::Bool(_)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_fill(fill: &Value) -> bool {
+    let Some(map) = fill.as_map() else {
+        return false;
+    };
+    if !keys_within(map, &FILL_ATTRS) {
+        return false;
+    }
+    let paints = ["fill-image", "fill-color", "fill-color-gradient"]
+        .iter()
+        .filter(|key| map.get_kw(key).is_some())
+        .count();
+    if paints != 1 {
+        return false;
+    }
+    if let Some(opacity) = map.get_kw("fill-opacity") {
+        if !is_number_between(opacity, 0.0, 1.0) {
+            return false;
+        }
+    }
+    for key in ["fill-color-ref-file", "fill-color-ref-id"] {
+        if let Some(value) = map.get_kw(key) {
+            if value.as_uuid().is_none() {
+                return false;
+            }
+        }
+    }
+    if let Some(color) = map.get_kw("fill-color") {
+        if !is_hex_color(color) {
+            return false;
+        }
+    }
+    if let Some(gradient) = map.get_kw("fill-color-gradient") {
+        if !valid_gradient(gradient) {
+            return false;
+        }
+    }
+    if let Some(image) = map.get_kw("fill-image") {
+        if !valid_image(image) {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_gradient(gradient: &Value) -> bool {
+    let Some(map) = gradient.as_map() else {
+        return false;
+    };
+    if !keys_within(map, &GRADIENT_ATTRS) {
+        return false;
+    }
+    match optional_keyword(map, "type") {
+        Some("linear" | "radial") => {}
+        _ => return false,
+    }
+    for key in ["start-x", "start-y", "end-x", "end-y", "width"] {
+        if !map.get_kw(key).is_some_and(is_safe_number) {
+            return false;
+        }
+    }
+    let Some(stops) = map.get_kw("stops").and_then(Value::items) else {
+        return false;
+    };
+    if stops.is_empty() {
+        return false;
+    }
+    stops.iter().all(|stop| {
+        let Some(stop) = stop.as_map() else {
+            return false;
+        };
+        if !keys_within(stop, &["color", "opacity", "offset"]) {
+            return false;
+        }
+        if !stop.get_kw("color").is_some_and(is_hex_color) {
+            return false;
+        }
+        if let Some(opacity) = stop.get_kw("opacity") {
+            if !is_number_between(opacity, 0.0, 1.0) {
+                return false;
+            }
+        }
+        stop.get_kw("offset")
+            .is_some_and(|offset| is_number_between(offset, 0.0, 1.0))
+    })
+}
+
+fn valid_image(image: &Value) -> bool {
+    let Some(map) = image.as_map() else {
+        return false;
+    };
+    if !keys_within(map, &IMAGE_ATTRS) {
+        return false;
+    }
+    for key in ["width", "height"] {
+        match map.get_kw(key) {
+            Some(Value::Integer(value)) if *value >= 0 => {}
+            _ => return false,
+        }
+    }
+    match map.get_kw("mtype").and_then(Value::as_str) {
+        Some(mtype) if IMAGE_TYPES.contains(&mtype) => {}
+        _ => return false,
+    }
+    if map.get_kw("id").and_then(Value::as_uuid).is_none() {
+        return false;
+    }
+    if let Some(name) = map.get_kw("name") {
+        if name.as_str().is_none() {
+            return false;
+        }
+    }
+    if let Some(keep) = map.get_kw("keep-aspect-ratio") {
+        if !matches!(keep, Value::Bool(_)) {
+            return false;
+        }
+    }
+    if let Some(transform) = map.get_kw("transform") {
+        let Some(transform) = transform.as_map() else {
+            return false;
+        };
+        if !keys_within(transform, &["x", "y", "width", "height"]) {
+            return false;
+        }
+        for key in ["x", "y", "width", "height"] {
+            if let Some(value) = transform.get_kw(key) {
+                if !is_safe_number(value) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn keys_within(map: &Map, allowed: &[&str]) -> bool {
+    map.keys()
+        .all(|key| key.as_keyword().is_some_and(|name| allowed.contains(&name)))
+}
+
+fn optional_keyword<'a>(map: &'a Map, key: &str) -> Option<&'a str> {
+    map.get_kw(key).and_then(Value::as_keyword)
+}
+
+fn is_safe_number(value: &Value) -> bool {
+    match value {
+        Value::Integer(_) => true,
+        Value::Double(current) => current.is_finite(),
+        _ => false,
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn number_as_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(current) => Some(*current as f64),
+        Value::Double(current) => Some(*current),
+        _ => None,
+    }
+}
+
+fn is_number_at_least(value: &Value, minimum: f64) -> bool {
+    number_as_f64(value).is_some_and(|current| current >= minimum)
+}
+
+fn is_number_between(value: &Value, minimum: f64, maximum: f64) -> bool {
+    number_as_f64(value).is_some_and(|current| current >= minimum && current <= maximum)
+}
+
+fn is_hex_color(value: &Value) -> bool {
+    let Some(text) = value.as_str() else {
+        return false;
+    };
+    let Some(digits) = text.strip_prefix('#') else {
+        return false;
+    };
+    matches!(digits.len(), 3 | 6)
+        && digits
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+}
+
+/// legacy-54: drop nil keys from shadow colors, then drop invalid shadows.
+fn fix_legacy_shadows(shape: &Value) -> Value {
+    let Some(shadow) = shape.get_kw("shadow") else {
+        return shape.clone();
+    };
+    let Some(updated) = map_sequence(shadow, |item| {
+        let mut out = item.clone();
+        if let Some(color) = item.get_kw("color").cloned() {
+            set_key(&mut out, "color", drop_nil_entries(&color));
+        }
+        out
+    }) else {
+        return shape.clone();
+    };
+    let filtered = filter_sequence(&updated, valid_shadow).unwrap_or(updated);
+    let mut out = shape.clone();
+    set_key(&mut out, "shadow", filtered);
+    out
+}
+
+/// 0015: keep only known shadow color attributes and drop bad shadows.
+fn clean_shadow_colors(shape: &Value) -> Value {
+    let Some(shadow) = shape.get_kw("shadow") else {
+        return shape.clone();
+    };
+    let Some(updated) = map_sequence(shadow, |item| {
+        let mut out = item.clone();
+        if let Some(color) = item.get_kw("color") {
+            set_key(&mut out, "color", clean_shadow_color(color));
+        }
+        out
+    }) else {
+        return shape.clone();
+    };
+    let filtered = filter_sequence(&updated, valid_shadow).unwrap_or(updated);
+    let mut out = shape.clone();
+    set_key(&mut out, "shadow", filtered);
+    out
+}
+
+fn clean_shadow_color(color: &Value) -> Value {
+    let Some(map) = color.as_map() else {
+        return Value::Map(Map::new());
+    };
+    let mut out = Map::new();
+    for key in ["opacity", "color", "gradient", "image"] {
+        if let Some(value) = map.get_kw(key) {
+            out.insert(Value::kw(key), value.clone());
+        }
+    }
+    if let Some(ref_id) = map.get_kw("id") {
+        if truthy(Some(ref_id)) {
+            out.insert(Value::kw("ref-id"), ref_id.clone());
+        }
+    }
+    if let Some(ref_file) = map.get_kw("file-id") {
+        if truthy(Some(ref_file)) {
+            out.insert(Value::kw("ref-file"), ref_file.clone());
+        }
+    }
+    drop_nil_entries(&Value::Map(out))
+}
+
+fn valid_shadow(shadow: &Value) -> bool {
+    let Some(map) = shadow.as_map() else {
+        return false;
+    };
+    if !keys_within(
+        map,
+        &[
+            "id", "style", "offset-x", "offset-y", "blur", "spread", "hidden", "color",
+        ],
+    ) {
+        return false;
+    }
+    if let Some(id) = map.get_kw("id") {
+        if !id.is_nil() && id.as_uuid().is_none() {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    match optional_keyword(map, "style") {
+        Some("drop-shadow" | "inner-shadow") => {}
+        _ => return false,
+    }
+    for key in ["offset-x", "offset-y", "spread"] {
+        if !map.get_kw(key).is_some_and(is_safe_number) {
+            return false;
+        }
+    }
+    if !map
+        .get_kw("blur")
+        .is_some_and(|blur| is_number_at_least(blur, 0.0))
+    {
+        return false;
+    }
+    if !matches!(map.get_kw("hidden"), Some(Value::Bool(_))) {
+        return false;
+    }
+    map.get_kw("color").is_some_and(valid_color)
+}
+
+fn valid_color(color: &Value) -> bool {
+    let Some(map) = color.as_map() else {
+        return false;
+    };
+    if !keys_within(
+        map,
+        &[
+            "opacity", "ref-id", "ref-file", "color", "gradient", "image",
+        ],
+    ) {
+        return false;
+    }
+    let paints = ["color", "gradient", "image"]
+        .iter()
+        .filter(|key| map.get_kw(key).is_some())
+        .count();
+    if paints != 1 {
+        return false;
+    }
+    if let Some(opacity) = map.get_kw("opacity") {
+        if !is_number_between(opacity, 0.0, 1.0) {
+            return false;
+        }
+    }
+    for key in ["ref-id", "ref-file"] {
+        if let Some(value) = map.get_kw(key) {
+            if value.as_uuid().is_none() {
+                return false;
+            }
+        }
+    }
+    if let Some(color) = map.get_kw("color") {
+        if !is_hex_color(color) {
+            return false;
+        }
+    }
+    if let Some(gradient) = map.get_kw("gradient") {
+        if !valid_gradient(gradient) {
+            return false;
+        }
+    }
+    if let Some(image) = map.get_kw("image") {
+        if !valid_image(image) {
+            return false;
+        }
+    }
+    true
+}
+
+const BLANK_TEXT_DEFAULTS: [(&str, &str); 7] = [
+    ("font-family", "sourcesanspro"),
+    ("font-size", "14"),
+    ("font-style", "normal"),
+    ("font-weight", "400"),
+    ("direction", "ltr"),
+    ("text-decoration", "none"),
+    ("text-transform", "none"),
+];
+
+/// 0015: blank text attributes fall back to the schema defaults.
+fn fix_blank_text_attrs(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    if let Some(content) = out.get_kw("content").cloned() {
+        let mut fix = |node: &Value| fix_blank_text_node(node);
+        set_key(
+            &mut out,
+            "content",
+            transform_text_nodes(&content, &mut fix),
+        );
+    }
+    if let Some(position) = out.get_kw("position-data").cloned() {
+        if let Some(updated) = map_sequence(&position, fix_blank_text_node) {
+            set_key(&mut out, "position-data", updated);
+        }
+    }
+    out
+}
+
+fn fix_blank_text_node(node: &Value) -> Value {
+    let Some(map) = node.as_map() else {
+        return node.clone();
+    };
+    let mut out = node.clone();
+    for (attr, default) in BLANK_TEXT_DEFAULTS {
+        let Some(value) = map.get_kw(attr) else {
+            continue;
+        };
+        let blank = match value {
+            Value::Nil => true,
+            Value::Str(text) => text.trim().is_empty(),
+            _ => false,
+        };
+        if blank {
+            set_key(&mut out, attr, Value::str(default));
+        }
+    }
+    out
 }
 
 /// legacy-41: shapes with a selrect but missing geometry copy it back.
@@ -3511,6 +4190,225 @@ mod tests {
                 .get_kw("fill-color-ref-id")
                 .and_then(Value::as_uuid),
             Some(reference)
+        );
+    }
+
+    fn gradient_value() -> Value {
+        Value::map([
+            (Value::kw("type"), Value::kw("linear")),
+            (Value::kw("start-x"), Value::Double(0.0)),
+            (Value::kw("start-y"), Value::Double(0.0)),
+            (Value::kw("end-x"), Value::Double(1.0)),
+            (Value::kw("end-y"), Value::Double(1.0)),
+            (Value::kw("width"), Value::Double(1.0)),
+            (
+                Value::kw("stops"),
+                Value::List(vec![
+                    Value::map([
+                        (Value::kw("color"), Value::str("#000000")),
+                        (Value::kw("offset"), Value::Double(0.0)),
+                    ]),
+                    Value::map([
+                        (Value::kw("color"), Value::str("#ffffff")),
+                        (Value::kw("offset"), Value::Double(1.0)),
+                    ]),
+                ]),
+            ),
+        ])
+    }
+
+    #[test]
+    fn clear_invalid_paints_keeps_only_schema_shapes() {
+        let shape = Value::map([
+            (
+                Value::kw("strokes"),
+                Value::List(vec![
+                    Value::map([
+                        (Value::kw("stroke-style"), Value::kw("svg")),
+                        (Value::kw("stroke-width"), Value::Double(2.0)),
+                        (Value::kw("stroke-extra"), Value::str("drop")),
+                        (Value::kw("stroke-color-gradient"), gradient_value()),
+                    ]),
+                    Value::map([
+                        (Value::kw("stroke-style"), Value::kw("solid")),
+                        (Value::kw("stroke-width"), Value::Double(-1.0)),
+                    ]),
+                    Value::map([
+                        (Value::kw("stroke-style"), Value::kw("dashed")),
+                        (Value::kw("stroke-color-gradient"), gradient_value()),
+                    ]),
+                ]),
+            ),
+            (
+                Value::kw("fills"),
+                Value::List(vec![Value::map([(
+                    Value::kw("fills"),
+                    Value::List(vec![Value::map([
+                        (Value::kw("fill-color"), Value::str("#00ff00")),
+                        (Value::kw("fill-opacity"), Value::Integer(1)),
+                    ])]),
+                )])]),
+            ),
+        ]);
+        let shape = clear_invalid_paints(&shape);
+        let Some(Value::List(strokes)) = shape.get_kw("strokes") else {
+            panic!("strokes")
+        };
+        assert_eq!(strokes.len(), 2);
+        assert_eq!(
+            strokes[0]
+                .get_kw("stroke-style")
+                .and_then(Value::as_keyword),
+            Some("solid")
+        );
+        assert!(strokes[0].get_kw("stroke-color").is_none());
+        assert!(strokes[0].get_kw("stroke-extra").is_none());
+        assert_eq!(
+            strokes[0]
+                .get_kw("stroke-color-gradient")
+                .and_then(|gradient| gradient.get_kw("type"))
+                .and_then(Value::as_keyword),
+            Some("linear")
+        );
+        let Some(Value::List(fills)) = shape.get_kw("fills") else {
+            panic!("fills")
+        };
+        assert_eq!(fills.len(), 1);
+        assert_eq!(
+            fills[0].get_kw("fill-color").and_then(Value::as_str),
+            Some("#00ff00")
+        );
+    }
+
+    #[test]
+    fn clean_shadow_colors_renames_reference_keys() {
+        let reference = Uuid::from_u128(11);
+        let shape = Value::map([(
+            Value::kw("shadow"),
+            Value::List(vec![
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(reference)),
+                    (Value::kw("style"), Value::kw("drop-shadow")),
+                    (Value::kw("offset-x"), Value::Double(1.0)),
+                    (Value::kw("offset-y"), Value::Double(2.0)),
+                    (Value::kw("blur"), Value::Double(3.0)),
+                    (Value::kw("spread"), Value::Double(0.0)),
+                    (Value::kw("hidden"), Value::Bool(false)),
+                    (
+                        Value::kw("color"),
+                        Value::map([
+                            (Value::kw("id"), Value::Uuid(reference)),
+                            (Value::kw("file-id"), Value::Uuid(reference)),
+                            (Value::kw("color"), Value::str("#112233")),
+                            (Value::kw("opacity"), Value::Double(0.5)),
+                            (Value::kw("junk"), Value::str("drop")),
+                        ]),
+                    ),
+                ]),
+                Value::map([(Value::kw("style"), Value::kw("drop-shadow"))]),
+            ]),
+        )]);
+        let shape = clean_shadow_colors(&shape);
+        let Some(Value::List(shadows)) = shape.get_kw("shadow") else {
+            panic!("shadow")
+        };
+        assert_eq!(shadows.len(), 1);
+        let color = shadows[0].get_kw("color").expect("color");
+        assert_eq!(
+            color.get_kw("ref-id").and_then(Value::as_uuid),
+            Some(reference)
+        );
+        assert_eq!(
+            color.get_kw("ref-file").and_then(Value::as_uuid),
+            Some(reference)
+        );
+        assert!(color.get_kw("junk").is_none());
+        assert!(color.get_kw("id").is_none());
+    }
+
+    #[test]
+    fn legacy_54_drops_nil_shadow_color_keys() {
+        let shape = Value::map([(
+            Value::kw("shadow"),
+            Value::List(vec![Value::map([
+                (Value::kw("id"), Value::Nil),
+                (Value::kw("style"), Value::kw("inner-shadow")),
+                (Value::kw("offset-x"), Value::Double(0.0)),
+                (Value::kw("offset-y"), Value::Double(0.0)),
+                (Value::kw("blur"), Value::Double(4.0)),
+                (Value::kw("spread"), Value::Double(0.0)),
+                (Value::kw("hidden"), Value::Bool(true)),
+                (
+                    Value::kw("color"),
+                    Value::map([
+                        (Value::kw("color"), Value::str("#000000")),
+                        (Value::kw("opacity"), Value::Nil),
+                    ]),
+                ),
+            ])]),
+        )]);
+        let shape = fix_legacy_shadows(&shape);
+        let Some(Value::List(shadows)) = shape.get_kw("shadow") else {
+            panic!("shadow")
+        };
+        assert_eq!(shadows.len(), 1);
+        let color = shadows[0].get_kw("color").expect("color");
+        assert!(color.get_kw("opacity").is_none());
+    }
+
+    #[test]
+    fn blank_text_attrs_take_the_defaults() {
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("text")),
+            (
+                Value::kw("content"),
+                Value::map([
+                    (Value::kw("type"), Value::str("root")),
+                    (
+                        Value::kw("children"),
+                        Value::List(vec![Value::map([
+                            (Value::kw("type"), Value::str("paragraph")),
+                            (
+                                Value::kw("children"),
+                                Value::List(vec![Value::map([
+                                    (Value::kw("text"), Value::str("hi")),
+                                    (Value::kw("font-size"), Value::str("")),
+                                    (Value::kw("font-family"), Value::Nil),
+                                    (Value::kw("direction"), Value::str("   ")),
+                                    (Value::kw("font-weight"), Value::str("700")),
+                                ])]),
+                            ),
+                        ])]),
+                    ),
+                ]),
+            ),
+        ]);
+        let shape = fix_blank_text_attrs(&shape);
+        let span = shape
+            .get_kw("content")
+            .and_then(|content| content.get_kw("children"))
+            .and_then(|paragraphs| match paragraphs {
+                Value::List(items) => items.first(),
+                _ => None,
+            })
+            .and_then(|paragraph| paragraph.get_kw("children"))
+            .and_then(|spans| match spans {
+                Value::List(items) => items.first(),
+                _ => None,
+            })
+            .expect("span");
+        assert_eq!(span.get_kw("font-size").and_then(Value::as_str), Some("14"));
+        assert_eq!(
+            span.get_kw("font-family").and_then(Value::as_str),
+            Some("sourcesanspro")
+        );
+        assert_eq!(
+            span.get_kw("direction").and_then(Value::as_str),
+            Some("ltr")
+        );
+        assert_eq!(
+            span.get_kw("font-weight").and_then(Value::as_str),
+            Some("700")
         );
     }
 }

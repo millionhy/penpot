@@ -775,6 +775,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   收进 `:fills`）。`file_migrations` 50 条测试通过。已实现
   39/86 条迁移。已知偏差：`0006` 在无填充时不补 nil `:fills`，
   其余 47 条变换未移植。
+- M197 已有：描边填充清洗与阴影颜色。新增
+  `0013-clear-invalid-strokes-and-fills`（白名单、嵌套 fill 展开、
+  文本 content/position-data 同步清洗）、`0015-clean-shadow-color`
+  （颜色键收敛与阴影过滤）、`legacy-54`（阴影颜色去 nil）、
+  `0015-fix-text-attrs-blank-strings`（空白字体属性回默认）。
+  `file_migrations` 54 条测试通过。已实现 43/86 条迁移。已知
+  偏差：手写检查替代 malli json 解码，渐变 stops 上限未限，
+  其余 43 条变换未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
