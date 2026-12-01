@@ -56,7 +56,7 @@ use rpc::commands::files::{
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
-use rpc::commands::management::ManagementCommands;
+use rpc::commands::management::{ManagementCommands, OrganizationLogoStore};
 use rpc::commands::nitrate::{
     HttpOidcDiscovery, NitrateClient, NitrateCommands, NitrateHttpClient,
 };
@@ -115,6 +115,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let blob_store: Arc<dyn FileBlobStore> = storage_blobs.clone();
     let profile_media: Arc<dyn ProfileMediaStore> = storage_blobs.clone();
     let font_assets: Arc<dyn FontAssetStore> = storage_blobs.clone();
+    let logo_store: Arc<dyn OrganizationLogoStore> = storage_blobs.clone();
     let media_store: Arc<dyn FileMediaStore> = storage_blobs;
 
     let token = Token::new(secret)?;
@@ -235,7 +236,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
     register_nitrate_commands(&mut registry, &database, &config, token.clone());
-    register_management_commands(&mut registry, &database, &config, flags, profiles);
+    register_management_commands(
+        &mut registry,
+        &database,
+        &config,
+        flags,
+        profiles,
+        logo_store,
+    );
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -511,6 +519,7 @@ fn register_management_commands(
     config: &Config,
     flags: &config::FlagSet,
     profiles: Arc<PgProfileStore>,
+    logos: Arc<dyn OrganizationLogoStore>,
 ) {
     if !flags.contains("admin-console") {
         return;
@@ -535,6 +544,7 @@ fn register_management_commands(
         Arc::new(PgTeamStore::new(database.clone())),
         default_organization_team_features(config),
     )
+    .with_logo_store(logos)
     .register(registry);
 }
 
@@ -988,6 +998,37 @@ impl ProfileMediaStore for StorageFileBlobs {
         let params = PutParams::new(content, metadata)
             .touch(true)
             .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
+    }
+}
+
+#[async_trait::async_trait]
+impl OrganizationLogoStore for StorageFileBlobs {
+    async fn touch_object(&self, id: Uuid) -> Result<bool, String> {
+        self.storage
+            .touch(id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn put_organization_logo(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        organization_id: Uuid,
+    ) -> Result<Uuid, String> {
+        let content = Content::bytes(content);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::Organization, content_type)
+            .with_hash(hash)
+            .with_organization_id(organization_id);
+        let params = PutParams::new(content, metadata).deduplicate(true);
         let result = self
             .storage
             .put(params)

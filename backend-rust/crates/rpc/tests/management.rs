@@ -17,7 +17,8 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::management::{
-    ManagedProfile, ManagementCommands, ManagementStore, MemberTeamCount, TeamSummary,
+    ManagedProfile, ManagementCommands, ManagementStore, MemberTeamCount, OrganizationLogoStore,
+    TeamSummary,
 };
 use rpc::commands::nitrate::NitrateOrganizationStore;
 use rpc::commands::profile::{
@@ -120,11 +121,21 @@ fn flags(air_gapped: bool) -> FlagSet {
 const TEAM: Uuid = Uuid::from_u128(10);
 const OTHER_PROFILE: Uuid = Uuid::from_u128(11);
 
+/// One stored organization logo.
+struct StoredLogo {
+    id: Uuid,
+    content_type: String,
+    bytes: Vec<u8>,
+    organization_id: Uuid,
+}
+
 struct Store {
     calls: Mutex<Vec<String>>,
     /// Current profile props, including a namespaced key the response
     /// must filter out.
     props: Mutex<Value>,
+    /// One row per stored organization logo.
+    logos: Mutex<Vec<StoredLogo>>,
 }
 
 impl Store {
@@ -135,6 +146,7 @@ impl Store {
                 Value::kw("plugin/secret"),
                 Value::str("keep-out"),
             )])),
+            logos: Mutex::new(Vec::new()),
         }
     }
 
@@ -307,6 +319,33 @@ impl ProfileSettingsStore for Store {
 }
 
 #[async_trait::async_trait]
+impl OrganizationLogoStore for Store {
+    async fn touch_object(&self, id: Uuid) -> Result<bool, String> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(format!("touch:{id}"));
+        Ok(true)
+    }
+
+    async fn put_organization_logo(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        organization_id: Uuid,
+    ) -> Result<Uuid, String> {
+        let id = Uuid::from_u128(0x30);
+        self.logos.lock().expect("logos").push(StoredLogo {
+            id,
+            content_type: content_type.to_owned(),
+            bytes: content,
+            organization_id,
+        });
+        Ok(id)
+    }
+}
+
+#[async_trait::async_trait]
 impl NitrateOrganizationStore for Store {
     async fn create_default_team(
         &self,
@@ -356,6 +395,7 @@ fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> (Router, A
     )
     .with_profile_settings(store.clone(), 4096)
     .with_organization(store.clone(), vec!["fdata/objects-map".to_owned()])
+    .with_logo_store(store.clone())
     .with_clock(Arc::new(|| NOW))
     .register(&mut registry);
 
@@ -1089,4 +1129,97 @@ async fn authenticate_reports_object_not_found_for_a_missing_profile() {
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(code(&body(response).await), Some("object-not-found"));
+}
+
+fn logo_params(mtype: &str, previous: Option<Uuid>) -> Value {
+    let bytes = vec![0x89, 0x50, 0x4e, 0x47];
+    let mut fields = vec![
+        (
+            Value::kw("content"),
+            Value::map([
+                (Value::kw("filename"), Value::str("logo.png")),
+                (
+                    Value::kw("size"),
+                    Value::Integer(i64::try_from(bytes.len()).expect("size")),
+                ),
+                (Value::kw("mtype"), Value::str(mtype)),
+                (Value::kw("path"), Value::Binary(bytes)),
+            ]),
+        ),
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+    ];
+    if let Some(previous) = previous {
+        fields.push((Value::kw("previous-id"), Value::Uuid(previous)));
+    }
+    Value::map(fields)
+}
+
+#[tokio::test]
+async fn upload_organization_logo_touches_the_previous_and_stores_the_image() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let previous = Uuid::from_u128(0x31);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "upload-organization-logo",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(logo_params("image/png", Some(previous))),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("id"), Some(&Value::Uuid(Uuid::from_u128(0x30))));
+    assert_eq!(store.calls(), vec![format!("touch:{previous}")]);
+    let logos = store.logos.lock().expect("logos");
+    assert_eq!(logos.len(), 1);
+    assert_eq!(logos[0].id, Uuid::from_u128(0x30));
+    assert_eq!(logos[0].content_type, "image/png");
+    assert_eq!(logos[0].bytes, vec![0x89, 0x50, 0x4e, 0x47]);
+    assert_eq!(logos[0].organization_id, ORGANIZATION);
+}
+
+#[tokio::test]
+async fn upload_organization_logo_rejects_a_non_image_type() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "upload-organization-logo",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(logo_params("text/plain", None)),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("media-type-not-allowed"));
+    assert!(store.calls().is_empty());
+    assert!(store.logos.lock().expect("logos").is_empty());
+}
+
+#[tokio::test]
+async fn upload_organization_logo_requires_a_session() {
+    let (router, store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "upload-organization-logo",
+            Some(SHARED_KEY),
+            None,
+            Some(logo_params("image/png", None)),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(store.logos.lock().expect("logos").is_empty());
 }

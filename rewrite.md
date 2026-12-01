@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.228 本轮（2026-12-01，第二百二十七批：backend-rust M130 组织 logo 上传）
+
+- 目标：补 `app.rpc.management.nitrate/upload-organization-logo`。
+- 行为：需会话。`content` 复用文件上传那张 upload 映射（`filename`、
+  `size`、`mtype`、`path`），`mtype` 必须落在 `cm/image-types`
+  五种内，否则 400 `media-type-not-allowed`；`organization-id`
+  必填，`previous-id` 可选。
+- 存储：有 `previous-id` 时先 `touch-object!` 刷新旧对象；随后按
+  内容哈希、`organization` 桶、`content-type` 与 `organization-id`
+  元数据 `put-object!`（`deduplicate? true`，不设 touched-at，与
+  Clojure 一致），回 `{id}`。
+- 公共件：新增 `OrganizationLogoStore`（`touch_object` 与
+  `put_organization_logo`）；`StorageFileBlobs` 转
+  `Storage::touch`/`Storage::put`，`ManagementCommands::with_logo_store`
+  装配，server 与文件媒体共用同一 storage。
+- 测试：rpc management 27 条（新增替换先 touch 再落库、非图片类型
+  400、未登录 401 三条）；workspace 1245 passed + 80 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。RPC 清单 171/189。
+- 已知偏差：不做图片解码与缩略图（Clojure 只校验 mtype），SVG 原样
+  入库并可从公共 `/assets/by-id` 取；大小只受 HTTP body 上限约束。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.227 本轮（2026-12-01，第二百二十六批：backend-rust M129 管理端组织邀请）
 
 - 目标：补 `get-organization-invitations`、

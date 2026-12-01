@@ -404,6 +404,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   公开的 `delete-all-organization-invitations`。团队范围取 Nitrate
   组织摘要，`NitrateInvitationStore` 由 `PgTeamStore` 实现。rpc
   nitrate 87 条；workspace 1242 passed + 80 ignored。
+- M130 已有：`upload-organization-logo`。需会话，`content` 走文件
+  上传那张 upload 映射且只收五种图片类型；可选 `previous-id` 先
+  touch 旧对象，再按哈希、`organization` 桶与 `organization-id`
+  元数据去重写入，回 `{id}`。`OrganizationLogoStore` 由 server 的
+  storage 实现。rpc management 27 条；workspace 1245 passed +
+  80 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

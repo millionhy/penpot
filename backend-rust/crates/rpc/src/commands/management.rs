@@ -1,4 +1,4 @@
-//! Management API commands (M122-M128).
+//! Management API commands (M122-M130).
 //!
 //! Ports the first read commands of `app.rpc.management.nitrate`:
 //! `authenticate`, `get-profile-by-id`, `get-profile-by-email` and
@@ -6,6 +6,9 @@
 //! `/api/management/methods/<name>`, which the router gates on the
 //! `x-shared-key` header, and the wiring registers it only when the
 //! `admin-console` flag is on, like `resolve-management-methods`.
+//!
+//! M130 adds `upload-organization-logo`, which stores the logo in the
+//! `organization` bucket after checking the image type.
 //!
 //! `authenticate` returns the short profile summary the admin console
 //! reads on every page: id, name, email, created-at, photo-url, theme
@@ -20,12 +23,14 @@ use errors::Cause;
 use transit::{Map, Value};
 use uuid::Uuid;
 
-use super::{authentication_required, not_found, params_validation};
+use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
 use crate::commands::auth::{filter_props, AuthProfile, ProfileStore};
+use crate::commands::files::parse_thumbnail_upload;
 use crate::commands::nitrate::NitrateOrganizationStore;
 use crate::commands::profile::{validate_props, ProfileSettingsStore, DEFAULT_PROPS_MAX_SIZE};
 use crate::context::CommandContext;
+use crate::media::IMAGE_TYPES;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
@@ -95,6 +100,23 @@ pub trait ManagementStore: Send + Sync {
     ) -> Result<(), Cause>;
 }
 
+/// Organization logo objects of `upload-organization-logo`, stored in the
+/// `organization` bucket.
+#[async_trait]
+pub trait OrganizationLogoStore: Send + Sync {
+    /// `sto/touch-object!`: refresh the replaced logo's touched-at.
+    async fn touch_object(&self, id: Uuid) -> Result<bool, String>;
+
+    /// `sto/put-object!` with `:deduplicate? true` into the `organization`
+    /// bucket, which requires the organization id in its metadata.
+    async fn put_organization_logo(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        organization_id: Uuid,
+    ) -> Result<Uuid, String>;
+}
+
 /// The management reads that do not touch Nitrate.
 #[derive(Clone)]
 pub struct ManagementCommands {
@@ -104,6 +126,7 @@ pub struct ManagementCommands {
     props_max_size: usize,
     organizations: Option<Arc<dyn NitrateOrganizationStore>>,
     default_team_features: Vec<String>,
+    logos: Option<Arc<dyn OrganizationLogoStore>>,
     clock: Clock,
     public_uri: String,
     flags: FlagSet,
@@ -124,6 +147,7 @@ impl ManagementCommands {
             props_max_size: DEFAULT_PROPS_MAX_SIZE,
             organizations: None,
             default_team_features: Vec::new(),
+            logos: None,
             clock: Arc::new(system_now_ms),
             public_uri: public_uri.into(),
             flags,
@@ -159,6 +183,14 @@ impl ManagementCommands {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Enable `upload-organization-logo`, which writes the `organization`
+    /// storage bucket.
+    #[must_use]
+    pub fn with_logo_store(mut self, logos: Arc<dyn OrganizationLogoStore>) -> Self {
+        self.logos = Some(logos);
         self
     }
 
@@ -316,6 +348,19 @@ impl ManagementCommands {
                     ParamSpec::required("profile-id", ParamKind::Uuid),
                     ParamSpec::required("organization-id", ParamKind::Uuid),
                     ParamSpec::required("role", ParamKind::Str),
+                ])),
+            );
+        }
+
+        if let Some(logos) = self.logos.clone() {
+            registry.register(
+                Command::new("upload-organization-logo", move |ctx| {
+                    upload_organization_logo(Arc::clone(&logos), ctx)
+                })
+                .params(ParamSchema::new([
+                    ParamSpec::required("content", ParamKind::Any),
+                    ParamSpec::required("organization-id", ParamKind::Uuid),
+                    ParamSpec::optional("previous-id", ParamKind::Uuid),
                 ])),
             );
         }
@@ -490,6 +535,60 @@ fn notify_user_added_to_organization(
             Value::Uuid(team_id),
         )])))
     })
+}
+
+/// `::upload-organization-logo`: check the image type, touch the replaced
+/// logo and store the new one in the `organization` bucket.
+fn upload_organization_logo(
+    store: Arc<dyn OrganizationLogoStore>,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if ctx.profile_id().is_none() {
+            return Err(authentication_required());
+        }
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let previous_id = match ctx.param("previous-id") {
+            None | Some(Value::Nil) => None,
+            Some(Value::Uuid(id)) => Some(*id),
+            Some(_) => return Err(params_validation()),
+        };
+        let upload = parse_thumbnail_upload(ctx.param("content"))?;
+        if !IMAGE_TYPES.contains(&upload.mtype.as_str()) {
+            return Err(cause(
+                "validation",
+                "media-type-not-allowed",
+                Some("the uploaded media type is not allowed"),
+            ));
+        }
+        if let Some(previous_id) = previous_id {
+            store
+                .touch_object(previous_id)
+                .await
+                .map_err(logo_write_failed)?;
+        }
+        let id = store
+            .put_organization_logo(upload.bytes, &upload.mtype, organization_id)
+            .await
+            .map_err(logo_write_failed)?;
+        Ok(CommandResult::ok(Value::map([(
+            Value::kw("id"),
+            Value::Uuid(id),
+        )])))
+    })
+}
+
+/// `sto/put-object!` failures of the logo upload.
+fn logo_write_failed(error: String) -> Cause {
+    cause(
+        "internal",
+        "storage-write-failed",
+        Some(&format!(
+            "the organization logo could not be stored: {error}"
+        )),
+    )
 }
 
 /// `::sm/text`: a trimmed, non-blank string.
