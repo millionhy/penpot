@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.237 本轮（2026-12-01，第二百三十六批：backend-rust M139 组织 SSO 变更通知）
+
+- 目标：补 `notify-organization-sso-change`。
+- 行为：公开命令；`organization-id` 必填 uuid，`updated-props` 与
+  `announce-activation` 必填布尔。`updated-props` 为 true 时先清掉该组织
+  的 SSO 会话（`~:sso` 与 `~u<uuid>` 两种 props 键）；无论哪种取值都向
+  组织主题发布 `{:type :organization-change-sso :organization-id ...}`
+  并回 204。
+- 激活邮件：`announce-activation` 为 true 时读 Nitrate 组织摘要与成员
+  id，收集成员邮箱、组织邀请与摘要团队邀请的邮箱，按小写去重并保留首个
+  原始写法；跳过 muted、bounce 或 complaint 超阈值的 profile，逐个排队
+  `organization-setup-sso` 邮件。`mailer` 新增同模板的渲染函数。
+- 存储：新增窄接口 `NitrateSsoChangeStore`（成员邮箱、报告计数、邮件
+  入队），由 `PgTeamStore` 实现；`SsoSessionStore` 增
+  `clear_organization_sso_sessions`。
+- 测试：rpc nitrate 115 条（清会话并发布、未更新 props 保留会话、成员与
+  邀请去重加报告过滤）；mailer 60 条；workspace 1289 passed + 81
+  ignored；fmt 与 clippy（all targets，`-D warnings`）通过。RPC 清单
+  180/189。
+- 已知偏差：未跑真实 Redis/PG/SMTP；逐封邮件独立事务，Clojure 是整个
+  收件人流水线共用一个事务。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.236 本轮（2026-12-01，第二百三十五批：backend-rust M138 组织 SSO 配置检查）
 
 - 目标：补 `check-organization-sso`。

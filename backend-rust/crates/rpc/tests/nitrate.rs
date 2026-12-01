@@ -9,15 +9,17 @@ use axum::Router;
 use base64::Engine as _;
 use errors::Cause;
 use http_body_util::BodyExt;
+use rpc::commands::email_change::EmailChangeOptions;
 use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
     NewOrganizationInvitation, NitrateClient, NitrateCommands, NitrateConnectivity,
     NitrateIdentity, NitrateInvitationStore, NitrateOrganizationInviteStore,
     NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateRenewalStore,
-    NitrateTeamDetailStore, NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OidcDiscovery,
-    OrganizationInvitation, OrganizationMembership, OrganizationPermissions, OrganizationSso,
-    OrganizationSummary, OrganizationTeam, OwnedOrganizationSummary, SsoSessionStore,
-    StoredOrganizationInvitation, SubscriptionWarning, TeamDetailRow, TeamOrganization,
+    NitrateSsoChangeStore, NitrateTeamDetailStore, NitrateTeamMemberRow, NitrateTeamRow,
+    NitrateTeamStore, OidcDiscovery, OrganizationInvitation, OrganizationMembership,
+    OrganizationPermissions, OrganizationSso, OrganizationSummary, OrganizationTeam,
+    OwnedOrganizationSummary, SsoMailProfile, SsoSessionStore, StoredOrganizationInvitation,
+    SubscriptionWarning, TeamDetailRow, TeamOrganization,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
@@ -3588,6 +3590,7 @@ fn no_team_access() -> Value {
 struct SsoSessions {
     expiries: HashMap<Uuid, i64>,
     calls: Mutex<Vec<Uuid>>,
+    cleared: Mutex<Vec<Uuid>>,
 }
 
 #[async_trait::async_trait]
@@ -3595,6 +3598,14 @@ impl SsoSessionStore for SsoSessions {
     async fn sso_expiries(&self, session_id: Uuid) -> Result<HashMap<Uuid, i64>, Cause> {
         self.calls.lock().expect("sso calls").push(session_id);
         Ok(self.expiries.clone())
+    }
+
+    async fn clear_organization_sso_sessions(&self, organization_id: Uuid) -> Result<(), Cause> {
+        self.cleared
+            .lock()
+            .expect("cleared sessions")
+            .push(organization_id);
+        Ok(())
     }
 }
 
@@ -3843,7 +3854,7 @@ async fn check_sso_is_satisfied_when_the_organization_has_no_active_sso() {
 async fn check_sso_is_satisfied_by_a_live_session() {
     let sessions = Arc::new(SsoSessions {
         expiries: HashMap::from([(SSO_ORG, 4_000_000_000_000)]),
-        calls: Mutex::new(Vec::new()),
+        ..SsoSessions::default()
     });
     let client = Arc::new(Client {
         sso: Some(active_sso()),
@@ -5166,6 +5177,278 @@ async fn check_organization_sso_needs_an_issuer() {
         Some(&Value::Bool(false))
     );
     assert!(oidc.calls.lock().expect("calls").is_empty());
+}
+
+#[derive(Default)]
+struct SsoMailStore {
+    member_emails: Vec<String>,
+    profiles: Vec<SsoMailProfile>,
+    mails: Mutex<Vec<Value>>,
+    queues: Mutex<Vec<(String, i64)>>,
+    member_id_calls: Mutex<Vec<Vec<Uuid>>>,
+    email_calls: Mutex<Vec<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl NitrateSsoChangeStore for SsoMailStore {
+    async fn profile_emails_by_ids(&self, profile_ids: &[Uuid]) -> Result<Vec<String>, Cause> {
+        self.member_id_calls
+            .lock()
+            .expect("member id calls")
+            .push(profile_ids.to_vec());
+        Ok(self.member_emails.clone())
+    }
+
+    async fn profiles_by_emails(
+        &self,
+        emails: &[String],
+        _complaint_max_age_ms: i64,
+        _bounce_max_age_ms: i64,
+    ) -> Result<Vec<SsoMailProfile>, Cause> {
+        self.email_calls
+            .lock()
+            .expect("email calls")
+            .push(emails.to_vec());
+        Ok(self.profiles.clone())
+    }
+
+    async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause> {
+        self.mails.lock().expect("mails").push(mail);
+        self.queues
+            .lock()
+            .expect("queues")
+            .push((queue.to_owned(), now_ms));
+        Ok(())
+    }
+}
+
+fn sso_change_router(
+    client: Arc<Client>,
+    sessions: Arc<SsoSessions>,
+    invitations: Arc<InvitationStore>,
+    mail: Arc<SsoMailStore>,
+    notifier: Arc<RecordingNotifier>,
+) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles::default()),
+        Arc::new(LeaveTeams::default()),
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_sso(
+        sessions,
+        Discovery::validating(),
+        Token::new(STATE_SECRET).expect("state token"),
+    )
+    .with_invitations(invitations)
+    .with_sso_mail(mail, EmailChangeOptions::default())
+    .with_notifier(notifier)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn sso_change_params(updated_props: bool, announce_activation: bool) -> Value {
+    Value::map([
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+        (Value::kw("updated-props"), Value::Bool(updated_props)),
+        (
+            Value::kw("announce-activation"),
+            Value::Bool(announce_activation),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn organization_sso_change_clears_sessions_and_publishes() {
+    let sessions = Arc::new(SsoSessions::default());
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = sso_change_router(
+        Arc::new(Client::default()),
+        Arc::clone(&sessions),
+        Arc::new(InvitationStore::default()),
+        Arc::new(SsoMailStore::default()),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "notify-organization-sso-change",
+            None,
+            sso_change_params(true, false),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        sessions.cleared.lock().expect("cleared").as_slice(),
+        &[ORGANIZATION]
+    );
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0, ORGANIZATION);
+    assert_eq!(
+        published[0].1.get_kw("type"),
+        Some(&Value::kw("organization-change-sso"))
+    );
+    assert_eq!(
+        published[0].1.get_kw("organization-id"),
+        Some(&Value::Uuid(ORGANIZATION))
+    );
+}
+
+#[tokio::test]
+async fn organization_sso_change_keeps_sessions_for_unrelated_updates() {
+    let sessions = Arc::new(SsoSessions::default());
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = sso_change_router(
+        Arc::new(Client::default()),
+        Arc::clone(&sessions),
+        Arc::new(InvitationStore::default()),
+        Arc::new(SsoMailStore::default()),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "notify-organization-sso-change",
+            None,
+            sso_change_params(false, false),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(sessions.cleared.lock().expect("cleared").is_empty());
+    assert_eq!(notifier.published.lock().expect("published").len(), 1);
+}
+
+fn sso_change_announcement_fixture() -> (
+    Arc<Client>,
+    Arc<SsoSessions>,
+    Arc<InvitationStore>,
+    Arc<SsoMailStore>,
+) {
+    let member_allowed = Uuid::from_u128(0x81);
+    let member_muted = Uuid::from_u128(0x82);
+    let team = Uuid::from_u128(0x83);
+    let sessions = Arc::new(SsoSessions::default());
+    let invitations = Arc::new(InvitationStore {
+        rows: vec![
+            OrganizationInvitation {
+                id: Uuid::from_u128(0x84),
+                organization_id: Some(ORGANIZATION),
+                email: "new@example.com".to_owned(),
+                sent_at_ms: 1,
+                name: None,
+                profile_id: None,
+                photo_id: None,
+            },
+            OrganizationInvitation {
+                id: Uuid::from_u128(0x85),
+                organization_id: Some(ORGANIZATION),
+                email: "spam@example.com".to_owned(),
+                sent_at_ms: 2,
+                name: None,
+                profile_id: None,
+                photo_id: None,
+            },
+        ],
+        ..InvitationStore::default()
+    });
+    let mail = Arc::new(SsoMailStore {
+        member_emails: vec![
+            "allowed@example.com".to_owned(),
+            "muted@example.com".to_owned(),
+        ],
+        profiles: vec![
+            SsoMailProfile {
+                email: "allowed@example.com".to_owned(),
+                is_muted: false,
+                bounces: 0,
+                complaints: 0,
+            },
+            SsoMailProfile {
+                email: "muted@example.com".to_owned(),
+                is_muted: true,
+                bounces: 0,
+                complaints: 0,
+            },
+            SsoMailProfile {
+                email: "spam@example.com".to_owned(),
+                is_muted: false,
+                bounces: 0,
+                complaints: 2,
+            },
+        ],
+        ..SsoMailStore::default()
+    });
+    let client = Arc::new(Client {
+        summary: Some(owned_summary(
+            ORGANIZATION,
+            "Acme",
+            vec![organization_team(team, false)],
+        )),
+        members: Some(vec![member_allowed, member_muted]),
+        ..Client::default()
+    });
+    (client, sessions, invitations, mail)
+}
+
+#[tokio::test]
+async fn organization_sso_change_announces_to_members_and_invitees() {
+    let (client, sessions, invitations, mail) = sso_change_announcement_fixture();
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = sso_change_router(client, sessions, invitations, Arc::clone(&mail), notifier);
+    let response = send(
+        &router,
+        post_params(
+            "notify-organization-sso-change",
+            None,
+            sso_change_params(false, true),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let member_allowed = Uuid::from_u128(0x81);
+    let member_muted = Uuid::from_u128(0x82);
+    assert_eq!(
+        mail.member_id_calls.lock().expect("member ids").as_slice(),
+        &[vec![member_allowed, member_muted]]
+    );
+    assert_eq!(
+        mail.email_calls.lock().expect("emails").as_slice(),
+        &[vec![
+            "allowed@example.com".to_owned(),
+            "muted@example.com".to_owned(),
+            "new@example.com".to_owned(),
+            "spam@example.com".to_owned(),
+        ]]
+    );
+    let mails = mail.mails.lock().expect("mails");
+    assert_eq!(mails.len(), 2);
+    assert_eq!(
+        mails[0].get_kw("id").and_then(Value::as_str),
+        Some("organization-setup-sso")
+    );
+    assert_eq!(
+        mails[0].get_kw("to").and_then(Value::as_str),
+        Some("allowed@example.com")
+    );
+    assert_eq!(
+        mails[1].get_kw("to").and_then(Value::as_str),
+        Some("new@example.com")
+    );
+    assert_eq!(
+        mail.queues.lock().expect("queues").len(),
+        2,
+        "one sendmail task per allowed recipient"
+    );
 }
 
 #[tokio::test]

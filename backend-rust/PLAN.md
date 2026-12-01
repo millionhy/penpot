@@ -1628,6 +1628,11 @@ M138 补了 `check-organization-sso`：公开命令先做 issuer 的
 http(s)/host/IP literal 检查，再走 OIDC 发现与 token endpoint 假
 auth code 探测；只有 `invalid_grant` 回有效，其余失败回 false。
 下一步接组织 SSO 变更通知。
+M139 补了 `notify-organization-sso-change`：`updated-props` 为 true
+时清该组织的 SSO 会话，随后总是发布 `:organization-change-sso`；
+`announce-activation` 为 true 时给成员与待处理邀请人发
+`organization-setup-sso` 邮件，邮箱按小写去重并跳过 muted、bounce
+或 complaint 超阈值的 profile。下一步接批量建号与导入导出那批命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

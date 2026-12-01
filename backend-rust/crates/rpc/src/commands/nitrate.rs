@@ -9,7 +9,7 @@
 //! HTTP status, `null` for 4xx and 204, and `null` again when the JSON body
 //! does not fit the warning schema.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,8 +19,8 @@ use chrono::DateTime;
 use errors::Cause;
 use httpclient::{HttpRequest, HttpResponse, Transport, TransportError};
 use mailer::{
-    render_invite_to_organization, render_renewal_notice, InviteOrganizationEmail,
-    RenewalNoticeEmail,
+    render_invite_to_organization, render_organization_setup_sso, render_renewal_notice,
+    InviteOrganizationEmail, OrganizationSetupSsoEmail, RenewalNoticeEmail,
 };
 use serde_json::Value as Json;
 use session::Token;
@@ -35,6 +35,7 @@ use crate::response::CommandResult;
 use super::projects::RoleFlags;
 use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
+use crate::commands::email_change::EmailChangeOptions;
 use crate::commands::invitations::{
     identity_claims, mail_value, member_is_muted, EmailReports, InviteeProfile, InviterProfile,
 };
@@ -354,6 +355,10 @@ pub trait SsoSessionStore: Send + Sync {
     /// `(:sso props)` keyed by organization id, with epoch-millisecond
     /// expiries.
     async fn sso_expiries(&self, session_id: Uuid) -> Result<HashMap<Uuid, i64>, Cause>;
+
+    /// `sql:clear-organization-sso-sessions`: remove one organization's
+    /// authorization entry from every session that carries it.
+    async fn clear_organization_sso_sessions(&self, organization_id: Uuid) -> Result<(), Cause>;
 }
 
 /// OIDC discovery for the issuer of an organization SSO configuration.
@@ -450,6 +455,34 @@ pub trait NitrateRenewalStore: Send + Sync {
     async fn profile_fullname(&self, profile_id: Uuid) -> Result<Option<String>, Cause>;
 
     /// Queue the rendered `renewal-notice` mail as a `sendmail` task.
+    async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause>;
+}
+
+/// One existing profile considered for the organization SSO activation mail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoMailProfile {
+    pub email: String,
+    pub is_muted: bool,
+    pub bounces: i64,
+    pub complaints: i64,
+}
+
+/// Reads and writes of `notify-organization-sso-change`'s activation mail.
+#[async_trait]
+pub trait NitrateSsoChangeStore: Send + Sync {
+    /// Emails of live profiles in `sql:get-profile-emails-by-ids`.
+    async fn profile_emails_by_ids(&self, profile_ids: &[Uuid]) -> Result<Vec<String>, Cause>;
+
+    /// Profiles keyed by address, with the report counts
+    /// `app.email/allow-send-emails?` reads.
+    async fn profiles_by_emails(
+        &self,
+        emails: &[String],
+        complaint_max_age_ms: i64,
+        bounce_max_age_ms: i64,
+    ) -> Result<Vec<SsoMailProfile>, Cause>;
+
+    /// Queue one rendered `organization-setup-sso` mail.
     async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause>;
 }
 
@@ -609,6 +642,9 @@ pub struct NitrateCommands {
     reassign: Option<Arc<dyn NitrateReassignStore>>,
     /// `send-renewal-email`; absent in the read-only test routers.
     renewal: Option<Arc<dyn NitrateRenewalStore>>,
+    /// `notify-organization-sso-change` activation mail.
+    sso_mail: Option<Arc<dyn NitrateSsoChangeStore>>,
+    sso_mail_options: EmailChangeOptions,
     /// `sql:get-teams-detail`; absent in the read-only test routers.
     team_details: Option<Arc<dyn NitrateTeamDetailStore>>,
     /// Realtime publisher of `notify-team-change`; absent in the read-only
@@ -646,6 +682,8 @@ impl NitrateCommands {
             invite_token: None,
             reassign: None,
             renewal: None,
+            sso_mail: None,
+            sso_mail_options: EmailChangeOptions::default(),
             team_details: None,
             notifier: None,
         }
@@ -714,6 +752,19 @@ impl NitrateCommands {
     #[must_use]
     pub fn with_renewal(mut self, renewal: Arc<dyn NitrateRenewalStore>) -> Self {
         self.renewal = Some(renewal);
+        self
+    }
+
+    /// Wire the activation mail and report thresholds of
+    /// `notify-organization-sso-change`.
+    #[must_use]
+    pub fn with_sso_mail(
+        mut self,
+        store: Arc<dyn NitrateSsoChangeStore>,
+        options: EmailChangeOptions,
+    ) -> Self {
+        self.sso_mail = Some(store);
+        self.sso_mail_options = options;
         self
     }
 
@@ -1023,6 +1074,39 @@ impl NitrateCommands {
                     ParamSpec::optional("issuer", ParamKind::Str),
                 ])),
             );
+
+            if let Some(notifier) = self.notifier.clone() {
+                let client = self.client.clone();
+                let invitations = self.invitations.clone();
+                let sso_mail = self.sso_mail.clone();
+                let sso_sessions = Arc::clone(&self.sso_sessions);
+                let public_uri = self.public_uri.clone();
+                let queue = self.queue.clone();
+                let options = self.sso_mail_options;
+                let clock = Arc::clone(&self.clock);
+                registry.register(
+                    Command::new("notify-organization-sso-change", move |ctx| {
+                        notify_organization_sso_change(
+                            client.clone(),
+                            invitations.clone(),
+                            sso_mail.clone(),
+                            Arc::clone(&sso_sessions),
+                            notifier.clone(),
+                            public_uri.clone(),
+                            queue.clone(),
+                            options,
+                            Arc::clone(&clock),
+                            ctx,
+                        )
+                    })
+                    .public()
+                    .params(ParamSchema::new([
+                        ParamSpec::required("organization-id", ParamKind::Uuid),
+                        ParamSpec::required("updated-props", ParamKind::Bool),
+                        ParamSpec::required("announce-activation", ParamKind::Bool),
+                    ])),
+                );
+            }
         }
 
         if enabled {
@@ -2114,6 +2198,155 @@ fn check_organization_sso(
             Value::Bool(valid),
         )])))
     })
+}
+
+/// `notify-organization-sso-change`: drop stale organization sessions, tell
+/// the organization topic, and optionally announce the new SSO gate to
+/// members and pending invitees.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the command needs the Nitrate, session, mail and bus boundaries"
+)]
+fn notify_organization_sso_change(
+    client: Option<Arc<dyn NitrateClient>>,
+    invitations: Option<Arc<dyn NitrateInvitationStore>>,
+    sso_mail: Option<Arc<dyn NitrateSsoChangeStore>>,
+    sso_sessions: Arc<dyn SsoSessionStore>,
+    notifier: Arc<dyn Notifier>,
+    public_uri: String,
+    queue: String,
+    options: EmailChangeOptions,
+    clock: Clock,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let updated_props = match ctx.param("updated-props") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(params_validation()),
+        };
+        let announce_activation = match ctx.param("announce-activation") {
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(params_validation()),
+        };
+
+        if updated_props {
+            sso_sessions
+                .clear_organization_sso_sessions(organization_id)
+                .await?;
+        }
+
+        notifier
+            .publish(
+                organization_id,
+                notify::message([
+                    (Value::kw("type"), Value::kw("organization-change-sso")),
+                    (Value::kw("organization-id"), Value::Uuid(organization_id)),
+                ]),
+            )
+            .await;
+
+        if announce_activation {
+            if let (Some(client), Some(invitations), Some(sso_mail)) =
+                (client, invitations, sso_mail)
+            {
+                send_organization_setup_sso_emails(
+                    client.as_ref(),
+                    invitations.as_ref(),
+                    sso_mail.as_ref(),
+                    organization_id,
+                    &public_uri,
+                    &queue,
+                    options,
+                    (clock)(),
+                )
+                .await?;
+            }
+        }
+
+        Ok(CommandResult::empty())
+    })
+}
+
+/// `send-organization-setup-sso-emails!`: organization members plus pending
+/// organization and team invitees, filtered through `allow-send-emails?`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the helper mirrors the Clojure recipient pipeline"
+)]
+async fn send_organization_setup_sso_emails(
+    client: &dyn NitrateClient,
+    invitations: &dyn NitrateInvitationStore,
+    mail_store: &dyn NitrateSsoChangeStore,
+    organization_id: Uuid,
+    public_uri: &str,
+    queue: &str,
+    options: EmailChangeOptions,
+    now_ms: i64,
+) -> Result<(), Cause> {
+    let Some(summary) = client.organization_summary(organization_id).await? else {
+        return Ok(());
+    };
+    let member_ids = client
+        .organization_members(organization_id)
+        .await?
+        .unwrap_or_default();
+    let team_ids: Vec<Uuid> = summary.teams.iter().map(|team| team.id).collect();
+
+    let member_emails = mail_store.profile_emails_by_ids(&member_ids).await?;
+    let invitation_emails = invitations
+        .organization_invitations(organization_id, &team_ids)
+        .await?
+        .into_iter()
+        .map(|invitation| invitation.email);
+
+    let mut recipients = BTreeMap::new();
+    for email in member_emails.into_iter().chain(invitation_emails) {
+        recipients.entry(email.to_lowercase()).or_insert(email);
+    }
+    let emails: Vec<String> = recipients.into_values().collect();
+    let profiles = mail_store
+        .profiles_by_emails(
+            &emails,
+            options.complaint_max_age_ms,
+            options.bounce_max_age_ms,
+        )
+        .await?;
+    let profiles: HashMap<String, SsoMailProfile> = profiles
+        .into_iter()
+        .map(|profile| (profile.email.to_lowercase(), profile))
+        .collect();
+
+    let rendered = render_organization_setup_sso(&OrganizationSetupSsoEmail {
+        public_uri: public_uri.trim_end_matches('/'),
+        organization_name: &summary.name,
+    });
+    for email in emails {
+        let should_send = profiles.get(&email.to_lowercase()).is_none_or(|profile| {
+            !profile.is_muted
+                && profile.complaints < options.complaint_threshold
+                && profile.bounces < options.bounce_threshold
+        });
+        if !should_send {
+            continue;
+        }
+        let mail = Value::map([
+            (Value::kw("id"), Value::str("organization-setup-sso")),
+            (Value::kw("to"), Value::str(email)),
+            (Value::kw("subject"), Value::str(rendered.subject.trim())),
+            (
+                Value::kw("body"),
+                Value::map([
+                    (Value::str("text/plain"), Value::str(rendered.text.clone())),
+                    (Value::str("text/html"), Value::str(rendered.html.clone())),
+                ]),
+            ),
+        ]);
+        mail_store.enqueue_mail(mail, queue, now_ms).await?;
+    }
+    Ok(())
 }
 
 /// The command-level half of `ssrf/safe-url?`: a http(s) URL with a host,
@@ -3589,6 +3822,10 @@ struct NoopSsoSessions;
 impl SsoSessionStore for NoopSsoSessions {
     async fn sso_expiries(&self, _session_id: Uuid) -> Result<HashMap<Uuid, i64>, Cause> {
         Ok(HashMap::new())
+    }
+
+    async fn clear_organization_sso_sessions(&self, _organization_id: Uuid) -> Result<(), Cause> {
+        Ok(())
     }
 }
 

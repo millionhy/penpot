@@ -32,6 +32,12 @@ const INVITE_ORGANIZATION_TEXT: &str =
     include_str!("../../../../backend/resources/app/email/invite-to-organization/en.txt");
 const INVITE_ORGANIZATION_HTML: &str =
     include_str!("../../../../backend/resources/app/email/invite-to-organization/en.html");
+const ORGANIZATION_SETUP_SSO_SUBJECT: &str =
+    include_str!("../../../../backend/resources/app/email/organization-setup-sso/en.subj");
+const ORGANIZATION_SETUP_SSO_TEXT: &str =
+    include_str!("../../../../backend/resources/app/email/organization-setup-sso/en.txt");
+const ORGANIZATION_SETUP_SSO_HTML: &str =
+    include_str!("../../../../backend/resources/app/email/organization-setup-sso/en.html");
 const RENEWAL_SUBJECT: &str =
     include_str!("../../../../backend/resources/app/email/renewal-notice/en.subj");
 const RENEWAL_TEXT: &str =
@@ -109,6 +115,13 @@ pub struct RenewalNoticeEmail<'a> {
     pub renewal_date: &'a str,
     pub estimated_amount: &'a str,
     pub organizations: &'a [String],
+}
+
+/// Values of the `organization-setup-sso` factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrganizationSetupSsoEmail<'a> {
+    pub public_uri: &'a str,
+    pub organization_name: &'a str,
 }
 
 /// Values of the `register` factory.
@@ -201,6 +214,21 @@ pub fn render_invite_to_organization(email: &InviteOrganizationEmail<'_>) -> Ren
         subject: render_template(INVITE_ORGANIZATION_SUBJECT, &values, false),
         text: render_template(INVITE_ORGANIZATION_TEXT, &values, false),
         html: render_template(&expand_includes(INVITE_ORGANIZATION_HTML), &values, true),
+    }
+}
+
+/// Render `app/email/organization-setup-sso` for organization members and
+/// pending invitees when an administrator enables SSO.
+#[must_use]
+pub fn render_organization_setup_sso(email: &OrganizationSetupSsoEmail<'_>) -> RenderedEmail {
+    let values = BTreeMap::from([
+        ("public-uri", email.public_uri),
+        ("organization-name", email.organization_name),
+    ]);
+    RenderedEmail {
+        subject: render_template(ORGANIZATION_SETUP_SSO_SUBJECT, &values, false),
+        text: render_template(ORGANIZATION_SETUP_SSO_TEXT, &values, false),
+        html: render_template(&expand_includes(ORGANIZATION_SETUP_SSO_HTML), &values, true),
     }
 }
 
@@ -653,6 +681,50 @@ mod tests {
         assert!(email.text.contains("Hi,"));
         assert!(email.html.contains("Hi,"));
         assert!(!email.text.contains("Hi ,"));
+    }
+
+    #[test]
+    fn organization_setup_sso_names_the_organization() {
+        let email = render_organization_setup_sso(&OrganizationSetupSsoEmail {
+            public_uri: "https://penpot.example",
+            organization_name: "Acme",
+        });
+        assert_eq!(
+            email.subject.trim(),
+            "\u{201c}Acme\u{201d} uses single sign-on"
+        );
+        assert!(email
+            .text
+            .contains("\"Acme\" has set up single sign-on (SSO)"));
+        assert!(email.html.contains("Acme"));
+        assert!(email.html.contains("Penpot | Made with"));
+        assert!(!email.text.contains("{%"));
+        assert!(!email.text.contains("{{"));
+        assert!(!email.html.contains("{%"));
+        assert!(!email.html.contains("{{"));
+    }
+
+    #[test]
+    fn organization_setup_sso_escapes_html_and_abbreviates_the_subject() {
+        let email = render_organization_setup_sso(&OrganizationSetupSsoEmail {
+            public_uri: "https://penpot.example",
+            organization_name: "<Acme>",
+        });
+        assert!(email
+            .text
+            .contains("\"<Acme>\" has set up single sign-on (SSO)"));
+        assert!(email.html.contains("&lt;Acme&gt;"));
+        assert!(!email.html.contains("<Acme>"));
+
+        let long = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let email = render_organization_setup_sso(&OrganizationSetupSsoEmail {
+            public_uri: "https://penpot.example",
+            organization_name: long,
+        });
+        assert_eq!(
+            email.subject.trim(),
+            "\u{201c}ABCDEFGHIJKLMNOPQRSTUV...\u{201d} uses single sign-on"
+        );
     }
 
     #[test]

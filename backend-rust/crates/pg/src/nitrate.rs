@@ -8,8 +8,8 @@ use rpc::commands::invitations::{EmailReports, InviteeProfile, InviterProfile};
 use rpc::commands::nitrate::{
     NewOrganizationInvitation, NitrateInvitationStore, NitrateOrganizationInviteStore,
     NitrateOrganizationStore, NitrateProfileStore, NitrateReassignStore, NitrateRenewalStore,
-    NitrateTeamDetailStore, OrganizationInvitation, SsoSessionStore, StoredOrganizationInvitation,
-    TeamDetailRow,
+    NitrateSsoChangeStore, NitrateTeamDetailStore, OrganizationInvitation, SsoMailProfile,
+    SsoSessionStore, StoredOrganizationInvitation, TeamDetailRow,
 };
 use rpc::commands::teams::TeamStore;
 use sqlx::Row;
@@ -71,6 +71,12 @@ impl NitrateProfileStore for PgNitrateProfiles {
 /// `http_session_v2.props` is verbose Transit JSONB.
 const SQL_SESSION_PROPS: &str = "SELECT props::text AS props FROM http_session_v2 WHERE id = $1";
 
+/// `sql:clear-organization-sso-sessions`.
+const SQL_CLEAR_ORGANIZATION_SSO_SESSIONS: &str = "UPDATE http_session_v2 \
+   SET props = props #- ARRAY['~:sso', $1]::text[] \
+ WHERE props IS NOT NULL \
+   AND jsonb_exists(props -> '~:sso', $1)";
+
 #[async_trait]
 impl SsoSessionStore for crate::PgSessionStore {
     /// `(:sso props)`, dropping entries whose value is not an instant.
@@ -109,6 +115,16 @@ impl SsoSessionStore for crate::PgSessionStore {
             }
         }
         Ok(expiries)
+    }
+
+    async fn clear_organization_sso_sessions(&self, organization_id: Uuid) -> Result<(), Cause> {
+        let organization_key = format!("~u{organization_id}");
+        sqlx::query(SQL_CLEAR_ORGANIZATION_SSO_SESSIONS)
+            .bind(organization_key)
+            .execute(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(())
     }
 }
 
@@ -415,6 +431,27 @@ impl NitrateReassignStore for crate::PgTeamStore {
 const SQL_PROFILE_FULLNAME: &str = "SELECT fullname FROM profile \
   WHERE id = $1 AND deleted_at IS NULL";
 
+/// `sql:get-profile-emails-by-ids` of the SSO activation mail helper.
+const SQL_SSO_PROFILE_EMAILS_BY_IDS: &str = "SELECT email FROM profile \
+  WHERE id = ANY($1) AND deleted_at IS NULL";
+
+/// `sql:get-profiles-by-emails` plus the report counters of
+/// `app.email/allow-send-emails?`.
+const SQL_SSO_MAIL_PROFILES: &str = "SELECT p.email, p.is_muted, \
+        (SELECT count(*) FROM profile_complaint_report \
+          WHERE profile_id = p.id AND type = 'bounce' \
+            AND created_at > now() \
+                - ($3::double precision / 1000.0) * interval '1 second') \
+          AS bounces, \
+        (SELECT count(*) FROM profile_complaint_report \
+          WHERE profile_id = p.id AND type = 'complaint' \
+            AND created_at > now() \
+                - ($2::double precision / 1000.0) * interval '1 second') \
+          AS complaints \
+   FROM profile AS p \
+  WHERE lower(p.email) = ANY($1) \
+    AND p.deleted_at IS NULL";
+
 #[async_trait]
 impl NitrateRenewalStore for crate::PgTeamStore {
     async fn profile_fullname(&self, profile_id: Uuid) -> Result<Option<String>, Cause> {
@@ -425,6 +462,55 @@ impl NitrateRenewalStore for crate::PgTeamStore {
             .map_err(db::map_sqlx)?;
         row.map(|row| row.try_get("fullname").map_err(db::map_sqlx))
             .transpose()
+    }
+
+    async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause> {
+        let mut tx = self.database().begin().await?;
+        task::enqueue_sendmail(&mut tx, &mail, queue, now_ms)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl NitrateSsoChangeStore for crate::PgTeamStore {
+    async fn profile_emails_by_ids(&self, profile_ids: &[Uuid]) -> Result<Vec<String>, Cause> {
+        let rows = sqlx::query(SQL_SSO_PROFILE_EMAILS_BY_IDS)
+            .bind(profile_ids)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| row.try_get("email").map_err(db::map_sqlx))
+            .collect()
+    }
+
+    async fn profiles_by_emails(
+        &self,
+        emails: &[String],
+        complaint_max_age_ms: i64,
+        bounce_max_age_ms: i64,
+    ) -> Result<Vec<SsoMailProfile>, Cause> {
+        let emails: Vec<String> = emails.iter().map(|email| email.to_lowercase()).collect();
+        let rows = sqlx::query(SQL_SSO_MAIL_PROFILES)
+            .bind(emails)
+            .bind(complaint_max_age_ms)
+            .bind(bounce_max_age_ms)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SsoMailProfile {
+                    email: row.try_get("email").map_err(db::map_sqlx)?,
+                    is_muted: row.try_get("is_muted").map_err(db::map_sqlx)?,
+                    bounces: row.try_get("bounces").map_err(db::map_sqlx)?,
+                    complaints: row.try_get("complaints").map_err(db::map_sqlx)?,
+                })
+            })
+            .collect()
     }
 
     async fn enqueue_mail(&self, mail: Value, queue: &str, now_ms: i64) -> Result<(), Cause> {
