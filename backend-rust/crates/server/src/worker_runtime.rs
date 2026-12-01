@@ -14,9 +14,10 @@ use db::Database;
 use httpclient::{ReqwestTransport, SsrfPolicy};
 use mailer::SmtpMailer;
 use pg::{
-    PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgFileDataOffload, PgFileGc,
-    PgFileGcScheduler, PgObjectsGc, PgSessionGc, PgStorageGcRepository, PgStorageGcTasks,
-    PgStorageRepository, PgTaskRepository, PgTasksGc, PgTelemetryTasks, PgWebhookRunner,
+    PgAuditStore, PgAuditTasks, PgCronLock, PgDeleteObject, PgDemoPurge, PgFileDataOffload,
+    PgFileGc, PgFileGcScheduler, PgObjectsGc, PgSessionGc, PgStorageGcRepository, PgStorageGcTasks,
+    PgStorageRepository, PgTaskRepository, PgTasksGc, PgTelemetryTasks, PgWebhookFanout,
+    PgWebhookRunner,
 };
 use session::CookiePolicy;
 use storage::{
@@ -105,6 +106,11 @@ async fn task_services(
         webhook: Arc::new(PgWebhookRunner::new(
             database.clone(),
             Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(config))),
+        )),
+        webhook_fanout: Arc::new(PgWebhookFanout::new(
+            database.clone(),
+            format!("{tenant}:webhooks"),
+            Arc::new(PgAuditStore::new(database.clone())),
         )),
         storage_gc: Arc::new(PgStorageGcTasks::new(storage_gc)),
         audit_log: Arc::new(PgAuditTasks::new(database.clone())),

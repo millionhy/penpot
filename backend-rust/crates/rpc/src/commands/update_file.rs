@@ -22,6 +22,7 @@ use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
+use crate::webhook_events::{WebhookEvents, UPDATE_FILE_BATCH_MS};
 
 use super::audit::{AuditRow, AuditStore};
 use super::files::{check_client_features, check_file_features, FileStore};
@@ -70,6 +71,7 @@ pub struct UpdateFileCommands {
     notifier: Arc<dyn Notifier>,
     enabled_features: BTreeSet<String>,
     audit: Option<Arc<dyn AuditStore>>,
+    webhooks: Option<Arc<dyn WebhookEvents>>,
     clock: Clock,
 }
 
@@ -82,6 +84,7 @@ impl UpdateFileCommands {
             notifier: Arc::new(NoopNotifier),
             enabled_features: BTreeSet::new(),
             audit: None,
+            webhooks: None,
             clock: Arc::new(system_now_ms),
         }
     }
@@ -106,6 +109,13 @@ impl UpdateFileCommands {
         self
     }
 
+    /// `::webhooks/event?` runs only when the `webhooks` flag is on.
+    #[must_use]
+    pub fn with_webhooks(mut self, webhooks: Arc<dyn WebhookEvents>) -> Self {
+        self.webhooks = Some(webhooks);
+        self
+    }
+
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
@@ -118,6 +128,7 @@ impl UpdateFileCommands {
         let notifier = Arc::clone(&self.notifier);
         let enabled = self.enabled_features.clone();
         let audit = self.audit.clone();
+        let webhooks = self.webhooks.clone();
         let clock = Arc::clone(&self.clock);
         registry.register(
             Command::new("update-file", move |ctx| {
@@ -127,6 +138,7 @@ impl UpdateFileCommands {
                     Arc::clone(&notifier),
                     enabled.clone(),
                     audit.clone(),
+                    webhooks.clone(),
                     Arc::clone(&clock),
                     ctx,
                 )
@@ -148,12 +160,17 @@ impl UpdateFileCommands {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one command validates, writes, notifies and records the event"
+)]
 fn update_file(
     store: Arc<dyn FileStore>,
     updates: Arc<dyn FileUpdateStore>,
     notifier: Arc<dyn Notifier>,
     enabled_features: BTreeSet<String>,
     audit: Option<Arc<dyn AuditStore>>,
+    webhooks: Option<Arc<dyn WebhookEvents>>,
     clock: Clock,
     ctx: CommandContext,
 ) -> HandlerFuture {
@@ -253,12 +270,16 @@ fn update_file(
                 .await;
         }
 
-        if let Some(audit) = audit {
-            let row = update_file_event(&ctx, profile_id, &file, &features, timestamp_ms);
-            if let Err(error) = audit.insert(vec![row]).await {
-                tracing::warn!("update-file audit event failed: {error:?}");
-            }
-        }
+        record_events(
+            audit,
+            webhooks,
+            &ctx,
+            profile_id,
+            &file,
+            &features,
+            timestamp_ms,
+        )
+        .await;
 
         // The compatible answer is the pre-commit `revn` alone. The Clojure
         // command keeps `:lagged` as map metadata for the webhook/audit
@@ -268,6 +289,32 @@ fn update_file(
             Value::Integer(result.revn),
         )])))
     })
+}
+
+/// Post-commit audit row and webhook submission. Both are best effort, like
+/// the Clojure middleware's `try/catch`.
+async fn record_events(
+    audit: Option<Arc<dyn AuditStore>>,
+    webhooks: Option<Arc<dyn WebhookEvents>>,
+    ctx: &CommandContext,
+    profile_id: Uuid,
+    file: &super::files::FileBundleRow,
+    features: &[String],
+    now_ms: i64,
+) {
+    if let Some(audit) = audit {
+        let row = update_file_event(ctx, profile_id, file, features, now_ms);
+        if let Err(error) = audit.insert(vec![row]).await {
+            tracing::warn!("update-file audit event failed: {error:?}");
+        }
+    }
+    if let Some(webhooks) = webhooks {
+        let payload = webhook_payload(profile_id, file, features, now_ms);
+        let label = format!("rpc:update-file:{profile_id}:{}", file.id);
+        if let Err(error) = webhooks.submit(payload, label, UPDATE_FILE_BATCH_MS).await {
+            tracing::warn!("update-file webhook submission failed: {error:?}");
+        }
+    }
 }
 
 /// `::audit/replace-props` of `update-file`: the file identity, not the
@@ -288,18 +335,40 @@ fn update_file_event(
         created_at_ms: now_ms,
         profile_id,
         ip_addr: ctx.client_ip.clone().unwrap_or_else(|| "0.0.0.0".into()),
-        props: Value::map([
-            (Value::kw("id"), Value::Uuid(file.id)),
-            (Value::kw("name"), Value::str(file.name.clone())),
-            (
-                Value::kw("features"),
-                Value::vector(features.iter().map(|f| Value::str(f.clone()))),
-            ),
-            (Value::kw("project-id"), Value::Uuid(file.project_id)),
-            (Value::kw("team-id"), Value::Uuid(file.team_id)),
-        ]),
+        props: file_identity(file, features),
         context: Value::map([(Value::kw("request-id"), Value::Uuid(ctx.request_id))]),
     }
+}
+
+/// `::audit/replace-props` shared by the audit row and the webhook payload.
+fn file_identity(file: &super::files::FileBundleRow, features: &[String]) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(file.id)),
+        (Value::kw("name"), Value::str(file.name.clone())),
+        (
+            Value::kw("features"),
+            Value::vector(features.iter().map(|f| Value::str(f.clone()))),
+        ),
+        (Value::kw("project-id"), Value::Uuid(file.project_id)),
+        (Value::kw("team-id"), Value::Uuid(file.team_id)),
+    ])
+}
+
+/// Task props of `process-webhook-event`: the RPC event minus the fields
+/// `app.loggers.audit/process-event` drops before queueing.
+fn webhook_payload(
+    profile_id: Uuid,
+    file: &super::files::FileBundleRow,
+    features: &[String],
+    now_ms: i64,
+) -> Value {
+    Value::map([
+        (Value::kw("name"), Value::str("update-file")),
+        (Value::kw("profile-id"), Value::Uuid(profile_id)),
+        (Value::kw("props"), file_identity(file, features)),
+        (Value::kw("created-at"), Value::Instant(now_ms)),
+        (Value::kw("tracked-at"), Value::Instant(now_ms)),
+    ])
 }
 
 fn library_change(change: &Value) -> bool {

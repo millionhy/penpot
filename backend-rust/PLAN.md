@@ -1812,6 +1812,14 @@ M187 补 ETag 迁移标记：`get-file` 的 ETag 源串改用
 缓存；摘要随迁移集合变化，不再用固定占位。workspace 1523
 passed + 82 ignored。已知偏差：摘要算法与 Clojure murmur3 不同。
 下一步补 webhook 事件与 climit。
+M188 补 `update-file` webhook：rpc 在 `webhooks` flag 下提交批量
+`process-webhook-event`（label 去重、延迟 2 分钟、`max-retries 0`）；
+worker 新增该 handler 与 `WebhookFanout`；pg 适配器按
+team-id → project-id → file-id 查活动 hook，写一条 `webhook`/`trigger`
+审计行，再逐个入 `run-webhook`（`max-retries 3`）。rpc/worker/pg
+各新增 1 条用例；workspace 1526 passed + 82 ignored。已知偏差：
+未跑真实 PG/Redis，审计中间件仍未移植。下一步补迁移变换、
+完整校验与 climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

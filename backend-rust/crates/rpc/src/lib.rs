@@ -56,6 +56,7 @@ pub mod params;
 mod registry;
 pub mod response;
 mod router;
+pub mod webhook_events;
 
 pub use auth::{
     AccessTokenRecord, AccessTokenStore, AuthOptions, SessionRecord, SessionStore, TokenResolver,

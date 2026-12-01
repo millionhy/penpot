@@ -12,6 +12,8 @@ pub const TASK_TASKS_GC: &str = "tasks-gc";
 pub const TASK_SESSION_GC: &str = "session-gc";
 /// Outbound webhook delivery.
 pub const TASK_RUN_WEBHOOK: &str = "run-webhook";
+/// Resolve the active hooks for one audit event and queue `run-webhook`.
+pub const TASK_PROCESS_WEBHOOK_EVENT: &str = "process-webhook-event";
 /// Reclaim `storage_object` rows whose blob write never finished.
 pub const TASK_STORAGE_PENDING_GC: &str = "storage-pending-gc";
 /// Inspect touched storage rows and freeze or tombstone them.
@@ -34,12 +36,13 @@ pub const TASK_FILE_GC_SCHEDULER: &str = "file-gc-scheduler";
 pub const TASK_OFFLOAD_FILE_DATA: &str = "offload-file-data";
 
 /// Task names owned by the Rust worker.
-pub const PENPOT_TASK_NAMES: [&str; 16] = [
+pub const PENPOT_TASK_NAMES: [&str; 17] = [
     TASK_SENDMAIL,
     TASK_DELETE_OBJECT,
     TASK_OBJECTS_GC,
     TASK_TASKS_GC,
     TASK_SESSION_GC,
+    TASK_PROCESS_WEBHOOK_EVENT,
     TASK_RUN_WEBHOOK,
     TASK_STORAGE_PENDING_GC,
     TASK_STORAGE_GC_TOUCHED,

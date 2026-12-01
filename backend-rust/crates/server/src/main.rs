@@ -38,7 +38,7 @@ use pg::{
     PgFontStore, PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore,
     PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore,
     PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore,
-    PgVerifyTokenStore, PgWebhookSettingsStore,
+    PgVerifyTokenStore, PgWebhookEvents, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -1015,6 +1015,12 @@ fn register_update_file_commands(
         .with_notifier(notifier);
     if config.flags().contains("audit-log") {
         commands = commands.with_audit(Arc::new(PgAuditStore::new(database.clone())));
+    }
+    if config.flags().contains("webhooks") {
+        commands = commands.with_webhooks(Arc::new(PgWebhookEvents::new(
+            database.clone(),
+            format!("{}:webhooks", config.tenant()),
+        )));
     }
     commands.register(registry);
 }

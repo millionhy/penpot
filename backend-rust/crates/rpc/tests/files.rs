@@ -39,6 +39,7 @@ use rpc::commands::update_file::UpdateFileCommands;
 use rpc::errors::Cause;
 use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore};
 use rpc::notify::{NoopNotifier, Notifier};
+use rpc::webhook_events::WebhookEvents;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
@@ -377,6 +378,29 @@ impl AuditRows {
 impl AuditStore for AuditRows {
     async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
         self.rows.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
+}
+
+/// Records `process-webhook-event` submissions.
+#[derive(Clone, Default)]
+struct WebhookSubmissions {
+    calls: Arc<Mutex<Vec<(Value, String, i64)>>>,
+}
+
+impl WebhookSubmissions {
+    fn calls(&self) -> Vec<(Value, String, i64)> {
+        self.calls.lock().expect("webhook calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl WebhookEvents for WebhookSubmissions {
+    async fn submit(&self, payload: Value, label: String, delay_ms: i64) -> Result<(), Cause> {
+        self.calls
+            .lock()
+            .expect("webhook calls")
+            .push((payload, label, delay_ms));
         Ok(())
     }
 }
@@ -1758,6 +1782,7 @@ fn app_full(
         notifier,
         updates,
         None,
+        None,
     )
 }
 
@@ -1774,6 +1799,7 @@ fn app_full_with_audit(
     notifier: Arc<dyn Notifier>,
     updates: Updates,
     audit: Option<Arc<dyn AuditStore>>,
+    webhooks: Option<Arc<dyn WebhookEvents>>,
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -1834,6 +1860,9 @@ fn app_full_with_audit(
         .with_clock(Arc::new(|| NOW));
     if let Some(audit) = audit {
         update_commands = update_commands.with_audit(audit);
+    }
+    if let Some(webhooks) = webhooks {
+        update_commands = update_commands.with_webhooks(webhooks);
     }
     update_commands.register(&mut registry);
     CreateFileCommands::new(create_store, Arc::clone(&projects), enabled_features)
@@ -4047,6 +4076,29 @@ fn app_with_update_audit(
         notifier,
         updates,
         Some(audit),
+        None,
+    )
+}
+
+fn app_with_update_webhooks(
+    files: Files,
+    updates: Updates,
+    notifier: Arc<dyn Notifier>,
+    webhooks: Arc<dyn WebhookEvents>,
+) -> Router {
+    app_full_with_audit(
+        files,
+        Projects::same_team(),
+        None,
+        None,
+        None,
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+        notifier,
+        updates,
+        None,
+        Some(webhooks),
     )
 }
 
@@ -4400,6 +4452,60 @@ async fn update_file_records_a_backend_audit_event() {
     };
     assert_eq!(context.len(), 1);
     assert!(matches!(context.get_kw("request-id"), Some(Value::Uuid(_))));
+}
+
+#[tokio::test]
+async fn update_file_queues_one_batched_webhook_event() {
+    let updates = Updates {
+        revn: 7,
+        ..Updates::default()
+    };
+    let webhooks = Arc::new(WebhookSubmissions::default());
+    let router = app_with_update_webhooks(
+        unshared_bundle(),
+        updates,
+        Arc::new(NoopNotifier),
+        webhooks.clone(),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let calls = webhooks.calls();
+    assert_eq!(calls.len(), 1);
+    let (payload, label, delay_ms) = &calls[0];
+    assert_eq!(*delay_ms, rpc::webhook_events::UPDATE_FILE_BATCH_MS);
+    assert_eq!(label, &format!("rpc:update-file:{PROFILE}:{FILE_A}"));
+    assert_eq!(
+        payload,
+        &Value::map([
+            (Value::kw("name"), Value::str("update-file")),
+            (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+            (
+                Value::kw("props"),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(FILE_A)),
+                    (Value::kw("name"), Value::str("Landing")),
+                    (
+                        Value::kw("features"),
+                        Value::vector([Value::str("components/v2")]),
+                    ),
+                    (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+                    (Value::kw("team-id"), Value::Uuid(TEAM)),
+                ]),
+            ),
+            (Value::kw("created-at"), Value::Instant(NOW)),
+            (Value::kw("tracked-at"), Value::Instant(NOW)),
+        ])
+    );
 }
 
 #[tokio::test]

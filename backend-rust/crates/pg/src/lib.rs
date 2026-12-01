@@ -89,6 +89,7 @@ mod telemetry;
 mod verify_token;
 mod viewer;
 mod webhook;
+mod webhook_events;
 mod webhook_store;
 
 pub use access_token::PgAccessTokenSettingsStore;
@@ -126,6 +127,7 @@ pub use team::PgTeamStore;
 pub use telemetry::PgTelemetryTasks;
 pub use verify_token::PgVerifyTokenStore;
 pub use webhook::PgWebhookRunner;
+pub use webhook_events::{PgWebhookEvents, PgWebhookFanout};
 pub use webhook_store::PgWebhookSettingsStore;
 
 /// `http_session_v2` reader.

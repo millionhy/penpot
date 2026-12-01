@@ -14,9 +14,10 @@ use crate::{
     AuditArchiveSink, AuditLogTasks, HandlerFailure, HandlerResult, ServiceError, Task,
     TelemetryEventSink, TelemetryLegacySink, TelemetryLegacyTasks, TelemetryTasks,
     TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE, TASK_FILE_GC,
-    TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_OFFLOAD_FILE_DATA, TASK_RUN_WEBHOOK,
-    TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED,
-    TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY, TELEMETRY_START_DELAY_MS,
+    TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC, TASK_OFFLOAD_FILE_DATA, TASK_PROCESS_WEBHOOK_EVENT,
+    TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED,
+    TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
+    TELEMETRY_START_DELAY_MS,
 };
 
 /// One executable task handler.
@@ -128,6 +129,14 @@ pub trait WebhookRunner: Send + Sync {
     async fn run(&self, event: &Map, config: &Map) -> std::result::Result<(), ServiceError>;
 }
 
+/// `process-webhook-event` boundary.
+#[async_trait]
+pub trait WebhookFanout: Send + Sync {
+    /// Resolve the active hooks for one audit event, queue one `run-webhook`
+    /// task per hook and record the trigger event. Returns the hook count.
+    async fn fanout(&self, event: &Map) -> std::result::Result<u64, ServiceError>;
+}
+
 /// Storage garbage-collection boundary, one method per scheduled task.
 #[async_trait]
 pub trait StorageGcTasks: Send + Sync {
@@ -157,6 +166,8 @@ pub struct PenpotTaskServices {
     pub session_gc: Arc<dyn SessionGc>,
     /// `run-webhook` handler.
     pub webhook: Arc<dyn WebhookRunner>,
+    /// `process-webhook-event` handler.
+    pub webhook_fanout: Arc<dyn WebhookFanout>,
     /// `storage-gc-*` handlers.
     pub storage_gc: Arc<dyn StorageGcTasks>,
     /// `audit-log-archive` and `audit-log-gc` handlers.
@@ -222,6 +233,12 @@ pub fn penpot_registry(services: PenpotTaskServices) -> TaskRegistry {
         TASK_SESSION_GC,
         SessionGcHandler {
             service: services.session_gc,
+        },
+    );
+    registry.register(
+        TASK_PROCESS_WEBHOOK_EVENT,
+        ProcessWebhookEventHandler {
+            service: services.webhook_fanout,
         },
     );
     registry.register(
@@ -386,6 +403,21 @@ impl TaskHandler for SessionGcHandler {
 
 struct RunWebhookHandler {
     service: Arc<dyn WebhookRunner>,
+}
+
+struct ProcessWebhookEventHandler {
+    service: Arc<dyn WebhookFanout>,
+}
+
+#[async_trait]
+impl TaskHandler for ProcessWebhookEventHandler {
+    async fn handle(&self, task: &Task) -> std::result::Result<HandlerResult, HandlerFailure> {
+        self.service
+            .fanout(&task.props)
+            .await
+            .map(|_| HandlerResult::Completed)
+            .map_err(service_failure)
+    }
 }
 
 #[async_trait]

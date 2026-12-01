@@ -12,11 +12,11 @@ use worker::{
     FileGcSchedulerTasks, FileGcTasks, HandlerResult, LegacyStats, Mailer, ObjectsGc,
     OffloadFileDataTasks, PenpotTaskServices, ServiceError, SessionGc, StorageGcTasks,
     SubmitOptions, Task, TasksGc, TelemetryEvent, TelemetryEventSink, TelemetryLegacySink,
-    TelemetryLegacyTasks, TelemetryTasks, WebhookRunner, TASK_AUDIT_LOG_ARCHIVE, TASK_AUDIT_LOG_GC,
-    TASK_DELETE_OBJECT, TASK_DEMO_PURGE, TASK_FILE_GC, TASK_FILE_GC_SCHEDULER, TASK_OBJECTS_GC,
-    TASK_OFFLOAD_FILE_DATA, TASK_RUN_WEBHOOK, TASK_SENDMAIL, TASK_SESSION_GC,
-    TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED, TASK_STORAGE_PENDING_GC, TASK_TASKS_GC,
-    TASK_TELEMETRY,
+    TelemetryLegacyTasks, TelemetryTasks, WebhookFanout, WebhookRunner, TASK_AUDIT_LOG_ARCHIVE,
+    TASK_AUDIT_LOG_GC, TASK_DELETE_OBJECT, TASK_DEMO_PURGE, TASK_FILE_GC, TASK_FILE_GC_SCHEDULER,
+    TASK_OBJECTS_GC, TASK_OFFLOAD_FILE_DATA, TASK_PROCESS_WEBHOOK_EVENT, TASK_RUN_WEBHOOK,
+    TASK_SENDMAIL, TASK_SESSION_GC, TASK_STORAGE_GC_DELETED, TASK_STORAGE_GC_TOUCHED,
+    TASK_STORAGE_PENDING_GC, TASK_TASKS_GC, TASK_TELEMETRY,
 };
 
 #[derive(Default)]
@@ -110,6 +110,23 @@ impl SessionGc for FakeSessionGc {
 #[derive(Default)]
 struct FakeWebhookRunner {
     calls: Mutex<Vec<(Map, Map)>>,
+}
+
+/// Counts `process-webhook-event` fan-outs and answers a fixed hook total.
+#[derive(Default)]
+struct FakeWebhookFanout {
+    events: Mutex<Vec<Map>>,
+}
+
+#[async_trait]
+impl WebhookFanout for FakeWebhookFanout {
+    async fn fanout(&self, event: &Map) -> std::result::Result<u64, ServiceError> {
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event.clone());
+        Ok(2)
+    }
 }
 
 #[derive(Default)]
@@ -364,6 +381,7 @@ struct Services {
     tasks_gc: Arc<FakeTasksGc>,
     session_gc: Arc<FakeSessionGc>,
     webhook: Arc<FakeWebhookRunner>,
+    webhook_fanout: Arc<FakeWebhookFanout>,
     storage_gc: Arc<FakeStorageGc>,
     audit_log: Arc<FakeAuditLog>,
     audit_archive: Arc<FakeAuditArchive>,
@@ -383,6 +401,7 @@ impl Services {
             tasks_gc: Arc::new(FakeTasksGc::default()),
             session_gc: Arc::new(FakeSessionGc::default()),
             webhook: Arc::new(FakeWebhookRunner::default()),
+            webhook_fanout: Arc::new(FakeWebhookFanout::default()),
             storage_gc: Arc::new(FakeStorageGc::default()),
             audit_log: Arc::new(FakeAuditLog::default()),
             audit_archive: Arc::new(FakeAuditArchive::default()),
@@ -402,6 +421,7 @@ impl Services {
             tasks_gc: self.tasks_gc.clone(),
             session_gc: self.session_gc.clone(),
             webhook: self.webhook.clone(),
+            webhook_fanout: self.webhook_fanout.clone(),
             storage_gc: self.storage_gc.clone(),
             audit_log: self.audit_log.clone(),
             audit_archive: self.audit_archive.clone(),
@@ -471,6 +491,7 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
             TASK_FILE_GC_SCHEDULER,
             TASK_OBJECTS_GC,
             TASK_OFFLOAD_FILE_DATA,
+            TASK_PROCESS_WEBHOOK_EVENT,
             TASK_RUN_WEBHOOK,
             TASK_SENDMAIL,
             TASK_SESSION_GC,
@@ -480,6 +501,31 @@ fn penpot_registry_contains_exactly_the_offline_tasks() {
             TASK_TASKS_GC,
             TASK_TELEMETRY
         ]
+    );
+}
+
+#[tokio::test]
+async fn process_webhook_event_forwards_the_event_map() {
+    let services = Services::new();
+    let registry = penpot_registry(services.bundle());
+    let props = map([
+        ("name", Value::str("update-file")),
+        ("profile-id", Value::Uuid(Uuid::new_v4())),
+        (
+            "props",
+            Value::map([(Value::kw("team-id"), Value::Uuid(Uuid::new_v4()))]),
+        ),
+    ]);
+    let task = task(TASK_PROCESS_WEBHOOK_EVENT, props.clone());
+
+    let result = invoke(&registry, TASK_PROCESS_WEBHOOK_EVENT, &task)
+        .await
+        .expect("handler");
+
+    assert_eq!(result, HandlerResult::Completed);
+    assert_eq!(
+        services.webhook_fanout.events.lock().expect("lock")[0],
+        props
     );
 }
 
@@ -637,6 +683,7 @@ async fn service_error_becomes_a_retryable_handler_failure() {
         tasks_gc: Arc::new(FakeTasksGc::default()),
         session_gc: Arc::new(FailingSessionGc),
         webhook: Arc::new(FakeWebhookRunner::default()),
+        webhook_fanout: Arc::new(FakeWebhookFanout::default()),
         storage_gc: Arc::new(FakeStorageGc::default()),
         audit_log: Arc::new(FakeAuditLog::default()),
         audit_archive: Arc::new(FakeAuditArchive::default()),
