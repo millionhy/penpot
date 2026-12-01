@@ -157,73 +157,105 @@ fn import_binfile(
             None if bytes.starts_with(b"PK\x03\x04") => 3,
             None => 1,
         };
-        if version != 3 {
-            return Err(cause(
-                "validation",
-                "unsupported-version",
-                Some(&format!("binfile v{version} is not ported yet")),
-            ));
-        }
-        let Some(team_id) = projects.project_team(project_id).await? else {
-            return Err(not_found());
-        };
-
-        let entries = binfile::read_archive(&bytes, &limits)
-            .map_err(|error| invalid_binfile(&error.to_string()))?;
-        let plan =
-            binfile::plan_import(&entries).map_err(|error| invalid_binfile(&error.to_string()))?;
-        check_supported_features(&plan)?;
-
-        let timestamp_ms = clock();
-        let file_ids: BTreeMap<Uuid, Uuid> = plan
-            .manifest
-            .files
-            .iter()
-            .map(|file| (file.id, Uuid::new_v4()))
-            .collect();
-        let mut object_ids = BTreeMap::new();
-        for object in &plan.objects {
-            let Some(content) = entries.get(&object.binary) else {
-                return Err(invalid_binfile(&format!(
-                    "storage object {} is missing from the archive",
-                    object.id
-                )));
-            };
-            let id = storage
-                .put_import_object(
-                    content.clone(),
-                    &object.content_type,
-                    &object.bucket,
-                    timestamp_ms,
-                )
-                .await
-                .map_err(|error| {
-                    cause(
-                        "internal",
-                        "binfile-storage-write-failed",
-                        Some(&format!("the storage object could not be written: {error}")),
-                    )
-                })?;
-            object_ids.insert(object.id, id);
-        }
-
-        let mut write =
-            binfile::plan_write(&entries, &plan, &file_ids, &object_ids, timestamp_ms, false)
-                .map_err(|error| invalid_binfile(&error.to_string()))?;
-        let team_features = store.team_features(team_id).await?;
-        let base_features = config::team_enabled_from(&enabled_features, &team_features);
-        for file in &mut write.files {
-            let mut features = base_features.clone();
-            features.extend(file.file.features.iter().cloned());
-            features.retain(|feature| !FRONTEND_ONLY_FEATURES.contains(&feature.as_str()));
-            file.file.features = features.into_iter().collect();
-        }
-        store
-            .write_import(&write, profile_id, project_id, timestamp_ms)
-            .await?;
+        let (write, plan) = run_import(
+            store.as_ref(),
+            projects.as_ref(),
+            storage.as_ref(),
+            &limits,
+            &enabled_features,
+            &bytes,
+            version,
+            profile_id,
+            project_id,
+            clock(),
+        )
+        .await?;
 
         Ok(CommandResult::sse(import_events(&write, &plan)))
     })
+}
+
+/// The archive pipeline both `import-binfile` and `clone-template` run:
+/// parse, check features, upload objects, merge team features and write the
+/// rows in one transaction. Returns the write plan and the parsed plan so the
+/// caller can build its progress stream.
+#[allow(clippy::too_many_arguments, reason = "one pipeline with its stores")]
+pub(crate) async fn run_import(
+    store: &dyn BinfileImportStore,
+    projects: &dyn ProjectStore,
+    storage: &dyn BinfileImportStorage,
+    limits: &binfile::ArchiveLimits,
+    enabled_features: &BTreeSet<String>,
+    bytes: &[u8],
+    version: i64,
+    profile_id: Uuid,
+    project_id: Uuid,
+    timestamp_ms: i64,
+) -> Result<(binfile::ImportWritePlan, binfile::ImportPlan), Cause> {
+    if version != 3 {
+        return Err(cause(
+            "validation",
+            "unsupported-version",
+            Some(&format!("binfile v{version} is not ported yet")),
+        ));
+    }
+    let Some(team_id) = projects.project_team(project_id).await? else {
+        return Err(not_found());
+    };
+
+    let entries = binfile::read_archive(bytes, limits)
+        .map_err(|error| invalid_binfile(&error.to_string()))?;
+    let plan =
+        binfile::plan_import(&entries).map_err(|error| invalid_binfile(&error.to_string()))?;
+    check_supported_features(&plan)?;
+
+    let file_ids: BTreeMap<Uuid, Uuid> = plan
+        .manifest
+        .files
+        .iter()
+        .map(|file| (file.id, Uuid::new_v4()))
+        .collect();
+    let mut object_ids = BTreeMap::new();
+    for object in &plan.objects {
+        let Some(content) = entries.get(&object.binary) else {
+            return Err(invalid_binfile(&format!(
+                "storage object {} is missing from the archive",
+                object.id
+            )));
+        };
+        let id = storage
+            .put_import_object(
+                content.clone(),
+                &object.content_type,
+                &object.bucket,
+                timestamp_ms,
+            )
+            .await
+            .map_err(|error| {
+                cause(
+                    "internal",
+                    "binfile-storage-write-failed",
+                    Some(&format!("the storage object could not be written: {error}")),
+                )
+            })?;
+        object_ids.insert(object.id, id);
+    }
+
+    let mut write =
+        binfile::plan_write(&entries, &plan, &file_ids, &object_ids, timestamp_ms, false)
+            .map_err(|error| invalid_binfile(&error.to_string()))?;
+    let team_features = store.team_features(team_id).await?;
+    let base_features = config::team_enabled_from(enabled_features, &team_features);
+    for file in &mut write.files {
+        let mut features = base_features.clone();
+        features.extend(file.file.features.iter().cloned());
+        features.retain(|feature| !FRONTEND_ONLY_FEATURES.contains(&feature.as_str()));
+        file.file.features = features.into_iter().collect();
+    }
+    store
+        .write_import(&write, profile_id, project_id, timestamp_ms)
+        .await?;
+    Ok((write, plan))
 }
 
 /// Accept string or UUID-keyed map names. v3 ignores the value; the check
@@ -298,7 +330,10 @@ fn check_supported_features(plan: &binfile::ImportPlan) -> Result<(), Cause> {
     Ok(())
 }
 
-fn import_events(write: &binfile::ImportWritePlan, plan: &binfile::ImportPlan) -> Vec<SseEvent> {
+pub(crate) fn import_events(
+    write: &binfile::ImportWritePlan,
+    plan: &binfile::ImportPlan,
+) -> Vec<SseEvent> {
     let mut events = vec![
         progress_section("manifest"),
         progress_section("storage-objects"),

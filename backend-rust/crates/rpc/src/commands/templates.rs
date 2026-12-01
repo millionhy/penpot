@@ -57,6 +57,15 @@ impl TemplatesCommands {
     }
 }
 
+/// The embedded onboarding entries, for commands that need `:file-uri`.
+///
+/// # Errors
+///
+/// The reader message when the embedded file does not match the shape.
+pub fn embedded_templates() -> Result<Vec<Template>, String> {
+    parse_templates(ONBOARDING_EDN)
+}
+
 fn templates_response(templates: Arc<Vec<Template>>) -> HandlerFuture {
     Box::pin(async move {
         Ok(CommandResult::ok(Value::vector(templates.iter().map(

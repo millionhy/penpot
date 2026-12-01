@@ -9,10 +9,10 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M25 完成，`rpc` 鉴权、仪表盘读命令、模板列表、项目写操作、文件元数据写操作、团队回收站、文件搜索与设置页资料写操作均已接 PG（见 7.107–7.123），M8 仍不交付，按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M167 完成（模板导入见 7.265），M8 仍不交付，RPC 命令面只剩 `update-file`，按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
-| 最后更新 | 2026-11-27 |
+| 最后更新 | 2026-12-01 |
 
 > **状态更正**：本文件早期修订声称阶段一已产出 `tools/`、`api/`、`apps/`、`packages/`、根
 > `Cargo.toml` 等交付物。核对当前 checkout（`git status` 干净，仅 `.archify/` 未跟踪）后确认这些
@@ -6027,6 +6027,34 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.265 本轮（2026-12-01，第二百六十四批：backend-rust M167 clone-template）
+
+- 目标：补 `management.clj` 的 `clone-template`，把内置模板导入项目。
+- RPC：新增 `commands/clone_template.rs` 与 `TemplateSource` 接口。先查
+  项目编辑权限，未知项目回 `object-not-found`；未知模板回
+  `template-not-found`；ZIP 魔数判 v3，v1 回 `unsupported-version`。
+- 复用：把 M166 的归档流水线抽成
+  `commands::binfile_import::run_import`（解析、feature 检查、对象上传、
+  feature 并集、事务），`import-binfile` 与 `clone-template` 共用；
+  progress/end 事件同样复用。
+- 模板来源：server 新增 `BuiltinTemplateSource`，先读
+  `builtin-templates/<id>`，缺文件再按 `onboarding.edn` 的 `:file-uri`
+  走 `BinaryTransport` 下载；只接受 200，上限取
+  `binfile-import-max-binary-entry-size`。模板 URI 是内置常量，传输用
+  unrestricted SSRF 策略。
+- 审计：`audit-log` flag 打开时按每个新文件写一条 `create-file`
+  （source=backend、type=action，props 带 project-id/template-id/id）；
+  写失败只记日志。
+- 测试：rpc binfile 19 条（新增 4 条：成功导入与审计、权限先于模板读取、
+  未知模板、v1 拒绝）；workspace 1434 passed + 82 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：v1 未移植；模板整包读入内存（不落 tempfile）；审计 context
+  只带 request-id，未写 telemetry 镜像行；下载上限与 30 秒单跳超时是
+  Rust 侧新增保护。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

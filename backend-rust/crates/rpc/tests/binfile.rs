@@ -8,6 +8,7 @@ use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use binfile::{ExportFile, FileEntry};
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -15,6 +16,7 @@ use rpc::commands::binfile::{
     BinfileCommands, BinfileImportCommands, BinfileImportSessions, BinfileImportStorage,
     BinfileImportStore, BinfileSource, BinfileStorage, StoredObject, EXPORT_TTL_MS,
 };
+use rpc::commands::clone_template::{CloneTemplateCommands, TemplateSource};
 use rpc::commands::dashboard::ProjectRow;
 use rpc::commands::files::{FileBlobStore, FileMediaObjectRow, LibraryRow, UploadSessionChunks};
 use rpc::commands::projects::{
@@ -1256,4 +1258,194 @@ async fn import_binfile_requires_the_archive_bytes() {
         Some("params-validation")
     );
     assert!(harness.store.writes.lock().expect("writes").is_empty());
+}
+
+// --- clone-template (M167) -------------------------------------------------
+
+const TEMPLATE: &str = "welcome";
+
+struct BuiltinTemplates {
+    calls: std::sync::atomic::AtomicUsize,
+    bytes: Option<Vec<u8>>,
+}
+
+impl BuiltinTemplates {
+    fn new(bytes: Option<Vec<u8>>) -> Self {
+        Self {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            bytes,
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl TemplateSource for BuiltinTemplates {
+    async fn template(&self, template_id: &str) -> Result<Option<Vec<u8>>, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if template_id != TEMPLATE {
+            return Ok(None);
+        }
+        Ok(self.bytes.clone())
+    }
+}
+
+#[derive(Default)]
+struct TemplateAudit {
+    rows: Mutex<Vec<AuditRow>>,
+}
+
+#[async_trait::async_trait]
+impl AuditStore for TemplateAudit {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.rows.lock().expect("rows").extend(rows);
+        Ok(())
+    }
+}
+
+struct CloneHarness {
+    router: Router,
+    store: Arc<ImportStore>,
+    storage: Arc<ImportStorage>,
+    templates: Arc<BuiltinTemplates>,
+    audit: Arc<TemplateAudit>,
+}
+
+fn clone_app(flags: Option<RoleFlags>, bytes: Option<Vec<u8>>) -> CloneHarness {
+    let store = Arc::new(ImportStore::default());
+    let storage = Arc::new(ImportStorage::default());
+    let templates = Arc::new(BuiltinTemplates::new(bytes));
+    let audit = Arc::new(TemplateAudit::default());
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+        lockout: None,
+    }
+    .register(&mut registry);
+    CloneTemplateCommands::new(
+        store.clone(),
+        Arc::new(ImportProject { flags }),
+        templates.clone(),
+        storage.clone(),
+        binfile::ArchiveLimits::default(),
+    )
+    .with_audit(audit.clone())
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    CloneHarness {
+        router: build_router(AppState::new(registry).with_resolver(Arc::new(resolver))),
+        store,
+        storage,
+        templates,
+        audit,
+    }
+}
+
+fn clone_request(cookie: &str, template_id: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/main/methods/clone-template")
+        .header(header::CONTENT_TYPE, "application/transit+json")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(transit::encode(&Value::map([
+            (Value::kw("project-id"), Value::Uuid(PROJECT)),
+            (Value::kw("template-id"), Value::str(template_id)),
+        ]))))
+        .expect("request")
+}
+
+#[tokio::test]
+async fn clone_template_imports_the_builtin_archive() {
+    let harness = clone_app(Some(EDIT), Some(import_zip("design-tokens/v1")));
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(&harness.router, clone_request(&cookie, TEMPLATE)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/event-stream;charset=UTF-8")
+    );
+    let payload = text(response).await;
+    assert!(payload.contains("event: end"), "{payload}");
+    assert_eq!(harness.templates.calls(), 1);
+    assert_eq!(harness.storage.puts.lock().expect("puts").len(), 1);
+
+    let writes = harness.store.writes.lock().expect("writes");
+    assert_eq!(writes.len(), 1);
+    let (plan, profile_id, project_id, timestamp) = &writes[0];
+    assert_eq!(*profile_id, PROFILE);
+    assert_eq!(*project_id, PROJECT);
+    assert_eq!(*timestamp, NOW);
+    assert_eq!(plan.files.len(), 1);
+
+    let rows = harness.audit.rows.lock().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "create-file");
+    assert_eq!(rows[0].source, "backend");
+    assert_eq!(rows[0].kind, "action");
+    assert_eq!(rows[0].profile_id, PROFILE);
+    assert_eq!(
+        rows[0].props.get_kw("id"),
+        Some(&Value::Uuid(plan.files[0].file.id))
+    );
+    assert_eq!(
+        rows[0].props.get_kw("template-id"),
+        Some(&Value::str(TEMPLATE))
+    );
+}
+
+#[tokio::test]
+async fn clone_template_checks_permissions_before_the_template() {
+    let harness = clone_app(None, Some(import_zip("design-tokens/v1")));
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(&harness.router, clone_request(&cookie, TEMPLATE)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.templates.calls(), 0);
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+    assert!(harness.storage.puts.lock().expect("puts").is_empty());
+    assert!(harness.audit.rows.lock().expect("rows").is_empty());
+}
+
+#[tokio::test]
+async fn clone_template_reports_an_unknown_template() {
+    let harness = clone_app(Some(EDIT), None);
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(&harness.router, clone_request(&cookie, "no-such-template")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("template-not-found")
+    );
+    assert_eq!(harness.templates.calls(), 1);
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+}
+
+#[tokio::test]
+async fn clone_template_rejects_a_v1_archive() {
+    let harness = clone_app(Some(EDIT), Some(b"penpot v1".to_vec()));
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(&harness.router, clone_request(&cookie, TEMPLATE)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("unsupported-version")
+    );
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+    assert!(harness.audit.rows.lock().expect("rows").is_empty());
 }

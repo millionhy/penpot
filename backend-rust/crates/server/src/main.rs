@@ -14,6 +14,7 @@
 //! default.
 
 mod audit_archive;
+mod builtin_templates;
 mod login_lockout;
 mod telemetry;
 mod transit_json;
@@ -45,6 +46,7 @@ use rpc::commands::binfile::{
     BinfileCommands, BinfileImportCommands, BinfileImportSessions, BinfileImportStorage,
     BinfileStorage, StoredObject,
 };
+use rpc::commands::clone_template::{CloneTemplateCommands, TemplateSource};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::demo::{DemoCommands, DemoOptions};
@@ -74,7 +76,7 @@ use rpc::commands::registration::{RegistrationCommands, RegistrationOptions};
 use rpc::commands::shares::ShareCommands;
 use rpc::commands::snapshots::{SnapshotCommands, SnapshotStore};
 use rpc::commands::teams::TeamCommands;
-use rpc::commands::templates::TemplatesCommands;
+use rpc::commands::templates::{Template, TemplatesCommands};
 use rpc::commands::verify_token::VerifyTokenCommands;
 use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
@@ -91,6 +93,7 @@ use tokio::sync::watch;
 use transit::Value;
 use uuid::Uuid;
 
+use crate::builtin_templates::BuiltinTemplateSource;
 use crate::login_lockout::RedisLoginLockout;
 use crate::worker_runtime::WorkerRuntime;
 
@@ -239,6 +242,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     );
     register_recovery_commands(&mut registry, &database, &config, token.clone());
     register_verify_token_commands(&mut registry, &database, token.clone(), cookie.clone());
+    let onboarding_templates = register_templates(&mut registry)?;
+    let import_limits = import_limits(&config);
+    let template_source: Arc<dyn TemplateSource> = Arc::new(BuiltinTemplateSource::new(
+        onboarding_templates,
+        usize::try_from(import_limits.max_binary_entry_size).unwrap_or(usize::MAX),
+    ));
     register_file_commands(
         &mut registry,
         &database,
@@ -251,10 +260,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         media_store,
         font_assets,
         Arc::clone(&bus),
+        template_source,
+        import_limits,
     );
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
-
-    register_templates(&mut registry)?;
 
     register_profile_commands(&mut registry, &database, &config, profile_media, &cookie);
     register_email_change_commands(&mut registry, &database, &config, token.clone());
@@ -471,16 +480,15 @@ fn recovery_options(config: &Config) -> RecoveryOptions {
     }
 }
 
-fn register_templates(registry: &mut Registry) -> Result<(), IoError> {
-    TemplatesCommands::from_embedded()
-        .map_err(|error| {
-            IoError::new(
-                ErrorKind::InvalidData,
-                format!("cannot read onboarding templates: {error}"),
-            )
-        })?
-        .register(registry);
-    Ok(())
+fn register_templates(registry: &mut Registry) -> Result<Vec<Template>, IoError> {
+    let templates = rpc::commands::templates::embedded_templates().map_err(|error| {
+        IoError::new(
+            ErrorKind::InvalidData,
+            format!("cannot read onboarding templates: {error}"),
+        )
+    })?;
+    TemplatesCommands::new(templates.clone()).register(registry);
+    Ok(templates)
 }
 
 /// `cfeat/get-enabled-features`, stored on the default team.
@@ -945,6 +953,8 @@ fn register_file_commands(
     media_store: Arc<dyn FileMediaStore>,
     font_assets: Arc<dyn FontAssetStore>,
     bus: Arc<dyn ws::RedisBus>,
+    templates: Arc<dyn TemplateSource>,
+    import_limits: binfile::ArchiveLimits,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()));
     let notifier: Arc<dyn rpc::notify::Notifier> = Arc::new(ws_runtime::BusNotifier::new(bus));
@@ -1002,16 +1012,17 @@ fn register_file_commands(
     }
     .register(registry);
     let binfile_sessions: Arc<dyn BinfileImportSessions> = store.clone();
-    BinfileImportCommands::new(
-        Arc::new(PgBinfileImportStore::new(database.clone())),
+    register_binfile_import_commands(
+        registry,
+        database,
+        config,
         Arc::clone(&projects),
         binfile_sessions,
-        Arc::clone(&binfile_import_storage),
-        import_limits(config),
-    )
-    .with_blob_store(Arc::clone(&blob_store))
-    .with_enabled_features(config::enabled_features(config.flags()))
-    .register(registry);
+        binfile_import_storage,
+        Arc::clone(&blob_store),
+        templates,
+        import_limits,
+    );
     let snapshot_store: Arc<dyn SnapshotStore> = store.clone();
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
         .with_blob_store(blob_store)
@@ -1038,6 +1049,40 @@ fn register_file_commands(
         .register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
+}
+
+#[allow(clippy::too_many_arguments, reason = "binfile import wiring")]
+fn register_binfile_import_commands(
+    registry: &mut Registry,
+    database: &Database,
+    config: &Config,
+    projects: Arc<dyn ProjectStore>,
+    sessions: Arc<dyn BinfileImportSessions>,
+    storage: Arc<dyn BinfileImportStorage>,
+    blob_store: Arc<dyn FileBlobStore>,
+    templates: Arc<dyn TemplateSource>,
+    limits: binfile::ArchiveLimits,
+) {
+    let import_store: Arc<dyn rpc::commands::binfile::BinfileImportStore> =
+        Arc::new(PgBinfileImportStore::new(database.clone()));
+    BinfileImportCommands::new(
+        Arc::clone(&import_store),
+        Arc::clone(&projects),
+        sessions,
+        Arc::clone(&storage),
+        limits,
+    )
+    .with_blob_store(blob_store)
+    .with_enabled_features(config::enabled_features(config.flags()))
+    .register(registry);
+
+    let mut clone_template =
+        CloneTemplateCommands::new(import_store, projects, templates, storage, limits)
+            .with_enabled_features(config::enabled_features(config.flags()));
+    if config.flags().contains("audit-log") {
+        clone_template = clone_template.with_audit(Arc::new(PgAuditStore::new(database.clone())));
+    }
+    clone_template.register(registry);
 }
 
 /// `setup-limits` of `app.binfile.v3`, with the namespace defaults.

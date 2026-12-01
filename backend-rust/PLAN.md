@@ -1700,6 +1700,10 @@ M166 接上 `import-binfile`：multipart/upload-id、v3 版本识别、
 feature 检查、对象上传、SSE progress/end 与 server 接线；
 `resolution` 仍是空 map。下一步补导入完成度（会话消费、外部库、
 migrations）并转 `clone-template`。
+M167 补了 `clone-template`：先查项目编辑权限，再从
+`builtin-templates/<id>` 或 onboarding 的 `:file-uri` 取模板，复用
+M166 的导入流水线写库并回同一 progress/end；`audit-log` 打开时逐文件
+写 `create-file` 事件。下一步只剩 `update-file` 一条 RPC 命令。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -584,6 +584,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   成功后回 SSE progress/end；`config::SUPPORTED_FEATURES` 与 CLJC 对齐。
   rpc 8 条新增测试。已知偏差：外部库 resolution 为空、upload-id 会话
   未消费、`file_data` 固定 db 后端。
+- M167 已有：`clone-template` 命令。先查项目编辑权限，再从
+  `builtin-templates/<id>` 或 onboarding 的 `:file-uri` 取模板，复用
+  M166 的导入流水线与 progress/end 事件；`audit-log` 打开时逐文件写
+  `create-file`。rpc 4 条新增测试。已知偏差：v1 未移植、审计 context
+  只带 request-id。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod binfile;
 pub mod binfile_import;
+pub mod clone_template;
 pub mod comments;
 pub mod dashboard;
 pub mod demo;
