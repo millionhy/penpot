@@ -6031,6 +6031,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.239 本轮（2026-12-01，第二百三十八批：backend-rust M141 临时文件上传）
+
+- 目标：补 `upload-tempfile`。
+- 行为：管理端命令，需会话；`content` 为上传映射，类型必须在
+  `cm/tempfile-types`（五种图片加 PDF、ZIP），否则回
+  `media-type-not-allowed`。通过后写入 `tempfile` 桶，`touched-at`
+  为当前时间加 10 分钟，`deduplicate? false`，元数据带上传者；回
+  `{id, uri}`，`uri` 为 `public-uri` 拼 `/assets/by-id/<id>`。
+- 存储：新增 `TempfileStore`，server 用 `StorageFileBlobs` 实现，按给定
+  content-type 与 touched-at 写入并计算对象哈希。
+- 测试：rpc management 30 条（写入与 TTL、类型拒绝、缺会话）；workspace
+  1295 passed + 81 ignored；fmt 与 clippy（all targets，`-D warnings`）
+  通过。RPC 清单 182/189。
+- 已知偏差：未接 webhook 与审计；未跑真实 PG/S3。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.238 本轮（2026-12-01，第二百三十七批：backend-rust M140 批量建号）
 
 - 目标：补 `bulk-create-profiles`。

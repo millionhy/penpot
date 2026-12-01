@@ -56,7 +56,7 @@ use rpc::commands::files::{
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
-use rpc::commands::management::{ManagementCommands, OrganizationLogoStore};
+use rpc::commands::management::{ManagementCommands, OrganizationLogoStore, TempfileStore};
 use rpc::commands::nitrate::{
     HttpOidcDiscovery, NitrateClient, NitrateCommands, NitrateHttpClient,
 };
@@ -116,6 +116,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let profile_media: Arc<dyn ProfileMediaStore> = storage_blobs.clone();
     let font_assets: Arc<dyn FontAssetStore> = storage_blobs.clone();
     let logo_store: Arc<dyn OrganizationLogoStore> = storage_blobs.clone();
+    let tempfile_store: Arc<dyn TempfileStore> = storage_blobs.clone();
     let media_store: Arc<dyn FileMediaStore> = storage_blobs;
 
     let token = Token::new(secret)?;
@@ -251,6 +252,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         flags,
         profiles,
         logo_store,
+        tempfile_store,
     );
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
@@ -528,6 +530,7 @@ fn register_management_commands(
     flags: &config::FlagSet,
     profiles: Arc<PgProfileStore>,
     logos: Arc<dyn OrganizationLogoStore>,
+    tempfiles: Arc<dyn TempfileStore>,
 ) {
     if !flags.contains("admin-console") {
         return;
@@ -553,6 +556,7 @@ fn register_management_commands(
         default_organization_team_features(config),
     )
     .with_logo_store(logos)
+    .with_tempfile(tempfiles)
     .register(registry);
 }
 
@@ -961,6 +965,35 @@ impl FileBlobStore for StorageFileBlobs {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("storage object {id} is not readable"))
+    }
+}
+
+#[async_trait::async_trait]
+impl TempfileStore for StorageFileBlobs {
+    async fn put_tempfile(
+        &self,
+        data: Vec<u8>,
+        content_type: &str,
+        profile_id: Uuid,
+        touched_at_ms: i64,
+    ) -> Result<Uuid, String> {
+        let touched_at = DateTime::<Utc>::from_timestamp_millis(touched_at_ms)
+            .ok_or_else(|| format!("invalid tempfile touched-at {touched_at_ms}"))?;
+        let content = Content::bytes(data);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::Tempfile, content_type)
+            .with_hash(hash)
+            .with_profile_id(profile_id);
+        let params = PutParams::new(content, metadata)
+            .touched_at(Some(touched_at))
+            .deduplicate(false);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
     }
 }
 

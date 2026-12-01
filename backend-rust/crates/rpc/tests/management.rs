@@ -18,7 +18,7 @@ use rpc::commands::auth::{
 };
 use rpc::commands::management::{
     ManagedProfile, ManagementCommands, ManagementStore, MemberTeamCount, OrganizationLogoStore,
-    TeamSummary,
+    TeamSummary, TempfileStore,
 };
 use rpc::commands::nitrate::NitrateOrganizationStore;
 use rpc::commands::profile::{
@@ -129,6 +129,15 @@ struct StoredLogo {
     organization_id: Uuid,
 }
 
+/// One stored temporary upload.
+struct StoredTempfile {
+    id: Uuid,
+    content_type: String,
+    bytes: Vec<u8>,
+    profile_id: Uuid,
+    touched_at_ms: i64,
+}
+
 struct Store {
     calls: Mutex<Vec<String>>,
     /// Current profile props, including a namespaced key the response
@@ -136,6 +145,8 @@ struct Store {
     props: Mutex<Value>,
     /// One row per stored organization logo.
     logos: Mutex<Vec<StoredLogo>>,
+    /// One row per stored temporary upload.
+    tempfiles: Mutex<Vec<StoredTempfile>>,
 }
 
 impl Store {
@@ -147,6 +158,7 @@ impl Store {
                 Value::str("keep-out"),
             )])),
             logos: Mutex::new(Vec::new()),
+            tempfiles: Mutex::new(Vec::new()),
         }
     }
 
@@ -346,6 +358,30 @@ impl OrganizationLogoStore for Store {
 }
 
 #[async_trait::async_trait]
+impl TempfileStore for Store {
+    async fn put_tempfile(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        profile_id: Uuid,
+        touched_at_ms: i64,
+    ) -> Result<Uuid, String> {
+        let id = Uuid::from_u128(0x32);
+        self.tempfiles
+            .lock()
+            .expect("tempfiles")
+            .push(StoredTempfile {
+                id,
+                content_type: content_type.to_owned(),
+                bytes: content,
+                profile_id,
+                touched_at_ms,
+            });
+        Ok(id)
+    }
+}
+
+#[async_trait::async_trait]
 impl NitrateOrganizationStore for Store {
     async fn create_default_team(
         &self,
@@ -396,6 +432,7 @@ fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> (Router, A
     .with_profile_settings(store.clone(), 4096)
     .with_organization(store.clone(), vec!["fdata/objects-map".to_owned()])
     .with_logo_store(store.clone())
+    .with_tempfile(store.clone())
     .with_clock(Arc::new(|| NOW))
     .register(&mut registry);
 
@@ -1222,4 +1259,92 @@ async fn upload_organization_logo_requires_a_session() {
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(store.logos.lock().expect("logos").is_empty());
+}
+
+fn tempfile_params(mtype: &str) -> Value {
+    let bytes = vec![0x50, 0x4b, 0x03, 0x04];
+    Value::map([(
+        Value::kw("content"),
+        Value::map([
+            (Value::kw("filename"), Value::str("export.zip")),
+            (
+                Value::kw("size"),
+                Value::Integer(i64::try_from(bytes.len()).expect("size")),
+            ),
+            (Value::kw("mtype"), Value::str(mtype)),
+            (Value::kw("path"), Value::Binary(bytes)),
+        ]),
+    )])
+}
+
+#[tokio::test]
+async fn upload_tempfile_stores_the_upload_for_ten_minutes() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "upload-tempfile",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(tempfile_params("application/zip")),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("id"), Some(&Value::Uuid(Uuid::from_u128(0x32))));
+    assert_eq!(
+        data.get_kw("uri").and_then(Value::as_str),
+        Some("http://penpot.example/assets/by-id/00000000-0000-0000-0000-000000000032")
+    );
+    let tempfiles = store.tempfiles.lock().expect("tempfiles");
+    assert_eq!(tempfiles.len(), 1);
+    assert_eq!(tempfiles[0].id, Uuid::from_u128(0x32));
+    assert_eq!(tempfiles[0].content_type, "application/zip");
+    assert_eq!(tempfiles[0].bytes, vec![0x50, 0x4b, 0x03, 0x04]);
+    assert_eq!(tempfiles[0].profile_id, PROFILE);
+    assert_eq!(tempfiles[0].touched_at_ms, NOW + 10 * 60 * 1000);
+}
+
+#[tokio::test]
+async fn upload_tempfile_rejects_a_foreign_media_type() {
+    let (router, store) = app(false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "upload-tempfile",
+            Some(SHARED_KEY),
+            Some(&cookie),
+            Some(tempfile_params("text/plain")),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("media-type-not-allowed"));
+    assert!(store.tempfiles.lock().expect("tempfiles").is_empty());
+}
+
+#[tokio::test]
+async fn upload_tempfile_requires_a_session() {
+    let (router, store) = app(false);
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "upload-tempfile",
+            Some(SHARED_KEY),
+            None,
+            Some(tempfile_params("application/zip")),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(store.tempfiles.lock().expect("tempfiles").is_empty());
 }

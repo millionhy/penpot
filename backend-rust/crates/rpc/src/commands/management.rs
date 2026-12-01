@@ -117,6 +117,23 @@ pub trait OrganizationLogoStore: Send + Sync {
     ) -> Result<Uuid, String>;
 }
 
+/// `upload-tempfile` objects, stored in the `tempfile` bucket.
+#[async_trait]
+pub trait TempfileStore: Send + Sync {
+    /// `sto/put-object!` with `:deduplicate? false`, a ten-minute
+    /// `touched-at` and the uploader in the metadata.
+    async fn put_tempfile(
+        &self,
+        content: Vec<u8>,
+        content_type: &str,
+        profile_id: Uuid,
+        touched_at_ms: i64,
+    ) -> Result<Uuid, String>;
+}
+
+/// `ct/in-future {:minutes 10}` of the temporary upload.
+pub const TEMPFILE_TTL_MS: i64 = 10 * 60 * 1000;
+
 /// The management reads that do not touch Nitrate.
 #[derive(Clone)]
 pub struct ManagementCommands {
@@ -127,6 +144,7 @@ pub struct ManagementCommands {
     organizations: Option<Arc<dyn NitrateOrganizationStore>>,
     default_team_features: Vec<String>,
     logos: Option<Arc<dyn OrganizationLogoStore>>,
+    tempfiles: Option<Arc<dyn TempfileStore>>,
     clock: Clock,
     public_uri: String,
     flags: FlagSet,
@@ -148,6 +166,7 @@ impl ManagementCommands {
             organizations: None,
             default_team_features: Vec::new(),
             logos: None,
+            tempfiles: None,
             clock: Arc::new(system_now_ms),
             public_uri: public_uri.into(),
             flags,
@@ -191,6 +210,13 @@ impl ManagementCommands {
     #[must_use]
     pub fn with_logo_store(mut self, logos: Arc<dyn OrganizationLogoStore>) -> Self {
         self.logos = Some(logos);
+        self
+    }
+
+    /// Enable `upload-tempfile`, which writes the `tempfile` storage bucket.
+    #[must_use]
+    pub fn with_tempfile(mut self, tempfiles: Arc<dyn TempfileStore>) -> Self {
+        self.tempfiles = Some(tempfiles);
         self
     }
 
@@ -362,6 +388,25 @@ impl ManagementCommands {
                     ParamSpec::required("organization-id", ParamKind::Uuid),
                     ParamSpec::optional("previous-id", ParamKind::Uuid),
                 ])),
+            );
+        }
+
+        if let Some(tempfiles) = self.tempfiles.clone() {
+            let clock = Arc::clone(&self.clock);
+            let public_uri = self.public_uri.clone();
+            registry.register(
+                Command::new("upload-tempfile", move |ctx| {
+                    upload_tempfile(
+                        Arc::clone(&tempfiles),
+                        public_uri.clone(),
+                        Arc::clone(&clock),
+                        ctx,
+                    )
+                })
+                .params(ParamSchema::new([ParamSpec::required(
+                    "content",
+                    ParamKind::Any,
+                )])),
             );
         }
     }
@@ -590,6 +635,54 @@ fn logo_write_failed(error: String) -> Cause {
         )),
     )
 }
+
+/// `::upload-tempfile`: check the temporary-file type and store the upload in
+/// the `tempfile` bucket for ten minutes.
+fn upload_tempfile(
+    store: Arc<dyn TempfileStore>,
+    public_uri: String,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let upload = parse_thumbnail_upload(ctx.param("content"))?;
+        if !TEMPFILE_TYPES.contains(&upload.mtype.as_str()) {
+            return Err(cause(
+                "validation",
+                "media-type-not-allowed",
+                Some("the uploaded media type is not allowed"),
+            ));
+        }
+        let touched_at_ms = (clock)().saturating_add(TEMPFILE_TTL_MS);
+        let id = store
+            .put_tempfile(upload.bytes, &upload.mtype, profile_id, touched_at_ms)
+            .await
+            .map_err(|error| {
+                cause(
+                    "internal",
+                    "storage-write-failed",
+                    Some(&format!("the temporary file could not be stored: {error}")),
+                )
+            })?;
+        let uri = format!("{}/assets/by-id/{id}", public_uri.trim_end_matches('/'));
+        Ok(CommandResult::ok(Value::map([
+            (Value::kw("id"), Value::Uuid(id)),
+            (Value::kw("uri"), Value::str(uri)),
+        ])))
+    })
+}
+
+/// `cm/tempfile-types`: the image types plus PDF and ZIP.
+const TEMPFILE_TYPES: [&str; 7] = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/svg+xml",
+    "application/pdf",
+    "application/zip",
+];
 
 /// `::sm/text`: a trimmed, non-blank string.
 fn non_blank(ctx: &CommandContext, name: &str) -> Result<String, Cause> {

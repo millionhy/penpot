@@ -1638,6 +1638,9 @@ M140 补了 `bulk-create-profiles`：地址按顺序清洗，已有或本批先�
 props 合并 `create-profile` 默认值。旗标
 `admin-console-bulk-create-profiles` 关闭时回限制错误。下一步接
 binfile 导入导出与 `update-file`。
+M141 补了 `upload-tempfile`：管理端命令，`content` 限图片与 PDF/ZIP，
+写入 `tempfile` 桶并给 10 分钟 `touched-at`，回 `{id, uri}`。下一步接
+团队访问请求与字体变体创建。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

@@ -470,6 +470,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   先前刚建的地址记入 `skipped`，其余建为已激活账号并共用一次派生的密码
   哈希，props 合并 `create-profile` 默认值。rpc nitrate 118 条；
   workspace 1292 passed + 81 ignored。
+- M141 已有：`upload-tempfile`。管理端命令，需会话；`content` 的类型须在
+  图片加 PDF/ZIP 的临时文件集合内，否则回 `media-type-not-allowed`。写入
+  `tempfile` 桶，`touched-at` 为当前时间加 10 分钟，不参与去重，回
+  `{id, uri}`。rpc management 30 条；workspace 1295 passed + 81
+  ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

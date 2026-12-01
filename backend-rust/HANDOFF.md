@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.238 为 M140 批量建号；§7.237 为 M139 组织 SSO 变更通知 |
+| 最新记录 | §7.239 为 M141 临时文件上传；§7.238 为 M140 批量建号 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -200,6 +200,7 @@
 | 阶段 B（M138） | **M138 ✅（2026-12-01）**：`check-organization-sso`。公开命令；`organization-id` 必填，`active`/`provider`/`client-id`/`client-secret`/`issuer` 可选。issuer 先过 http(s)/host/IP literal 检查；`OidcDiscovery::validate_organization_sso` 做发现、构造回调 URI，并以固定假 auth code POST token endpoint，只有 JSON `invalid_grant` 回 `{valid true}`，其余失败回 false。`HttpOidcDiscovery::discover` 同时读取 authorization/token endpoint，`UnavailableOidc` 固定 false。rpc nitrate 112 条 + lib 3 条；workspace 1284 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.236。已知偏差：域名解析后的完整 SSRF 检查交给 HTTP transport；未跑真实 OIDC provider |
 | 阶段 B（M139） | **M139 ✅（2026-12-01）**：`notify-organization-sso-change`。公开命令；`organization-id` 必填 uuid，`updated-props` 与 `announce-activation` 必填布尔。`updated-props` 为 true 时清该组织的 SSO 会话（`~:sso`/`~u<uuid>`），随后总是向组织主题发布 `:organization-change-sso` 并回 204。`announce-activation` 为 true 时读 Nitrate 摘要与成员 id，收集成员及组织/团队待处理邀请邮箱，按小写去重保留首个写法，跳过 muted、bounce 或 complaint 超阈值的 profile，逐个排队 `organization-setup-sso` 邮件。新增 `NitrateSsoChangeStore`（`PgTeamStore` 实现）与 `SsoSessionStore::clear_organization_sso_sessions`；`mailer` 新增同模板渲染。rpc nitrate 115 条 + mailer 60 条；workspace 1289 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.237。已知偏差：未跑真实 Redis/PG/SMTP；逐封邮件独立事务，Clojure 整个收件人流水线共用一个事务 |
 | 阶段 B（M140） | **M140 ✅（2026-12-01）**：`bulk-create-profiles`。公开命令；`password` 非空且不超 500 个 UTF-16 单位，`emails` 为地址向量。旗标 `admin-console-bulk-create-profiles` 关闭时回 400 `bulk-create-profiles-not-allowed`；开启后按顺序 `clean_email`，已有或本批先前刚建的地址记入 `skipped`，其余写为 active 账号并记入 `created`。密码只派生一次并共用；`fullname` 取 `@` 前本地部分；props 为 `{:onboarding-viewed true}` 合并 `create-profile` 默认值；不发验证邮件。新增 `NitrateBulkCreateStore`，由 `PgRegistrationStore` 复用注册事务实现，server 按旗标接线。rpc nitrate 118 条；workspace 1292 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.238。已知偏差：逐账号独立事务（Clojure 整个循环共用一个事务）；未跑真实 PG；`release-notes-viewed` 沿用 `0.0` |
+| 阶段 B（M141） | **M141 ✅（2026-12-01）**：`upload-tempfile`。管理端命令，需会话；`content` 类型须在五种图片加 PDF/ZIP 的集合内，否则回 `media-type-not-allowed`。新增 `TempfileStore`，server 用 `StorageFileBlobs` 写入 `tempfile` 桶：`touched-at` 为当前时间加 10 分钟、`deduplicate? false`、元数据带上传者；回 `{id, uri}`，`uri` 为 `public-uri` 拼 `/assets/by-id/<id>`。rpc management 30 条；workspace 1295 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.239。已知偏差：webhook 与审计未接；未跑真实 PG/S3 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
