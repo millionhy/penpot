@@ -281,6 +281,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   5xx 立即回 `nitrate-unavailable`，4xx/204 与字段不符回 `null`；
   结果为 `null` 或 `{type, days-from-expiry, days-until-expiry,
   expiration-date}`。
+- M110 已有：`get-nitrate-connectivity` 与
+  `get-owned-organizations-summary`。控制器 flag 关闭时分别回
+  `null` 与 `[]`；打开时读 `api/connectivity` 与
+  `api/users/<profile-id>/owned-organizations-summary`。前者的
+  `licenses` 必须是布尔值；后者要求 id/name/slug/两个计数，可选
+  `avatar-bg-url` 与 `logo-id`，有 logo 时补
+  `custom-photo = {public-uri}/assets/by-id/<logo-id>`，坏数据回 `[]`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

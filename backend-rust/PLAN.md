@@ -1515,7 +1515,11 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 `demo-purge`。演示密码改用 argon2id。M109 补了
 `get-subscription-warning`：`admin-console` 关闭时回 `null`，打开时
 经 `NitrateHttpClient` 读 Nitrate 的到期提醒，传输失败重试 3 次，
-5xx 回 `nitrate-unavailable`，4xx/204/schema 不符回 `null`。下一步
+5xx 回 `nitrate-unavailable`，4xx/204/schema 不符回 `null`。M110 补了
+同一客户端的 `get-nitrate-connectivity` 与
+`get-owned-organizations-summary`：前者回 `{licenses}` 或 `null`，
+后者回组织列表并在有 `logo-id` 时拼 `custom-photo`，不可用时回
+`[]`。下一步
 转向 `update-file` 与 binfile 依赖；`clone-template` 仍依赖
 binfile。
 

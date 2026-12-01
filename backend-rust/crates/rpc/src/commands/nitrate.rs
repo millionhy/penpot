@@ -41,6 +41,24 @@ pub struct SubscriptionWarning {
     pub expiration_date: Option<i64>,
 }
 
+/// `schema:connectivity`: the air-gap probe of `get-nitrate-connectivity`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NitrateConnectivity {
+    pub licenses: bool,
+}
+
+/// One row of `schema:organization-summary-counts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedOrganizationSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub team_count: i64,
+    pub member_count: i64,
+    pub avatar_bg_url: Option<String>,
+    pub logo_id: Option<Uuid>,
+}
+
 /// One call to the admin console.
 #[async_trait]
 pub trait NitrateClient: Send + Sync {
@@ -48,6 +66,16 @@ pub trait NitrateClient: Send + Sync {
         &self,
         profile_id: Uuid,
     ) -> Result<Option<SubscriptionWarning>, Cause>;
+
+    /// `api/connectivity`; `None` when the payload breaks the schema.
+    async fn connectivity(&self) -> Result<Option<NitrateConnectivity>, Cause>;
+
+    /// `api/users/<id>/owned-organizations-summary`; `None` when the payload
+    /// is unusable, which the command turns into an empty vector.
+    async fn owned_organizations_summary(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Option<Vec<OwnedOrganizationSummary>>, Cause>;
 }
 
 /// Registers `get-subscription-warning`.
@@ -56,12 +84,23 @@ pub struct NitrateCommands {
     enabled: bool,
     /// `None` while configured but without a URI or shared key.
     client: Option<Arc<dyn NitrateClient>>,
+    /// `public-uri`, prepended to the `custom-photo` of an owned
+    /// organization.
+    public_uri: String,
 }
 
 impl NitrateCommands {
     #[must_use]
-    pub fn new(enabled: bool, client: Option<Arc<dyn NitrateClient>>) -> Self {
-        Self { enabled, client }
+    pub fn new(
+        enabled: bool,
+        client: Option<Arc<dyn NitrateClient>>,
+        public_uri: impl Into<String>,
+    ) -> Self {
+        Self {
+            enabled,
+            client,
+            public_uri: public_uri.into(),
+        }
     }
 
     pub fn register(&self, registry: &mut Registry) {
@@ -70,6 +109,23 @@ impl NitrateCommands {
         registry.register(
             Command::new("get-subscription-warning", move |ctx| {
                 subscription_warning(enabled, client.clone(), ctx)
+            })
+            .params(ParamSchema::new([])),
+        );
+
+        let client = self.client.clone();
+        registry.register(
+            Command::new("get-nitrate-connectivity", move |_ctx| {
+                connectivity(enabled, client.clone())
+            })
+            .params(ParamSchema::new([])),
+        );
+
+        let client = self.client.clone();
+        let public_uri = self.public_uri.clone();
+        registry.register(
+            Command::new("get-owned-organizations-summary", move |ctx| {
+                owned_organizations_summary(enabled, client.clone(), public_uri.clone(), ctx)
             })
             .params(ParamSchema::new([])),
         );
@@ -86,16 +142,7 @@ fn subscription_warning(
             return Ok(CommandResult::ok(Value::Nil));
         }
         let Some(client) = client else {
-            return Err(Cause::error(Value::map([
-                (Value::kw("type"), Value::kw("nitrate-not-configured")),
-                (
-                    Value::kw("hint"),
-                    Value::str(
-                        "admin console is not configured; refer to the documentation to \
-                         complete the setup",
-                    ),
-                ),
-            ])));
+            return Err(not_configured());
         };
         let Some(profile_id) = ctx.profile_id() else {
             return Err(authentication_required());
@@ -106,6 +153,98 @@ fn subscription_warning(
             Some(warning) => warning_value(&warning),
         }))
     })
+}
+
+fn connectivity(enabled: bool, client: Option<Arc<dyn NitrateClient>>) -> HandlerFuture {
+    Box::pin(async move {
+        if !enabled {
+            return Ok(CommandResult::ok(Value::Nil));
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        Ok(CommandResult::ok(match client.connectivity().await? {
+            None => Value::Nil,
+            Some(connectivity) => {
+                Value::map([(Value::kw("licenses"), Value::Bool(connectivity.licenses))])
+            }
+        }))
+    })
+}
+
+fn owned_organizations_summary(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    public_uri: String,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if !enabled {
+            return Ok(CommandResult::ok(Value::Array(Vec::new())));
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let organizations = client
+            .owned_organizations_summary(profile_id)
+            .await?
+            .unwrap_or_default();
+        Ok(CommandResult::ok(Value::Array(
+            organizations
+                .iter()
+                .map(|organization| organization_value(organization, &public_uri))
+                .collect(),
+        )))
+    })
+}
+
+fn not_configured() -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("nitrate-not-configured")),
+        (
+            Value::kw("hint"),
+            Value::str(
+                "admin console is not configured; refer to the documentation to complete \
+                 the setup",
+            ),
+        ),
+    ]))
+}
+
+fn organization_value(organization: &OwnedOrganizationSummary, public_uri: &str) -> Value {
+    let mut entries = vec![
+        (Value::kw("id"), Value::Uuid(organization.id)),
+        (Value::kw("name"), Value::str(organization.name.clone())),
+        (Value::kw("slug"), Value::str(organization.slug.clone())),
+        (
+            Value::kw("team-count"),
+            Value::Integer(organization.team_count),
+        ),
+        (
+            Value::kw("member-count"),
+            Value::Integer(organization.member_count),
+        ),
+    ];
+    if let Some(avatar) = &organization.avatar_bg_url {
+        entries.push((Value::kw("avatar-bg-url"), Value::str(avatar.clone())));
+    }
+    if let Some(logo) = organization.logo_id {
+        entries.push((Value::kw("logo-id"), Value::Uuid(logo)));
+        entries.push((
+            Value::kw("custom-photo"),
+            Value::str(public_asset_uri(public_uri, &logo.to_string())),
+        ));
+    }
+    Value::map(entries)
+}
+
+/// `generate-public-uri "assets/by-id/" <logo-id>`.
+fn public_asset_uri(public_uri: &str, id: &str) -> String {
+    let base = public_uri.trim_end_matches('/');
+    format!("{base}/assets/by-id/{id}")
 }
 
 fn warning_value(warning: &SubscriptionWarning) -> Value {
@@ -154,10 +293,39 @@ impl NitrateClient for NitrateHttpClient {
         &self,
         profile_id: Uuid,
     ) -> Result<Option<SubscriptionWarning>, Cause> {
-        let uri = join_uri(
-            &self.base_uri,
-            &format!("api/subscription-warning/{profile_id}"),
-        );
+        let body = self
+            .fetch(
+                &format!("api/subscription-warning/{profile_id}"),
+                Some(profile_id),
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_warning(&body)))
+    }
+
+    async fn connectivity(&self) -> Result<Option<NitrateConnectivity>, Cause> {
+        let body = self.fetch("api/connectivity", None).await?;
+        Ok(body.and_then(|body| parse_connectivity(&body)))
+    }
+
+    async fn owned_organizations_summary(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Option<Vec<OwnedOrganizationSummary>>, Cause> {
+        let body = self
+            .fetch(
+                &format!("api/users/{profile_id}/owned-organizations-summary"),
+                Some(profile_id),
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_owned_organizations(&body)))
+    }
+}
+
+impl NitrateHttpClient {
+    /// `request-to-nitrate` up to the schema step: three attempts on transport
+    /// failures, `None` for 4xx and 204, and the body of a 2xx answer.
+    async fn fetch(&self, path: &str, profile_id: Option<Uuid>) -> Result<Option<String>, Cause> {
+        let uri = join_uri(&self.base_uri, path);
         let request = HttpRequest {
             method: "GET".to_owned(),
             uri: uri.clone(),
@@ -165,7 +333,10 @@ impl NitrateClient for NitrateHttpClient {
                 ("content-type".to_owned(), "application/json".to_owned()),
                 ("accept".to_owned(), "application/json".to_owned()),
                 ("x-shared-key".to_owned(), self.shared_key.clone()),
-                ("x-profile-id".to_owned(), profile_id.to_string()),
+                (
+                    "x-profile-id".to_owned(),
+                    profile_id.map_or_else(String::new, |id| id.to_string()),
+                ),
             ],
             body: String::new(),
             timeout: TIMEOUT,
@@ -198,7 +369,7 @@ fn join_uri(base: &str, path: &str) -> String {
 }
 
 /// `with-validate` minus the schema coercer's exception path.
-fn interpret(uri: &str, response: HttpResponse) -> Result<Option<SubscriptionWarning>, Cause> {
+fn interpret(uri: &str, response: HttpResponse) -> Result<Option<String>, Cause> {
     let status = response.status;
     if status >= 500 {
         tracing::error!(%uri, status, body = %response.body, "nitrate server error");
@@ -213,7 +384,7 @@ fn interpret(uri: &str, response: HttpResponse) -> Result<Option<SubscriptionWar
     if status == 204 {
         return Ok(None);
     }
-    Ok(parse_warning(&response.body, uri))
+    Ok(Some(response.body))
 }
 
 fn unavailable(uri: &str, status: Option<u16>) -> Cause {
@@ -233,14 +404,8 @@ fn unavailable(uri: &str, status: Option<u16>) -> Cause {
 
 /// Read a warning body; any schema mismatch answers `None`, matching
 /// `with-validate`'s coercer failure.
-fn parse_warning(body: &str, uri: &str) -> Option<SubscriptionWarning> {
-    let json: Json = match serde_json::from_str(body) {
-        Ok(json) => json,
-        Err(error) => {
-            tracing::error!(%uri, %error, "nitrate answered invalid JSON");
-            return None;
-        }
-    };
+fn parse_warning(body: &str) -> Option<SubscriptionWarning> {
+    let json = decode_json(body)?;
     match json {
         Json::Null => None,
         Json::Object(map) => {
@@ -249,21 +414,12 @@ fn parse_warning(body: &str, uri: &str) -> Option<SubscriptionWarning> {
                 Some(Json::String(kind)) => Some(kind.clone()),
                 Some(_) => return None,
             };
-            let days_from_expiry = match optional_integer(&map, "days-from-expiry") {
-                Some(days) => days,
-                None => return None,
-            };
-            let days_until_expiry = match optional_integer(&map, "days-until-expiry") {
-                Some(days) => days,
-                None => return None,
-            };
+            let days_from_expiry = optional_integer(&map, "days-from-expiry")?;
+            let days_until_expiry = optional_integer(&map, "days-until-expiry")?;
             let expiration_date = match map.get("expiration-date") {
-                None | Some(Json::Null) => Some(None),
-                Some(value) => match parse_instant(value) {
-                    Some(instant) => Some(Some(instant)),
-                    None => None,
-                },
-            }?;
+                None | Some(Json::Null) => None,
+                Some(value) => Some(parse_instant(value)?),
+            };
             Some(SubscriptionWarning {
                 kind,
                 days_from_expiry,
@@ -273,6 +429,68 @@ fn parse_warning(body: &str, uri: &str) -> Option<SubscriptionWarning> {
         }
         _ => None,
     }
+}
+
+fn decode_json(body: &str) -> Option<Json> {
+    match serde_json::from_str(body) {
+        Ok(json) => Some(json),
+        Err(error) => {
+            tracing::error!(%error, "nitrate answered invalid JSON");
+            None
+        }
+    }
+}
+
+fn parse_connectivity(body: &str) -> Option<NitrateConnectivity> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    match map.get("licenses") {
+        Some(Json::Bool(licenses)) => Some(NitrateConnectivity {
+            licenses: *licenses,
+        }),
+        _ => None,
+    }
+}
+
+fn parse_owned_organizations(body: &str) -> Option<Vec<OwnedOrganizationSummary>> {
+    let Json::Array(items) = decode_json(body)? else {
+        return None;
+    };
+    items.iter().map(parse_organization).collect()
+}
+
+fn parse_organization(value: &Json) -> Option<OwnedOrganizationSummary> {
+    let Json::Object(map) = value else {
+        return None;
+    };
+    let id = map
+        .get("id")
+        .and_then(Json::as_str)
+        .and_then(|text| Uuid::parse_str(text).ok())?;
+    let name = map.get("name").and_then(Json::as_str)?.to_owned();
+    let slug = map.get("slug").and_then(Json::as_str)?.to_owned();
+    let team_count = map.get("team-count").and_then(Json::as_i64)?;
+    let member_count = map.get("member-count").and_then(Json::as_i64)?;
+    let avatar_bg_url = match map.get("avatar-bg-url") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(url)) => Some(url.clone()),
+        Some(_) => return None,
+    };
+    let logo_id = match map.get("logo-id") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => Some(Uuid::parse_str(text).ok()?),
+        Some(_) => return None,
+    };
+    Some(OwnedOrganizationSummary {
+        id,
+        name,
+        slug,
+        team_count,
+        member_count,
+        avatar_bg_url,
+        logo_id,
+    })
 }
 
 /// `Some(None)` when the key is absent or null, `Some(Some(days))` for an
@@ -303,7 +521,7 @@ mod tests {
     use super::*;
 
     fn warning_json(body: &str) -> Option<SubscriptionWarning> {
-        parse_warning(body, "http://nitrate.test/api/subscription-warning/x")
+        parse_warning(body)
     }
 
     #[test]
@@ -469,5 +687,118 @@ mod tests {
             assert_eq!(warning, None);
             assert_eq!(transport.requests().len(), 1);
         }
+    }
+
+    #[test]
+    fn parses_connectivity() {
+        assert_eq!(
+            parse_connectivity(r#"{"licenses":true}"#),
+            Some(NitrateConnectivity { licenses: true })
+        );
+        assert_eq!(
+            parse_connectivity(r#"{"licenses":false,"extra":1}"#),
+            Some(NitrateConnectivity { licenses: false })
+        );
+        for body in ["null", "{}", r#"{"licenses":"yes"}"#, "[]", "nope"] {
+            assert_eq!(parse_connectivity(body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn parses_owned_organizations() {
+        let rows = parse_owned_organizations(
+            r#"[{"id":"00000000-0000-0000-0000-00000000000a",
+                 "name":"Acme","slug":"acme","team-count":3,
+                 "member-count":9,"avatar-bg-url":"https://a.example/bg",
+                 "logo-id":"00000000-0000-0000-0000-00000000000b"}]"#,
+        )
+        .expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].team_count, 3);
+        assert_eq!(rows[0].member_count, 9);
+        assert_eq!(rows[0].logo_id, Some(Uuid::from_u128(0x0b)));
+        assert_eq!(
+            rows[0].avatar_bg_url.as_deref(),
+            Some("https://a.example/bg")
+        );
+    }
+
+    #[test]
+    fn rejects_bad_organization_rows() {
+        for body in [
+            r#"{}"#,
+            r#"[{"id":"nope","name":"a","slug":"a","team-count":1,"member-count":1}]"#,
+            r#"[{"id":"00000000-0000-0000-0000-00000000000a","slug":"a","team-count":1,"member-count":1}]"#,
+            r#"[{"id":"00000000-0000-0000-0000-00000000000a","name":"a","slug":"a","team-count":1.5,"member-count":1}]"#,
+            r#"[{"id":"00000000-0000-0000-0000-00000000000a","name":"a","slug":"a","team-count":1,"member-count":1,"logo-id":7}]"#,
+        ] {
+            assert_eq!(parse_owned_organizations(body), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn organization_values_add_the_custom_photo() {
+        let organization = OwnedOrganizationSummary {
+            id: Uuid::from_u128(1),
+            name: "Acme".to_owned(),
+            slug: "acme".to_owned(),
+            team_count: 2,
+            member_count: 4,
+            avatar_bg_url: None,
+            logo_id: Some(Uuid::from_u128(2)),
+        };
+        let value = organization_value(&organization, "http://penpot.example/");
+        assert_eq!(
+            value.get_kw("custom-photo").and_then(Value::as_str),
+            Some("http://penpot.example/assets/by-id/00000000-0000-0000-0000-000000000002")
+        );
+        let value = organization_value(&organization, "http://penpot.example");
+        assert_eq!(
+            value.get_kw("custom-photo").and_then(Value::as_str),
+            Some("http://penpot.example/assets/by-id/00000000-0000-0000-0000-000000000002")
+        );
+        let without_logo = OwnedOrganizationSummary {
+            logo_id: None,
+            ..organization
+        };
+        assert_eq!(
+            organization_value(&without_logo, "http://penpot.example/").get_kw("custom-photo"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn connectivity_uses_the_clojure_path() {
+        let transport = FakeTransport::new(vec![response(200, r#"{"licenses":true}"#)]);
+        let connectivity = client(Arc::clone(&transport))
+            .connectivity()
+            .await
+            .expect("connectivity");
+        assert_eq!(connectivity, Some(NitrateConnectivity { licenses: true }));
+        let requests = transport.requests();
+        assert_eq!(requests[0].uri, "http://nitrate.test/api/connectivity");
+        assert!(requests[0]
+            .headers
+            .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    #[tokio::test]
+    async fn owned_organizations_use_the_clojure_path() {
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"[{"id":"00000000-0000-0000-0000-00000000000a",
+                 "name":"Acme","slug":"acme","team-count":1,"member-count":2}]"#,
+        )]);
+        let profile_id = Uuid::from_u128(5);
+        let rows = client(Arc::clone(&transport))
+            .owned_organizations_summary(profile_id)
+            .await
+            .expect("rows")
+            .expect("some");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            transport.requests()[0].uri,
+            format!("http://nitrate.test/api/users/{profile_id}/owned-organizations-summary")
+        );
     }
 }

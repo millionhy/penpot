@@ -6031,6 +6031,35 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.208 本轮（2026-12-01，第二百零七批：backend-rust M110 Nitrate 只读探针）
+
+- 目标：把两个不碰数据库的 Nitrate 只读命令接上：
+  `get-nitrate-connectivity` 与 `get-owned-organizations-summary`。
+- `get-nitrate-connectivity`：会话鉴权、无参数；`admin-console` 关闭
+  回 `null`，打开时 `GET api/connectivity`，按
+  `[:map [:licenses ::sm/boolean]]` 解析，回 `{licenses}`；字段不符回
+  `null`。
+- `get-owned-organizations-summary`：会话鉴权、无参数；flag 关闭回
+  `[]`，打开时 `GET api/users/<profile-id>/owned-organizations-summary`，
+  每条要求 `id`/`name`/`slug`/`team-count`/`member-count`，可选
+  `avatar-bg-url` 与 `logo-id`；有 `logo-id` 时补
+  `custom-photo = <public-uri>/assets/by-id/<logo-id>`。任一元素不符
+  回 `[]`（对应 Clojure 的 `(or ... [])`）。
+- 适配器：把 M109 的请求逻辑抽成 `fetch`，两条新命令复用它的
+  3 次传输重试、4xx/204 回空、5xx 回 `nitrate-unavailable` 语义；
+  请求头仍带 `x-shared-key`，`x-profile-id` 在无 profile 参数时为
+  空串（与 Clojure 一致）。
+- 测试：rpc 路由 11 条（M109 六条 + 新增 flag 关闭、许可证探针、
+  组织列表、`custom-photo`、空列表五条）+ 命令内 13 条单测（新增
+  连通性与组织解析、坏行、`custom-photo` 拼接、两条路径断言）；
+  workspace 1103 passed + 72 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：可选字段显式 `null` 按缺省处理；非法 JSON 回 `null`/`[]`
+  （Clojure 在解码处抛错）；组织列表未做分页。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.207 本轮（2026-12-01，第二百零六批：backend-rust M109 订阅到期提醒）
 
 - 目标：补 `get-subscription-warning`，让设置页不再依赖 Java 后端

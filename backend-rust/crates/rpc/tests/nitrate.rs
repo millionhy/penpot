@@ -7,7 +7,10 @@ use axum::http::{header, HeaderMap, Method, Request, Response, StatusCode};
 use axum::Router;
 use errors::Cause;
 use http_body_util::BodyExt;
-use rpc::commands::nitrate::{NitrateClient, NitrateCommands, SubscriptionWarning};
+use rpc::commands::nitrate::{
+    NitrateClient, NitrateCommands, NitrateConnectivity, OwnedOrganizationSummary,
+    SubscriptionWarning,
+};
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
 use tower::ServiceExt;
 use transit::Value;
@@ -40,6 +43,8 @@ impl SessionResolver for Resolver {
 struct Client {
     calls: Mutex<Vec<Uuid>>,
     warning: Option<SubscriptionWarning>,
+    connectivity: Option<NitrateConnectivity>,
+    organizations: Option<Vec<OwnedOrganizationSummary>>,
     error: Option<Cause>,
 }
 
@@ -75,6 +80,24 @@ impl NitrateClient for Client {
         }
         Ok(self.warning.clone())
     }
+
+    async fn connectivity(&self) -> Result<Option<NitrateConnectivity>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.connectivity)
+    }
+
+    async fn owned_organizations_summary(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Option<Vec<OwnedOrganizationSummary>>, Cause> {
+        self.calls.lock().expect("calls").push(profile_id);
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.organizations.clone())
+    }
 }
 
 fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
@@ -82,15 +105,20 @@ fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
     NitrateCommands::new(
         enabled,
         client.map(|client| client as Arc<dyn NitrateClient>),
+        "http://penpot.test/",
     )
     .register(&mut registry);
     build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
 }
 
 fn post(profile: Option<Uuid>) -> Request<Body> {
+    post_to("get-subscription-warning", profile)
+}
+
+fn post_to(command: &str, profile: Option<Uuid>) -> Request<Body> {
     let mut request = Request::builder()
         .method(Method::POST)
-        .uri("/api/main/methods/get-subscription-warning")
+        .uri(format!("/api/main/methods/{command}"))
         .header(header::CONTENT_TYPE, "application/transit+json");
     if let Some(profile) = profile {
         request = request.header("x-test-profile", profile.to_string());
@@ -193,4 +221,85 @@ async fn client_failures_keep_their_type() {
     let response = send(&router, post(Some(PROFILE))).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(kind(&body(response).await), Some("nitrate-unavailable"));
+}
+
+#[tokio::test]
+async fn connectivity_is_null_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(&router, post_to("get-nitrate-connectivity", Some(PROFILE))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Nil);
+}
+
+#[tokio::test]
+async fn connectivity_returns_the_licence_probe() {
+    let client = Arc::new(Client {
+        connectivity: Some(NitrateConnectivity { licenses: true }),
+        ..Client::default()
+    });
+    let router = app(true, Some(client));
+    let response = send(&router, post_to("get-nitrate-connectivity", Some(PROFILE))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("licenses"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test]
+async fn owned_organizations_are_empty_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_to("get-owned-organizations-summary", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Array(Vec::new()));
+}
+
+#[tokio::test]
+async fn owned_organizations_add_the_custom_photo() {
+    let client = Arc::new(Client {
+        organizations: Some(vec![OwnedOrganizationSummary {
+            id: Uuid::from_u128(3),
+            name: "Acme".to_owned(),
+            slug: "acme".to_owned(),
+            team_count: 2,
+            member_count: 5,
+            avatar_bg_url: Some("https://a.example/bg".to_owned()),
+            logo_id: Some(Uuid::from_u128(4)),
+        }]),
+        ..Client::default()
+    });
+    let router = app(true, Some(Arc::clone(&client)));
+    let response = send(
+        &router,
+        post_to("get-owned-organizations-summary", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    let items = data.items().expect("array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].get_kw("custom-photo").and_then(Value::as_str),
+        Some("http://penpot.test/assets/by-id/00000000-0000-0000-0000-000000000004")
+    );
+    assert_eq!(
+        items[0].get_kw("avatar-bg-url").and_then(Value::as_str),
+        Some("https://a.example/bg")
+    );
+    assert_eq!(client.calls(), vec![PROFILE]);
+}
+
+#[tokio::test]
+async fn unusable_owned_organizations_answer_an_empty_vector() {
+    let client = Arc::new(Client::default());
+    let router = app(true, Some(client));
+    let response = send(
+        &router,
+        post_to("get-owned-organizations-summary", Some(PROFILE)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Array(Vec::new()));
 }

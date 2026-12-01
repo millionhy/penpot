@@ -585,7 +585,7 @@ fn register_nitrate_commands(registry: &mut Registry, config: &Config) {
         )) as Arc<dyn NitrateClient>),
         _ => None,
     };
-    NitrateCommands::new(enabled, client).register(registry);
+    NitrateCommands::new(enabled, client, config.public_uri()).register(registry);
 }
 
 fn email_change_options(config: &Config) -> EmailChangeOptions {
@@ -1012,6 +1012,8 @@ fn print_routes() {
     println!("  GET  /api/main/methods/get-subscription-usage");
     println!("  POST /api/main/methods/create-demo-profile");
     println!("  GET  /api/main/methods/get-subscription-warning");
+    println!("  GET  /api/main/methods/get-nitrate-connectivity");
+    println!("  GET  /api/main/methods/get-owned-organizations-summary");
     println!("  POST /api/main/methods/add-profile-plugin");
     println!("  POST /api/main/methods/remove-profile-plugin");
     println!("  POST /api/main/methods/update-font");
