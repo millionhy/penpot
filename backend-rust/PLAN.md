@@ -1539,8 +1539,12 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 `check-team-external-invitations`：读组织权限判断
 `add-anybody-to-team`（缺省 `"anyone"`），否则从未过期邀请邮箱里去掉
 组织成员，回 `{has-external-invitations, allows-anybody}`；新增
-`organization_permissions` 与 `team_invitation_emails` 两条读。下一步转向
-`get-leave-organization-summary` 与 `create-team-with-invitations`；
+`organization_permissions` 与 `team_invitation_emails` 两条读。M116 补了
+`get-leave-organization-summary`：读组织摘要与请求者团队，校验默认团队，
+按 owner 与成员数分出可删、可转、可退团队；再用团队文件数把有文件的
+候选与默认团队改为脱离，回转移候选成员（不含请求者）、入组时间与组织
+人数；新增 `organization_summary` 与三条团队读。下一步转向
+`create-team-with-invitations`；
 `check-nitrate-sso` 需要 OIDC 发现与会话 SSO 状态，留到之后；`update-file`
 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile 约束。
 

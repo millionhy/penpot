@@ -75,6 +75,8 @@ pub struct NitrateIdentity {
 pub struct OrganizationMembership {
     pub is_member: bool,
     pub organization_id: Option<Uuid>,
+    /// Epoch milliseconds of the optional `created-at`.
+    pub created_at: Option<i64>,
 }
 
 /// `schema:organization-permissions` of `api/organizations/<org>/permissions`.
@@ -95,6 +97,43 @@ impl OrganizationPermissions {
             .get("new-team-members")
             .is_none_or(|value| value == "anyone")
     }
+}
+
+/// `schema:organization-summary` narrowed to the fields the leave plan reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizationSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub owner_id: Uuid,
+    pub teams: Vec<OrganizationTeam>,
+}
+
+/// One entry of `schema:organization-summary`'s `teams`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizationTeam {
+    pub id: Uuid,
+    pub is_your_penpot: bool,
+}
+
+/// `sql:get-member-teams-info`: one organization team joined with the
+/// caller's role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NitrateTeamRow {
+    pub id: Uuid,
+    pub name: String,
+    pub is_owner: bool,
+    pub member_count: i64,
+    pub member_ids: Vec<Uuid>,
+}
+
+/// `sql:team-members` narrowed to the fields `transferable-teams` copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NitrateTeamMemberRow {
+    pub team_id: Uuid,
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+    pub is_admin: bool,
 }
 
 /// The one profile field the activation-code commands read.
@@ -158,6 +197,13 @@ pub trait NitrateClient: Send + Sync {
         &self,
         organization_id: Uuid,
     ) -> Result<Option<OrganizationPermissions>, Cause>;
+
+    /// `api/organizations/<org>/summary`; `None` when the payload breaks the
+    /// schema.
+    async fn organization_summary(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationSummary>, Cause>;
 }
 
 /// The team reads `all-organization-members-in-team` needs. Kept apart from
@@ -177,6 +223,21 @@ pub trait NitrateTeamStore: Send + Sync {
 
     /// `sql:get-team-invitation-emails`: distinct valid recipient emails.
     async fn team_invitation_emails(&self, team_id: Uuid) -> Result<Vec<String>, Cause>;
+
+    /// `sql:get-member-teams-info`: the caller's role and member ids for the
+    /// organization teams it belongs to.
+    async fn organization_teams_for_profile(
+        &self,
+        profile_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamRow>, Cause>;
+
+    /// `sql:get-teams-files-counts`: live file totals keyed by team.
+    async fn team_file_counts(&self, team_ids: &[Uuid]) -> Result<HashMap<Uuid, i64>, Cause>;
+
+    /// `teams/get-team-members` for a batch of teams.
+    async fn team_member_rows(&self, team_ids: &[Uuid])
+        -> Result<Vec<NitrateTeamMemberRow>, Cause>;
 }
 
 /// Registers `get-subscription-warning`.
@@ -210,6 +271,10 @@ impl NitrateCommands {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one registration table per Nitrate command"
+    )]
     pub fn register(&self, registry: &mut Registry) {
         let enabled = self.enabled;
         let client = self.client.clone();
@@ -313,6 +378,18 @@ impl NitrateCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("team-id", ParamKind::Uuid),
                 ParamSpec::required("organization-id", ParamKind::Uuid),
+            ])),
+        );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        registry.register(
+            Command::new("get-leave-organization-summary", move |ctx| {
+                get_leave_organization_summary(enabled, client.clone(), Arc::clone(&teams), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("id", ParamKind::Uuid),
+                ParamSpec::required("default-team-id", ParamKind::Uuid),
             ])),
         );
     }
@@ -796,6 +873,221 @@ fn external_invitations_value(has_external: bool, allows_anybody: bool) -> Value
     ])
 }
 
+fn not_valid_teams() -> Cause {
+    cause("validation", "not-valid-teams", None)
+}
+
+struct ValidTeams {
+    to_delete_ids: Vec<Uuid>,
+    to_transfer: Vec<NitrateTeamRow>,
+    to_exit: Vec<NitrateTeamRow>,
+    default_team: Option<NitrateTeamRow>,
+}
+
+/// `calculate-valid-teams`: the default team must be one of the caller's
+/// organization teams. Owned teams with one member are deletable, owned teams
+/// with more are transferable, and other teams with more than one member are
+/// exit-only.
+fn calculate_valid_teams(teams: &[NitrateTeamRow], default_team_id: Uuid) -> ValidTeams {
+    let default_team = teams
+        .iter()
+        .find(|team| team.id == default_team_id)
+        .cloned();
+    let mut to_delete_ids = Vec::new();
+    let mut to_transfer = Vec::new();
+    let mut to_exit = Vec::new();
+    for team in teams.iter().filter(|team| team.id != default_team_id) {
+        if team.is_owner && team.member_count == 1 {
+            to_delete_ids.push(team.id);
+        } else if team.is_owner && team.member_count > 1 {
+            to_transfer.push(team.clone());
+        } else if !team.is_owner && team.member_count > 1 {
+            to_exit.push(team.clone());
+        }
+    }
+    ValidTeams {
+        to_delete_ids,
+        to_transfer,
+        to_exit,
+        default_team,
+    }
+}
+
+struct LeavePlan {
+    deletable_team_ids: Vec<Uuid>,
+    detach_team_ids: Vec<Uuid>,
+}
+
+/// `build-leave-organization-plan`: only teams without live files can be
+/// deleted; the rest are detached. A default team with files is always kept
+/// and detached.
+fn build_leave_plan(
+    file_counts: &HashMap<Uuid, i64>,
+    default_team_id: Uuid,
+    teams_to_delete: &[Uuid],
+) -> LeavePlan {
+    let has_files = |id: Uuid| file_counts.get(&id).is_some_and(|count| *count > 0);
+    let deletable_team_ids = teams_to_delete
+        .iter()
+        .copied()
+        .filter(|id| !has_files(*id))
+        .collect();
+    let mut detach_team_ids: Vec<Uuid> = teams_to_delete
+        .iter()
+        .copied()
+        .filter(|id| has_files(*id))
+        .collect();
+    if has_files(default_team_id) {
+        detach_team_ids.push(default_team_id);
+    }
+    LeavePlan {
+        deletable_team_ids,
+        detach_team_ids,
+    }
+}
+
+fn team_member_value(row: &NitrateTeamMemberRow) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(row.id)),
+        (Value::kw("name"), Value::str(row.name.clone())),
+        (Value::kw("email"), Value::str(row.email.clone())),
+        (Value::kw("is-admin"), Value::Bool(row.is_admin)),
+    ])
+}
+
+fn count_value(count: usize) -> Value {
+    Value::Integer(i64::try_from(count).unwrap_or(i64::MAX))
+}
+
+/// `get-leave-organization-summary`: the leave plan shown before a member
+/// leaves an organization.
+fn get_leave_organization_summary(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(organization_id) = ctx.param("id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(default_team_id) = ctx.param("default-team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        if !enabled {
+            // `nitrate/call` returns nil with the flag off, so `get-valid-teams`
+            // never finds a valid default team.
+            return Err(not_valid_teams());
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+
+        let organization_team_ids: Vec<Uuid> = client
+            .organization_summary(organization_id)
+            .await?
+            .map(|summary| summary.teams.into_iter().map(|team| team.id).collect())
+            .unwrap_or_default();
+        let organization_teams = teams
+            .organization_teams_for_profile(profile_id, &organization_team_ids)
+            .await?;
+        let valid = calculate_valid_teams(&organization_teams, default_team_id);
+        if valid.default_team.is_none() {
+            return Err(not_valid_teams());
+        }
+
+        let membership = client
+            .organization_membership(profile_id, organization_id)
+            .await?;
+        let organization_members = client
+            .organization_members(organization_id)
+            .await?
+            .unwrap_or_default();
+
+        let mut plan_input = valid.to_delete_ids.clone();
+        plan_input.push(default_team_id);
+        let file_counts = teams.team_file_counts(&plan_input).await?;
+        let plan = build_leave_plan(&file_counts, default_team_id, &valid.to_delete_ids);
+
+        let transfer_ids: Vec<Uuid> = valid.to_transfer.iter().map(|team| team.id).collect();
+        let member_rows = teams.team_member_rows(&transfer_ids).await?;
+        Ok(CommandResult::ok(leave_summary_value(
+            &valid,
+            &plan,
+            &member_rows,
+            profile_id,
+            membership.and_then(|membership| membership.created_at),
+            organization_members.len(),
+        )))
+    })
+}
+
+fn leave_summary_value(
+    valid: &ValidTeams,
+    plan: &LeavePlan,
+    member_rows: &[NitrateTeamMemberRow],
+    profile_id: Uuid,
+    member_added_at: Option<i64>,
+    organization_member_count: usize,
+) -> Value {
+    let transferable_teams: Vec<Value> = valid
+        .to_transfer
+        .iter()
+        .map(|team| {
+            let members = member_rows
+                .iter()
+                .filter(|row| row.team_id == team.id && row.id != profile_id)
+                .map(team_member_value)
+                .collect();
+            Value::map([
+                (Value::kw("id"), Value::Uuid(team.id)),
+                (Value::kw("name"), Value::str(team.name.clone())),
+                (Value::kw("members"), Value::Array(members)),
+            ])
+        })
+        .collect();
+    Value::map([
+        (
+            Value::kw("teams-to-delete"),
+            count_value(plan.deletable_team_ids.len()),
+        ),
+        (
+            Value::kw("teams-to-transfer"),
+            count_value(valid.to_transfer.len()),
+        ),
+        (Value::kw("teams-to-exit"), count_value(valid.to_exit.len())),
+        (
+            Value::kw("teams-to-detach"),
+            count_value(plan.detach_team_ids.len()),
+        ),
+        (
+            Value::kw("team-ids-to-delete"),
+            Value::Array(
+                plan.deletable_team_ids
+                    .iter()
+                    .copied()
+                    .map(Value::Uuid)
+                    .collect(),
+            ),
+        ),
+        (
+            Value::kw("transferable-teams"),
+            Value::Array(transferable_teams),
+        ),
+        (
+            Value::kw("member-added-at"),
+            member_added_at.map_or(Value::Nil, Value::Instant),
+        ),
+        (
+            Value::kw("organization-member-count-before"),
+            count_value(organization_member_count),
+        ),
+    ])
+}
+
 fn invalid_activation_code() -> Cause {
     cause(
         "validation",
@@ -981,6 +1273,19 @@ impl NitrateClient for NitrateHttpClient {
             )
             .await?;
         Ok(body.and_then(|body| parse_organization_permissions(&body)))
+    }
+
+    async fn organization_summary(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationSummary>, Cause> {
+        let body = self
+            .fetch(
+                &format!("api/organizations/{organization_id}/summary"),
+                None,
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_organization_summary(&body)))
     }
 }
 
@@ -1240,9 +1545,14 @@ fn parse_membership(body: &str) -> Option<OrganizationMembership> {
         Some(Json::String(text)) => Some(Uuid::parse_str(text).ok()?),
         Some(_) => return None,
     };
+    let created_at = match map.get("created-at").or_else(|| map.get("createdAt")) {
+        None | Some(Json::Null) => None,
+        Some(value) => Some(parse_instant(value)?),
+    };
     Some(OrganizationMembership {
         is_member,
         organization_id,
+        created_at,
     })
 }
 
@@ -1288,6 +1598,53 @@ fn parse_organization_permissions(body: &str) -> Option<OrganizationPermissions>
         organization_id,
         owner_id,
         permissions,
+    })
+}
+
+fn string_field(map: &serde_json::Map<String, Json>, key: &str) -> Option<String> {
+    map.get(key).and_then(Json::as_str).map(str::to_owned)
+}
+
+fn uuid_field(map: &serde_json::Map<String, Json>, keys: &[&str]) -> Option<Uuid> {
+    keys.iter().find_map(|key| {
+        map.get(*key)
+            .and_then(Json::as_str)
+            .and_then(|text| Uuid::parse_str(text).ok())
+    })
+}
+
+/// `schema:organization-summary`: `id`, `name`, `owner-id` and the team ids
+/// with their `is-your-penpot` flag.
+fn parse_organization_summary(body: &str) -> Option<OrganizationSummary> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    let id = uuid_field(&map, &["id"])?;
+    let name = string_field(&map, "name")?;
+    let owner_id = uuid_field(&map, &["owner-id", "ownerId"])?;
+    let Json::Array(raw_teams) = map.get("teams")? else {
+        return None;
+    };
+    let mut teams = Vec::with_capacity(raw_teams.len());
+    for item in raw_teams {
+        let Json::Object(team) = item else {
+            return None;
+        };
+        let id = uuid_field(team, &["id"])?;
+        let is_your_penpot = match team
+            .get("is-your-penpot")
+            .or_else(|| team.get("isYourPenpot"))?
+        {
+            Json::Bool(flag) => *flag,
+            _ => return None,
+        };
+        teams.push(OrganizationTeam { id, is_your_penpot });
+    }
+    Some(OrganizationSummary {
+        id,
+        name,
+        owner_id,
+        teams,
     })
 }
 
@@ -1649,6 +2006,7 @@ mod tests {
             Some(OrganizationMembership {
                 is_member: true,
                 organization_id: Some(Uuid::from_u128(0x0a)),
+                created_at: Some(1_796_083_200_000),
             })
         );
         assert_eq!(
@@ -1656,6 +2014,7 @@ mod tests {
             Some(OrganizationMembership {
                 is_member: false,
                 organization_id: None,
+                created_at: None,
             })
         );
         assert_eq!(
@@ -1663,6 +2022,7 @@ mod tests {
             Some(OrganizationMembership {
                 is_member: false,
                 organization_id: None,
+                created_at: None,
             })
         );
         for body in [
@@ -1819,5 +2179,143 @@ mod tests {
         assert!(requests[0]
             .headers
             .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    #[test]
+    fn parses_organization_summary() {
+        let summary = parse_organization_summary(
+            r#"{"id":"00000000-0000-0000-0000-00000000000a",
+                "name":"Acme",
+                "owner-id":"00000000-0000-0000-0000-00000000000b",
+                "teams":[
+                  {"id":"00000000-0000-0000-0000-00000000000c","is-your-penpot":true},
+                  {"id":"00000000-0000-0000-0000-00000000000d","isYourPenpot":false}]}"#,
+        )
+        .expect("summary");
+        assert_eq!(summary.id, Uuid::from_u128(0x0a));
+        assert_eq!(summary.name, "Acme");
+        assert_eq!(summary.owner_id, Uuid::from_u128(0x0b));
+        assert_eq!(
+            summary.teams,
+            vec![
+                OrganizationTeam {
+                    id: Uuid::from_u128(0x0c),
+                    is_your_penpot: true,
+                },
+                OrganizationTeam {
+                    id: Uuid::from_u128(0x0d),
+                    is_your_penpot: false,
+                },
+            ]
+        );
+
+        for body in [
+            r"{}",
+            r#"{"id":"00000000-0000-0000-0000-00000000000a","name":"A","owner-id":"00000000-0000-0000-0000-00000000000b"}"#,
+            r#"{"id":"nope","name":"A","owner-id":"00000000-0000-0000-0000-00000000000b","teams":[]}"#,
+            r#"{"id":"00000000-0000-0000-0000-00000000000a","name":"A","owner-id":"00000000-0000-0000-0000-00000000000b","teams":[{"id":"00000000-0000-0000-0000-00000000000c"}]}"#,
+            r#"{"id":"00000000-0000-0000-0000-00000000000a","name":"A","owner-id":"00000000-0000-0000-0000-00000000000b","teams":[{"id":"00000000-0000-0000-0000-00000000000c","is-your-penpot":"yes"}]}"#,
+            r#"{"id":"00000000-0000-0000-0000-00000000000a","name":"A","owner-id":"00000000-0000-0000-0000-00000000000b","teams":{}}"#,
+            "[]",
+            "nope",
+        ] {
+            assert_eq!(parse_organization_summary(body), None, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn organization_summary_uses_the_clojure_path() {
+        let organization_id = Uuid::from_u128(0x0a);
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"id":"00000000-0000-0000-0000-00000000000a",
+                "name":"Acme",
+                "owner-id":"00000000-0000-0000-0000-00000000000b",
+                "teams":[{"id":"00000000-0000-0000-0000-00000000000c",
+                          "is-your-penpot":false}]}"#,
+        )]);
+        let summary = client(Arc::clone(&transport))
+            .organization_summary(organization_id)
+            .await
+            .expect("summary")
+            .expect("some");
+        assert_eq!(summary.teams.len(), 1);
+        let requests = transport.requests();
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/summary")
+        );
+        assert!(requests[0]
+            .headers
+            .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    fn team_row(id: u128, is_owner: bool, member_count: i64) -> NitrateTeamRow {
+        NitrateTeamRow {
+            id: Uuid::from_u128(id),
+            name: format!("team-{id}"),
+            is_owner,
+            member_count,
+            member_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn calculates_the_valid_leave_teams() {
+        let teams = vec![
+            team_row(1, true, 3),
+            team_row(2, true, 1),
+            team_row(3, true, 2),
+            team_row(4, false, 2),
+            team_row(5, false, 1),
+        ];
+        let valid = calculate_valid_teams(&teams, Uuid::from_u128(1));
+        assert_eq!(
+            valid.default_team.as_ref().map(|team| team.id),
+            Some(Uuid::from_u128(1))
+        );
+        assert_eq!(valid.to_delete_ids, vec![Uuid::from_u128(2)]);
+        assert_eq!(
+            valid
+                .to_transfer
+                .iter()
+                .map(|team| team.id)
+                .collect::<Vec<_>>(),
+            vec![Uuid::from_u128(3)]
+        );
+        assert_eq!(
+            valid.to_exit.iter().map(|team| team.id).collect::<Vec<_>>(),
+            vec![Uuid::from_u128(4)]
+        );
+        assert!(
+            valid.default_team.is_some(),
+            "the caller must own or join the default team"
+        );
+        assert!(calculate_valid_teams(&teams, Uuid::from_u128(9))
+            .default_team
+            .is_none());
+    }
+
+    #[test]
+    fn builds_the_leave_plan_from_file_counts() {
+        let teams_to_delete = [2, 3, 4].map(Uuid::from_u128);
+        let file_counts = HashMap::from([(Uuid::from_u128(2), 2)]);
+        let plan = build_leave_plan(&file_counts, Uuid::from_u128(1), &teams_to_delete);
+        assert_eq!(
+            plan.deletable_team_ids,
+            vec![Uuid::from_u128(3), Uuid::from_u128(4)]
+        );
+        assert_eq!(plan.detach_team_ids, vec![Uuid::from_u128(2)]);
+
+        let file_counts = HashMap::from([(Uuid::from_u128(1), 1), (Uuid::from_u128(2), 2)]);
+        let plan = build_leave_plan(&file_counts, Uuid::from_u128(1), &teams_to_delete);
+        assert_eq!(
+            plan.deletable_team_ids,
+            vec![Uuid::from_u128(3), Uuid::from_u128(4)]
+        );
+        assert_eq!(
+            plan.detach_team_ids,
+            vec![Uuid::from_u128(2), Uuid::from_u128(1)]
+        );
     }
 }

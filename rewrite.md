@@ -6031,6 +6031,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.214 本轮（2026-12-01，第二百一十三批：backend-rust M116 离开组织摘要）
+
+- 目标：补 `get-leave-organization-summary`，在成员离开组织前给出团队
+  处理计划。
+- 参数：`id` 与 `default-team-id`，两者都是必填 uuid；flag 关闭时按
+  Clojure 的下游路径回 `validation/not-valid-teams`。
+- 行为：读 `api/organizations/<org>/summary` 取组织团队 id，再用
+  `sql:get-member-teams-info` 取请求者所在的团队、owner 标志与成员数。
+  默认团队必须在请求者团队列表内，否则回 `not-valid-teams`。自有单人
+  团队进删除候选；自有多人团队进转移列表；非自有多人团队进退出列表。
+  随后读组织成员关系（含 `created-at`）与成员列表，再用
+  `sql:get-teams-files-counts` 判断删除候选与默认团队：无文件的候选可
+  删，有文件的候选与有文件的默认团队改为脱离组织。转移列表用
+  `teams/get-team-members` 批量取成员，排除请求者后回
+  `id/name/email/is-admin`。
+- 结果：`teams-to-delete`、`teams-to-transfer`、`teams-to-exit`、
+  `teams-to-detach`、`team-ids-to-delete`、`transferable-teams`、
+  `member-added-at`、`organization-member-count-before`。
+- 公共件：`NitrateClient` 增 `organization_summary`；
+  `OrganizationMembership` 增 `created_at`；`NitrateTeamStore` 增
+  `organization_teams_for_profile`、`team_file_counts`、
+  `team_member_rows`，`PgTeamStore` 按 Clojure SQL 实现。
+- 测试：rpc 路由 5 条 + 命令内 4 条单测 + pg 1 条 `#[ignore]` live；
+  workspace 1149 passed + 76 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：`::db/transaction` 未移植；flag 关闭时 Clojure 可能在
+  构造空 uuid 数组时报错，Rust 统一回 `not-valid-teams`；未跑真实
+  Nitrate 与 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.213 本轮（2026-12-01，第二百一十二批：backend-rust M115 团队外部邀请检查）
 
 - 目标：补 `check-team-external-invitations`，判断团队是否还有不属于

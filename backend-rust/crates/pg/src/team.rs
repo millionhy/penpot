@@ -12,10 +12,12 @@
 //! the running build flags instead; there is no Rust feature catalog yet, so
 //! this adapter stores what the shell sends.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
-use rpc::commands::nitrate::NitrateTeamStore;
+use rpc::commands::nitrate::{NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore};
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
     non_deletable_team, CreatedTeam, MemberTeam, OwnedTeam, TeamDetail, TeamInfo,
@@ -146,6 +148,39 @@ const SQL_TEAM_INVITATION_EMAILS: &str = "SELECT DISTINCT ON (email_to) \
   WHERE team_id = $1 \
     AND valid_until >= now() \
   ORDER BY email_to, valid_until DESC, created_at DESC";
+
+/// `sql:get-member-teams-info`: the caller's role and member ids for the
+/// organization teams it belongs to.
+const SQL_NITRATE_ORGANIZATION_TEAMS: &str = "SELECT t.id, t.name, \
+        COALESCE(tpr.is_owner, false) AS is_owner, \
+        (SELECT count(*) FROM team_profile_rel \
+          WHERE team_id = t.id)::bigint AS num_members, \
+        (SELECT array_agg(profile_id) FROM team_profile_rel \
+          WHERE team_id = t.id) AS member_ids \
+   FROM team AS t \
+   JOIN team_profile_rel AS tpr ON (tpr.team_id = t.id) \
+  WHERE tpr.profile_id = $1 \
+    AND t.id = ANY($2) \
+    AND t.deleted_at IS NULL \
+  ORDER BY t.id";
+
+/// `sql:get-teams-files-counts`.
+const SQL_NITRATE_TEAM_FILE_COUNTS: &str = "SELECT p.team_id, \
+        count(*)::bigint AS total \
+   FROM file AS f \
+   JOIN project AS p ON (p.id = f.project_id) \
+  WHERE p.team_id = ANY($1) \
+    AND f.deleted_at IS NULL \
+ GROUP BY p.team_id";
+
+/// `teams/get-team-members` for the transferable-teams answer.
+const SQL_NITRATE_TEAM_MEMBERS: &str = "SELECT tpr.team_id, p.id, \
+        p.fullname AS name, p.email, \
+        COALESCE(tpr.is_admin, false) AS is_admin \
+   FROM team_profile_rel AS tpr \
+   JOIN profile AS p ON (p.id = tpr.profile_id) \
+  WHERE tpr.team_id = ANY($1) \
+  ORDER BY tpr.team_id, tpr.created_at";
 
 /// `create-team*` insert, returning the fields the response carries.
 const SQL_INSERT_TEAM: &str = "INSERT INTO team \
@@ -764,6 +799,78 @@ impl NitrateTeamStore for PgTeamStore {
             .map_err(db::map_sqlx)?;
         rows.into_iter()
             .map(|row| row.try_get("email").map_err(db::map_sqlx))
+            .collect()
+    }
+
+    async fn organization_teams_for_profile(
+        &self,
+        profile_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamRow>, Cause> {
+        if team_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(SQL_NITRATE_ORGANIZATION_TEAMS)
+            .bind(profile_id)
+            .bind(team_ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                let member_ids: Option<Vec<Uuid>> =
+                    row.try_get("member_ids").map_err(db::map_sqlx)?;
+                Ok(NitrateTeamRow {
+                    id: row.try_get("id").map_err(db::map_sqlx)?,
+                    name: row.try_get("name").map_err(db::map_sqlx)?,
+                    is_owner: row.try_get("is_owner").map_err(db::map_sqlx)?,
+                    member_count: row.try_get("num_members").map_err(db::map_sqlx)?,
+                    member_ids: member_ids.unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    async fn team_file_counts(&self, team_ids: &[Uuid]) -> Result<HashMap<Uuid, i64>, Cause> {
+        if team_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(SQL_NITRATE_TEAM_FILE_COUNTS)
+            .bind(team_ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let mut counts = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let team_id: Uuid = row.try_get("team_id").map_err(db::map_sqlx)?;
+            let total: i64 = row.try_get("total").map_err(db::map_sqlx)?;
+            counts.insert(team_id, total);
+        }
+        Ok(counts)
+    }
+
+    async fn team_member_rows(
+        &self,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
+        if team_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(SQL_NITRATE_TEAM_MEMBERS)
+            .bind(team_ids)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(NitrateTeamMemberRow {
+                    team_id: row.try_get("team_id").map_err(db::map_sqlx)?,
+                    id: row.try_get("id").map_err(db::map_sqlx)?,
+                    name: row.try_get("name").map_err(db::map_sqlx)?,
+                    email: row.try_get("email").map_err(db::map_sqlx)?,
+                    is_admin: row.try_get("is_admin").map_err(db::map_sqlx)?,
+                })
+            })
             .collect()
     }
 }

@@ -170,3 +170,102 @@ async fn team_invitation_emails_skip_expired_rows() {
         .await
         .expect("cleanup profile");
 }
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn leave_plan_reads_team_rows_counts_and_members() {
+    let database = database();
+    let teams = PgTeamStore::new(database.clone());
+    let owner = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    for (id, name, email) in [
+        (
+            owner,
+            "Owner",
+            format!("rust-leave-owner-{owner}@example.com"),
+        ),
+        (
+            member,
+            "Member",
+            format!("rust-leave-member-{member}@example.com"),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO profile (id, email, fullname, password, is_active) \
+             VALUES ($1, $2, $3, '!', true)",
+        )
+        .bind(id)
+        .bind(email)
+        .bind(name)
+        .execute(database.pool())
+        .await
+        .expect("insert profile");
+    }
+
+    let created = teams
+        .create_team(owner, "Leave", &[], false, 1_700_000_000_000)
+        .await
+        .expect("create team");
+    sqlx::query(
+        "INSERT INTO team_profile_rel \
+             (team_id, profile_id, is_owner, is_admin, can_edit) \
+         VALUES ($1, $2, false, false, true)",
+    )
+    .bind(created.id)
+    .bind(member)
+    .execute(database.pool())
+    .await
+    .expect("insert member");
+    sqlx::query("INSERT INTO file (id, project_id, name) VALUES ($1, $2, 'Landing')")
+        .bind(Uuid::new_v4())
+        .bind(created.default_project_id)
+        .execute(database.pool())
+        .await
+        .expect("insert file");
+
+    let rows = teams
+        .organization_teams_for_profile(owner, &[created.id])
+        .await
+        .expect("team rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, created.id);
+    assert_eq!(rows[0].name, "Leave");
+    assert!(rows[0].is_owner);
+    assert_eq!(rows[0].member_count, 2);
+    assert_eq!(rows[0].member_ids.len(), 2);
+
+    let counts = teams
+        .team_file_counts(&[created.id])
+        .await
+        .expect("file counts");
+    assert_eq!(counts.get(&created.id), Some(&1));
+
+    let members = teams
+        .team_member_rows(&[created.id])
+        .await
+        .expect("member rows");
+    assert_eq!(members.len(), 2);
+    let owner_row = members
+        .iter()
+        .find(|row| row.id == owner)
+        .expect("owner row");
+    assert_eq!(owner_row.name, "Owner");
+    assert!(owner_row.is_admin, "create-team marks the owner as admin");
+    let member_row = members
+        .iter()
+        .find(|row| row.id == member)
+        .expect("member row");
+    assert_eq!(member_row.name, "Member");
+    assert!(!member_row.is_admin);
+
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(created.id)
+        .execute(database.pool())
+        .await
+        .expect("cleanup team");
+    sqlx::query("DELETE FROM profile WHERE id = ANY($1)")
+        .bind(&[owner, member][..])
+        .execute(database.pool())
+        .await
+        .expect("cleanup profiles");
+}

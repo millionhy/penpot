@@ -11,7 +11,8 @@ use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
     NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateProfileStore,
-    NitrateTeamStore, OrganizationMembership, OrganizationPermissions, OwnedOrganizationSummary,
+    NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore, OrganizationMembership,
+    OrganizationPermissions, OrganizationSummary, OrganizationTeam, OwnedOrganizationSummary,
     SubscriptionWarning,
 };
 use rpc::commands::projects::RoleFlags;
@@ -60,6 +61,7 @@ struct Client {
     members: Option<Vec<Uuid>>,
     members_by_org: Vec<(Uuid, Option<Vec<Uuid>>)>,
     permissions: Option<OrganizationPermissions>,
+    summary: Option<OrganizationSummary>,
     error: Option<Cause>,
 }
 
@@ -178,6 +180,16 @@ impl NitrateClient for Client {
         }
         Ok(self.permissions.clone())
     }
+
+    async fn organization_summary(
+        &self,
+        _organization_id: Uuid,
+    ) -> Result<Option<OrganizationSummary>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.summary.clone())
+    }
 }
 
 #[derive(Default)]
@@ -225,6 +237,25 @@ impl NitrateTeamStore for Teams {
     async fn team_invitation_emails(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
         Ok(Vec::new())
     }
+
+    async fn organization_teams_for_profile(
+        &self,
+        _profile_id: Uuid,
+        _team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamRow>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn team_file_counts(&self, _team_ids: &[Uuid]) -> Result<HashMap<Uuid, i64>, Cause> {
+        Ok(HashMap::new())
+    }
+
+    async fn team_member_rows(
+        &self,
+        _team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
+        Ok(Vec::new())
+    }
 }
 
 /// Wraps [`Teams`] with the pending invitation emails of one team.
@@ -249,6 +280,27 @@ impl NitrateTeamStore for InvitingTeams {
 
     async fn team_invitation_emails(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
         Ok(self.emails.clone())
+    }
+
+    async fn organization_teams_for_profile(
+        &self,
+        profile_id: Uuid,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamRow>, Cause> {
+        self.inner
+            .organization_teams_for_profile(profile_id, team_ids)
+            .await
+    }
+
+    async fn team_file_counts(&self, team_ids: &[Uuid]) -> Result<HashMap<Uuid, i64>, Cause> {
+        self.inner.team_file_counts(team_ids).await
+    }
+
+    async fn team_member_rows(
+        &self,
+        team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
+        self.inner.team_member_rows(team_ids).await
     }
 }
 
@@ -691,6 +743,7 @@ fn membership(is_member: bool) -> OrganizationMembership {
     OrganizationMembership {
         is_member,
         organization_id: Some(ORGANIZATION),
+        created_at: None,
     }
 }
 
@@ -1075,6 +1128,7 @@ fn member_of(organization_id: Uuid) -> (Uuid, OrganizationMembership) {
         OrganizationMembership {
             is_member: true,
             organization_id: Some(organization_id),
+            created_at: None,
         },
     )
 }
@@ -1217,6 +1271,7 @@ async fn all_team_members_in_organizations_checks_every_membership_first() {
                 OrganizationMembership {
                     is_member: false,
                     organization_id: Some(ORGANIZATION_TWO),
+                    created_at: None,
                 },
             ),
         ],
@@ -1458,5 +1513,314 @@ async fn check_team_external_invitations_requires_organization_membership() {
             .get_kw("code")
             .and_then(Value::as_keyword),
         Some("user-doesnt-belong-organization")
+    );
+}
+
+const DEFAULT_TEAM: Uuid = Uuid::from_u128(0x20);
+const SOLO_TEAM: Uuid = Uuid::from_u128(0x21);
+const SHARED_TEAM: Uuid = Uuid::from_u128(0x22);
+const EXIT_TEAM: Uuid = Uuid::from_u128(0x23);
+const IGNORED_TEAM: Uuid = Uuid::from_u128(0x24);
+
+fn leave_row(id: Uuid, name: &str, is_owner: bool, member_count: i64) -> NitrateTeamRow {
+    NitrateTeamRow {
+        id,
+        name: name.to_owned(),
+        is_owner,
+        member_count,
+        member_ids: Vec::new(),
+    }
+}
+
+fn leave_summary() -> OrganizationSummary {
+    OrganizationSummary {
+        id: ORGANIZATION,
+        name: "Acme".to_owned(),
+        owner_id: Uuid::from_u128(1),
+        teams: [
+            DEFAULT_TEAM,
+            SOLO_TEAM,
+            SHARED_TEAM,
+            EXIT_TEAM,
+            IGNORED_TEAM,
+        ]
+        .into_iter()
+        .map(|id| OrganizationTeam {
+            id,
+            is_your_penpot: false,
+        })
+        .collect(),
+    }
+}
+
+#[derive(Default)]
+struct LeaveTeams {
+    rows: Vec<NitrateTeamRow>,
+    file_counts: HashMap<Uuid, i64>,
+    members: Vec<NitrateTeamMemberRow>,
+}
+
+#[async_trait::async_trait]
+impl NitrateTeamStore for LeaveTeams {
+    async fn team_permissions(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok(None)
+    }
+
+    async fn team_member_ids(&self, _team_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn team_invitation_emails(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn organization_teams_for_profile(
+        &self,
+        _profile_id: Uuid,
+        _team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamRow>, Cause> {
+        Ok(self.rows.clone())
+    }
+
+    async fn team_file_counts(&self, _team_ids: &[Uuid]) -> Result<HashMap<Uuid, i64>, Cause> {
+        Ok(self.file_counts.clone())
+    }
+
+    async fn team_member_rows(
+        &self,
+        _team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
+        Ok(self.members.clone())
+    }
+}
+
+fn leave_params() -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(ORGANIZATION)),
+        (Value::kw("default-team-id"), Value::Uuid(DEFAULT_TEAM)),
+    ])
+}
+
+fn leave_client(created_at: Option<i64>) -> Arc<Client> {
+    Arc::new(Client {
+        membership: Some(OrganizationMembership {
+            is_member: true,
+            organization_id: Some(ORGANIZATION),
+            created_at,
+        }),
+        members: Some(vec![
+            PROFILE,
+            Uuid::from_u128(0x11),
+            Uuid::from_u128(0x12),
+            Uuid::from_u128(0x13),
+        ]),
+        summary: Some(leave_summary()),
+        ..Client::default()
+    })
+}
+
+fn leave_router(
+    client: Arc<Client>,
+    rows: Vec<NitrateTeamRow>,
+    file_counts: HashMap<Uuid, i64>,
+) -> Router {
+    let teams = Arc::new(LeaveTeams {
+        rows,
+        file_counts,
+        members: vec![
+            NitrateTeamMemberRow {
+                team_id: SHARED_TEAM,
+                id: PROFILE,
+                name: "Me".to_owned(),
+                email: "me@example.com".to_owned(),
+                is_admin: true,
+            },
+            NitrateTeamMemberRow {
+                team_id: SHARED_TEAM,
+                id: Uuid::from_u128(0x11),
+                name: "Alice".to_owned(),
+                email: "alice@example.com".to_owned(),
+                is_admin: false,
+            },
+            NitrateTeamMemberRow {
+                team_id: EXIT_TEAM,
+                id: Uuid::from_u128(0x12),
+                name: "Bob".to_owned(),
+                email: "bob@example.com".to_owned(),
+                is_admin: false,
+            },
+        ],
+    });
+    app_full(true, Some(client), Arc::new(Profiles::default()), teams)
+}
+
+fn leave_rows() -> Vec<NitrateTeamRow> {
+    vec![
+        leave_row(DEFAULT_TEAM, "Default", true, 3),
+        leave_row(SOLO_TEAM, "Solo", true, 1),
+        leave_row(SHARED_TEAM, "Shared", true, 2),
+        leave_row(EXIT_TEAM, "Exit", false, 2),
+        leave_row(IGNORED_TEAM, "Ignored", false, 1),
+    ]
+}
+
+#[tokio::test]
+async fn leave_summary_builds_the_plan() {
+    let router = leave_router(
+        leave_client(Some(1_796_083_200_000)),
+        leave_rows(),
+        HashMap::from([(SHARED_TEAM, 2)]),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "get-leave-organization-summary",
+            Some(PROFILE),
+            leave_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("teams-to-delete"), Some(&Value::Integer(1)));
+    assert_eq!(data.get_kw("teams-to-transfer"), Some(&Value::Integer(1)));
+    assert_eq!(data.get_kw("teams-to-exit"), Some(&Value::Integer(1)));
+    assert_eq!(data.get_kw("teams-to-detach"), Some(&Value::Integer(0)));
+    assert_eq!(
+        data.get_kw("team-ids-to-delete").and_then(Value::items),
+        Some(vec![&Value::Uuid(SOLO_TEAM)])
+    );
+    assert_eq!(
+        data.get_kw("member-added-at"),
+        Some(&Value::Instant(1_796_083_200_000))
+    );
+    assert_eq!(
+        data.get_kw("organization-member-count-before"),
+        Some(&Value::Integer(4))
+    );
+
+    let teams = data
+        .get_kw("transferable-teams")
+        .and_then(Value::items)
+        .expect("transferable teams");
+    assert_eq!(teams.len(), 1);
+    assert_eq!(teams[0].get_kw("id"), Some(&Value::Uuid(SHARED_TEAM)));
+    assert_eq!(
+        teams[0].get_kw("name").and_then(Value::as_str),
+        Some("Shared")
+    );
+    let members = teams[0]
+        .get_kw("members")
+        .and_then(Value::items)
+        .expect("members");
+    assert_eq!(members.len(), 1, "the caller is not a reassignment target");
+    assert_eq!(
+        members[0].get_kw("id"),
+        Some(&Value::Uuid(Uuid::from_u128(0x11)))
+    );
+    assert_eq!(
+        members[0].get_kw("email").and_then(Value::as_str),
+        Some("alice@example.com")
+    );
+    assert_eq!(members[0].get_kw("is-admin"), Some(&Value::Bool(false)));
+}
+
+#[tokio::test]
+async fn leave_summary_keeps_a_default_team_with_files() {
+    let router = leave_router(
+        leave_client(None),
+        leave_rows(),
+        HashMap::from([(DEFAULT_TEAM, 1)]),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "get-leave-organization-summary",
+            Some(PROFILE),
+            leave_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("teams-to-detach"), Some(&Value::Integer(1)));
+    assert_eq!(data.get_kw("member-added-at"), Some(&Value::Nil));
+}
+
+#[tokio::test]
+async fn leave_summary_detaches_a_protected_team() {
+    let router = leave_router(
+        leave_client(None),
+        leave_rows(),
+        HashMap::from([(SOLO_TEAM, 2)]),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "get-leave-organization-summary",
+            Some(PROFILE),
+            leave_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("teams-to-delete"), Some(&Value::Integer(0)));
+    assert_eq!(data.get_kw("teams-to-detach"), Some(&Value::Integer(1)));
+    assert_eq!(
+        data.get_kw("team-ids-to-delete").and_then(Value::items),
+        Some(Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn leave_summary_requires_a_valid_default_team() {
+    let router = leave_router(
+        leave_client(None),
+        vec![leave_row(SOLO_TEAM, "Solo", true, 1)],
+        HashMap::new(),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "get-leave-organization-summary",
+            Some(PROFILE),
+            leave_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-valid-teams")
+    );
+}
+
+#[tokio::test]
+async fn leave_summary_is_not_valid_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_params(
+            "get-leave-organization-summary",
+            Some(PROFILE),
+            leave_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-valid-teams")
     );
 }

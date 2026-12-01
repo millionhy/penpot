@@ -318,6 +318,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   owner/admin 并校验组织成员，读组织权限判断
   `add-anybody-to-team`（缺省 `"anyone"`）；否则把未过期邀请邮箱与
   组织成员对照，回 `{has-external-invitations, allows-anybody}`。
+- M116 已有：`get-leave-organization-summary`。参数 `id` 与
+  `default-team-id`；读组织摘要与 `sql:get-member-teams-info` 校验
+  默认团队，分出可删、可转、可退团队；按
+  `sql:get-teams-files-counts` 把有文件团队改为脱离，并回转移候选
+  成员与组织人数。新增 `organization_summary` 与三条团队读。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
