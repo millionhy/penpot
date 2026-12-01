@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.247 本轮（2026-12-01，第二百四十六批：backend-rust M149 binfile 媒体与对象）
+
+- 目标：补齐 `export-binfile` 的媒体行、缩略图与存储对象原始字节。
+- 媒体：`collect-used-media` 得到的 id 经 `file-media-objects` 取行，
+  写 `files/<id>/media/<media-id>.json`；字段按 `ctf/schema:media`
+  转 camelCase，去 `file-id`，保留 `deleted-at`/`thumbnail-id`/
+  `is-local`。
+- 缩略图：`file-tagged-object-thumbnail` 的有效行按
+  `<file>/<page>/<frame>/<tag>` 解析，写
+  `files/<id>/thumbnails/<tag>/<page>/<frame>.json`。
+- 对象：媒体与缩略图的 storage id 去重排序后逐个读元数据与字节，写
+  `objects/<id>.json`（id、size、contentType、bucket、可选 hash）与
+  `objects/<id><ext>`；扩展名按 `cmedia/mtype->extension` 表映射，
+  未知类型回退空后缀。缺对象回 `internal/binfile-storage-object`。
+- 接线：`BinfileSource` 增 `media`/`thumbnails` 读；`BinfileStorage`
+  增 `read_object`，server 用 `Storage` 的 metadata 与 data 实现。
+- 测试：binfile 5 条新单测（媒体行、删除时刻、缩略图、对象、扩展名）；
+  rpc binfile 5 条（新增媒体/缩略图/对象导出与缺对象 500）；
+  workspace 1341 passed + 81 ignored；fmt 与 clippy 通过。
+- 已知偏差：DTCG tokens 与 `tokens-status`、三种库模式仍未做；
+  缩略图对象 id 的 file 段未校验与请求一致。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.246 本轮（2026-12-01，第二百四十五批：backend-rust M148 export-binfile 命令）
 
 - 目标：把 M147 的布局接进 RPC 注册表与 server 存储层。

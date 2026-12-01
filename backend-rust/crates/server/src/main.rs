@@ -41,7 +41,7 @@ use pg::{
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
 use rpc::commands::auth::{AuthCommands, LoginLockout, LogoutCommands};
-use rpc::commands::binfile::{BinfileCommands, BinfileStorage};
+use rpc::commands::binfile::{BinfileCommands, BinfileStorage, StoredObject};
 use rpc::commands::comments::CommentCommands;
 use rpc::commands::dashboard::DashboardCommands;
 use rpc::commands::demo::{DemoCommands, DemoOptions};
@@ -1113,6 +1113,30 @@ impl BinfileStorage for StorageFileBlobs {
             .await
             .map_err(|error| error.to_string())?;
         Ok(result.object.id)
+    }
+
+    async fn read_object(&self, id: Uuid) -> Result<Option<StoredObject>, String> {
+        let Some(object) = self
+            .storage
+            .get_object(id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let data = self
+            .storage
+            .get_data(&object)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("storage object {id} is not readable"))?;
+        Ok(Some(StoredObject {
+            content_type: object.metadata.content_type.clone(),
+            size: object.size,
+            bucket: object.metadata.bucket.as_str().to_owned(),
+            hash: object.metadata.hash.clone(),
+            data,
+        }))
     }
 }
 

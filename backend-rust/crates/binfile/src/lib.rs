@@ -7,9 +7,11 @@
 
 pub mod json;
 pub mod layout;
+pub mod media;
 
 pub use json::{camel_key, to_json, JsonError};
 pub use layout::{
     detach_external_references, export_entries, manifest_files, manifest_json, ExportFile,
     ExportType, ExternalLibrary, FileEntry, LayoutError, LayoutOptions, ManifestFile, Relation,
 };
+pub use media::{mtype_extension, storage_object_json, thumbnail_json, MediaEntry};

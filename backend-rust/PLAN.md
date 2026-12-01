@@ -1670,6 +1670,11 @@ M148 把导出接到 RPC：`export-binfile` 先验登录与读权限，再 reali
 文件数据，按 v3 布局生成条目与 `manifest.json`，把 stored ZIP 写进
 `tempfile` 桶并回 SSE `end`。命令只放行 `detach-libraries`，引用媒体的
 文件暂拒。下一步补媒体、缩略图与存储对象，再转向导入。
+M149 补齐导出载荷：用 `collect-used-media` 取媒体行写
+`files/<id>/media/`，按 `<file>/<page>/<frame>/<tag>` 写缩略图文档，
+再把媒体与缩略图的 storage 对象逐个写成 `objects/<id>.json` 与
+`objects/<id><ext>`。缺对象直接回 `binfile-storage-object`。下一步补
+DTCG tokens 与 `tokens-status`，然后转向导入。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

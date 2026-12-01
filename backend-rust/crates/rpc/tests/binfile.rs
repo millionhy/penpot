@@ -1,6 +1,6 @@
 //! `export-binfile` through the real router (M148).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -11,7 +11,10 @@ use http_body_util::BodyExt;
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
-use rpc::commands::binfile::{BinfileCommands, BinfileSource, BinfileStorage, EXPORT_TTL_MS};
+use rpc::commands::binfile::{
+    BinfileCommands, BinfileSource, BinfileStorage, StoredObject, EXPORT_TTL_MS,
+};
+use rpc::commands::files::FileMediaObjectRow;
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -33,6 +36,8 @@ const FILE: Uuid = Uuid::from_u128(5);
 const PAGE: Uuid = Uuid::from_u128(6);
 const MEDIA: Uuid = Uuid::from_u128(7);
 const OBJECT: Uuid = Uuid::from_u128(8);
+const FRAME: Uuid = Uuid::from_u128(9);
+const THUMB: Uuid = Uuid::from_u128(10);
 
 fn profile() -> AuthProfile {
     AuthProfile {
@@ -102,6 +107,8 @@ impl SessionStore for SessionRows {
 struct Source {
     can_read: bool,
     file: ExportFile,
+    media: Vec<FileMediaObjectRow>,
+    thumbnails: BTreeMap<String, Uuid>,
 }
 
 #[async_trait::async_trait]
@@ -113,11 +120,20 @@ impl BinfileSource for Source {
     async fn load(&self, _file_id: Uuid) -> Result<Option<ExportFile>, Cause> {
         Ok(Some(self.file.clone()))
     }
+
+    async fn media(&self, _ids: &[Uuid]) -> Result<Vec<FileMediaObjectRow>, Cause> {
+        Ok(self.media.clone())
+    }
+
+    async fn thumbnails(&self, _file_id: Uuid) -> Result<BTreeMap<String, Uuid>, Cause> {
+        Ok(self.thumbnails.clone())
+    }
 }
 
 #[derive(Default)]
 struct Storage {
     puts: Mutex<Vec<(Vec<u8>, i64)>>,
+    objects: BTreeMap<Uuid, StoredObject>,
 }
 
 #[async_trait::async_trait]
@@ -129,6 +145,10 @@ impl BinfileStorage for Storage {
             .push((content, touched_at_ms));
         Ok(OBJECT)
     }
+
+    async fn read_object(&self, id: Uuid) -> Result<Option<StoredObject>, String> {
+        Ok(self.objects.get(&id).cloned())
+    }
 }
 
 struct Harness {
@@ -137,7 +157,20 @@ struct Harness {
 }
 
 fn app(can_read: bool, data: Value) -> Harness {
-    let storage = Arc::new(Storage::default());
+    app_with(can_read, data, Vec::new(), BTreeMap::new(), BTreeMap::new())
+}
+
+fn app_with(
+    can_read: bool,
+    data: Value,
+    media: Vec<FileMediaObjectRow>,
+    thumbnails: BTreeMap<String, Uuid>,
+    objects: BTreeMap<Uuid, StoredObject>,
+) -> Harness {
+    let storage = Arc::new(Storage {
+        puts: Mutex::new(Vec::new()),
+        objects,
+    });
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -154,6 +187,8 @@ fn app(can_read: bool, data: Value) -> Harness {
         source: Arc::new(Source {
             can_read,
             file: export_file(data),
+            media,
+            thumbnails,
         }),
         storage: storage.clone(),
         public_uri: PUBLIC_URI.to_owned(),
@@ -357,16 +392,113 @@ async fn export_binfile_rejects_unported_library_types() {
     assert!(harness.storage.puts.lock().expect("puts").is_empty());
 }
 
+fn media_row(thumbnail_id: Option<Uuid>) -> FileMediaObjectRow {
+    FileMediaObjectRow {
+        id: MEDIA,
+        file_id: FILE,
+        created_at_ms: NOW,
+        deleted_at_ms: None,
+        name: "photo.png".to_owned(),
+        width: 640,
+        height: 480,
+        mtype: "image/png".to_owned(),
+        is_local: true,
+        media_id: MEDIA,
+        thumbnail_id,
+    }
+}
+
 #[tokio::test]
-async fn export_binfile_refuses_files_with_media() {
-    let harness = app(true, file_data_with_media());
+async fn export_binfile_writes_media_thumbnails_and_storage_objects() {
+    let thumbnails = BTreeMap::from([(format!("{FILE}/{PAGE}/{FRAME}/frame"), THUMB)]);
+    let objects = BTreeMap::from([
+        (
+            MEDIA,
+            StoredObject {
+                content_type: "image/png".to_owned(),
+                size: 3,
+                bucket: "file-media-object".to_owned(),
+                hash: Some("abc".to_owned()),
+                data: b"PNG".to_vec(),
+            },
+        ),
+        (
+            THUMB,
+            StoredObject {
+                content_type: "image/webp".to_owned(),
+                size: 3,
+                bucket: "file-object-thumbnail".to_owned(),
+                hash: None,
+                data: b"WEB".to_vec(),
+            },
+        ),
+    ]);
+    let harness = app_with(
+        true,
+        file_data_with_media(),
+        vec![media_row(Some(THUMB))],
+        thumbnails,
+        objects,
+    );
     let cookie = login_cookie(&harness.router).await;
     let response = send(&harness.router, export_request(&cookie, file_params())).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let puts = harness.storage.puts.lock().expect("puts");
+    assert_eq!(puts.len(), 1);
+    let archive = String::from_utf8_lossy(&puts[0].0);
+    assert!(
+        archive.contains(&format!("files/{FILE}/media/{MEDIA}.json")),
+        "{archive}"
+    );
+    assert!(
+        archive.contains(&format!(
+            "files/{FILE}/thumbnails/frame/{PAGE}/{FRAME}.json"
+        )),
+        "{archive}"
+    );
+    assert!(
+        archive.contains(&format!("objects/{MEDIA}.json")),
+        "{archive}"
+    );
+    assert!(
+        archive.contains(&format!("objects/{MEDIA}.png")),
+        "{archive}"
+    );
+    assert!(
+        archive.contains(&format!("objects/{THUMB}.webp")),
+        "{archive}"
+    );
+    assert!(
+        archive.contains("\"contentType\":\"image/png\""),
+        "{archive}"
+    );
+    assert!(
+        archive.contains(&format!("\"mediaId\":\"{MEDIA}\"")),
+        "{archive}"
+    );
+    assert!(
+        !archive.contains(&format!("\"fileId\":\"{MEDIA}\"")),
+        "{archive}"
+    );
+}
+
+#[tokio::test]
+async fn export_binfile_reports_a_missing_storage_object() {
+    let harness = app_with(
+        true,
+        file_data_with_media(),
+        vec![media_row(None)],
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(&harness.router, export_request(&cookie, file_params())).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body(response).await;
     assert_eq!(
         body.get_kw("code").and_then(Value::as_keyword),
-        Some("media-export-not-implemented")
+        Some("binfile-storage-object")
     );
     assert!(harness.storage.puts.lock().expect("puts").is_empty());
 }

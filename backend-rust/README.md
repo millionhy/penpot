@@ -511,6 +511,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   桶（`application/zip`、不去重、一小时有效），回 SSE `end` 帧给出
   `/assets/by-id/<id>`。当前只放行 `detach-libraries`，引用媒体的文件
   暂拒。新路由 4 条测试。
+- M149 已有：binfile 导出的媒体与对象。按 `collect-used-media` 写
+  `files/<id>/media/` 行，按对象 id 写 `files/<id>/thumbnails/` 文档，
+  再把媒体与缩略图的 storage 对象写成 `objects/<id>.json` 和
+  `objects/<id><ext>`（扩展名按 MIME 表映射）。缺对象回内部错误。
+  新路由测试 5 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
