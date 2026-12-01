@@ -6031,6 +6031,25 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.212 本轮（2026-12-01，第二百一十一批：backend-rust M114 团队成员与多组织交集）
+
+- 目标：补 `all-team-members-in-organizations`，一次判断团队成员是否
+  都在给定的一组组织内。
+- 参数：`team-id` 与 `organization-ids`（uuid 向量）；flag 关闭回 `{}`。
+- 行为：打开时会话鉴权，先按 `teams/get-permissions` 要求 owner/admin；
+  取 `team_profile_rel` 成员集合后，先对每个组织做 `assert-membership`
+  （与 Clojure 一致，任一组织不通过就整体失败，不取任何成员列表）；
+  再逐个组织比对团队成员是否为组织成员的子集，回 `{org-id: bool}`。
+  成员列表不可用时按空集处理，团队非空即回 false。
+- 复用 M113 的 `NitrateTeamStore`，没有新增存储方法。
+- 测试：rpc 路由 5 条；workspace 1131 passed + 74 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：未跑真实 Nitrate 与 live PG；组织成员逐个顺序查询，
+  没有并发。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.211 本轮（2026-12-01，第二百一十批：backend-rust M113 组织成员与团队交集）
 
 - 目标：补 `all-organization-members-in-team`，判断组织的全部成员是否

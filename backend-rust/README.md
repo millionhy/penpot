@@ -309,6 +309,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `teams/get-permissions` 要求 owner/admin，再做组织成员校验，最后
   判断组织成员是否全部在 `team_profile_rel` 内；成员列表不可用时按
   空集处理，结果恒为 true。`NitrateTeamStore` 提供这两条团队读。
+- M114 已有：`all-team-members-in-organizations`。参数
+  `team-id` 与 `organization-ids`；flag 关闭回 `{}`。打开时同样要求
+  owner/admin，先逐组织校验请求者成员资格（任一失败即报错），再逐个
+  组织判断团队成员是否都在其中，回 `{org-id: bool}`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

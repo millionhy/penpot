@@ -54,7 +54,9 @@ struct Client {
     )]
     redeem: Option<Option<i64>>,
     membership: Option<OrganizationMembership>,
+    memberships_by_org: Vec<(Uuid, OrganizationMembership)>,
     members: Option<Vec<Uuid>>,
+    members_by_org: Vec<(Uuid, Option<Vec<Uuid>>)>,
     error: Option<Cause>,
 }
 
@@ -131,21 +133,35 @@ impl NitrateClient for Client {
     async fn organization_membership(
         &self,
         profile_id: Uuid,
-        _organization_id: Uuid,
+        organization_id: Uuid,
     ) -> Result<Option<OrganizationMembership>, Cause> {
         self.calls.lock().expect("calls").push(profile_id);
         if let Some(error) = &self.error {
             return Err(error.clone());
+        }
+        if let Some((_, membership)) = self
+            .memberships_by_org
+            .iter()
+            .find(|(id, _)| *id == organization_id)
+        {
+            return Ok(Some(membership.clone()));
         }
         Ok(self.membership.clone())
     }
 
     async fn organization_members(
         &self,
-        _organization_id: Uuid,
+        organization_id: Uuid,
     ) -> Result<Option<Vec<Uuid>>, Cause> {
         if let Some(error) = &self.error {
             return Err(error.clone());
+        }
+        if let Some((_, members)) = self
+            .members_by_org
+            .iter()
+            .find(|(id, _)| *id == organization_id)
+        {
+            return Ok(members.clone());
         }
         Ok(self.members.clone())
     }
@@ -983,6 +999,202 @@ async fn all_organization_members_in_team_requires_organization_membership() {
             "all-organization-members-in-team",
             Some(PROFILE),
             team_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("user-doesnt-belong-organization")
+    );
+}
+
+const ORGANIZATION_TWO: Uuid = Uuid::from_u128(0x0c);
+
+fn organizations_params() -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (
+            Value::kw("organization-ids"),
+            Value::List(vec![
+                Value::Uuid(ORGANIZATION),
+                Value::Uuid(ORGANIZATION_TWO),
+            ]),
+        ),
+    ])
+}
+
+fn member_of(organization_id: Uuid) -> (Uuid, OrganizationMembership) {
+    (
+        organization_id,
+        OrganizationMembership {
+            is_member: true,
+            organization_id: Some(organization_id),
+        },
+    )
+}
+
+fn answered(result: &Value, organization_id: Uuid) -> Option<bool> {
+    result
+        .get(&Value::Uuid(organization_id))
+        .and_then(|value| match value {
+            Value::Bool(flag) => Some(*flag),
+            _ => None,
+        })
+}
+
+#[tokio::test]
+async fn all_team_members_in_organizations_is_empty_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_params(
+            "all-team-members-in-organizations",
+            Some(PROFILE),
+            organizations_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::map([]));
+}
+
+#[tokio::test]
+async fn all_team_members_in_organizations_answers_each_organization() {
+    let alice = Uuid::from_u128(0x11);
+    let bob = Uuid::from_u128(0x12);
+    let client = Arc::new(Client {
+        memberships_by_org: vec![member_of(ORGANIZATION), member_of(ORGANIZATION_TWO)],
+        members_by_org: vec![
+            (ORGANIZATION, Some(vec![alice, bob])),
+            (ORGANIZATION_TWO, Some(vec![alice])),
+        ],
+        ..Client::default()
+    });
+    let teams = Arc::new(Teams {
+        flags: Some(admin_flags()),
+        member_ids: vec![alice, bob],
+    });
+    let router = app_full(true, Some(client), Arc::new(Profiles::default()), teams);
+    let response = send(
+        &router,
+        post_params(
+            "all-team-members-in-organizations",
+            Some(PROFILE),
+            organizations_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(answered(&data, ORGANIZATION), Some(true));
+    assert_eq!(
+        answered(&data, ORGANIZATION_TWO),
+        Some(false),
+        "bob is missing from the second organization"
+    );
+}
+
+#[tokio::test]
+async fn all_team_members_in_organizations_without_a_member_list_answers_false() {
+    let alice = Uuid::from_u128(0x11);
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        members: None,
+        ..Client::default()
+    });
+    let teams = Arc::new(Teams {
+        flags: Some(admin_flags()),
+        member_ids: vec![alice],
+    });
+    let router = app_full(true, Some(client), Arc::new(Profiles::default()), teams);
+    let response = send(
+        &router,
+        post_params(
+            "all-team-members-in-organizations",
+            Some(PROFILE),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (
+                    Value::kw("organization-ids"),
+                    Value::List(vec![Value::Uuid(ORGANIZATION)]),
+                ),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(answered(&body(response).await, ORGANIZATION), Some(false));
+}
+
+#[tokio::test]
+async fn all_team_members_in_organizations_requires_team_admin() {
+    let teams = Arc::new(Teams {
+        flags: Some(RoleFlags {
+            is_owner: false,
+            is_admin: false,
+            can_edit: true,
+        }),
+        member_ids: Vec::new(),
+    });
+    let router = app_full(
+        true,
+        Some(Arc::new(Client::default())),
+        Arc::new(Profiles::default()),
+        teams,
+    );
+    let response = send(
+        &router,
+        post_params(
+            "all-team-members-in-organizations",
+            Some(PROFILE),
+            organizations_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("insufficient-permissions")
+    );
+}
+
+#[tokio::test]
+async fn all_team_members_in_organizations_checks_every_membership_first() {
+    let client = Arc::new(Client {
+        memberships_by_org: vec![
+            member_of(ORGANIZATION),
+            (
+                ORGANIZATION_TWO,
+                OrganizationMembership {
+                    is_member: false,
+                    organization_id: Some(ORGANIZATION_TWO),
+                },
+            ),
+        ],
+        members_by_org: vec![
+            (ORGANIZATION, Some(vec![Uuid::from_u128(0x11)])),
+            (ORGANIZATION_TWO, Some(vec![Uuid::from_u128(0x11)])),
+        ],
+        ..Client::default()
+    });
+    let teams = Arc::new(Teams {
+        flags: Some(admin_flags()),
+        member_ids: vec![Uuid::from_u128(0x11)],
+    });
+    let router = app_full(true, Some(client), Arc::new(Profiles::default()), teams);
+    let response = send(
+        &router,
+        post_params(
+            "all-team-members-in-organizations",
+            Some(PROFILE),
+            organizations_params(),
         ),
     )
     .await;

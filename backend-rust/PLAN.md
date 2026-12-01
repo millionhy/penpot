@@ -1533,7 +1533,9 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 `teams/get-permissions` 要求 owner/admin，再做组织成员校验，最后比较
 组织成员集合是否为 `team_profile_rel` 成员集合的子集；成员列表不可用时
 按空集处理恒为 true。新增 `NitrateTeamStore` 两条读，由 `PgTeamStore`
-实现。下一步转向 `all-team-members-in-organizations` 与
+实现。M114 补了 `all-team-members-in-organizations`：flag 关闭回 `{}`；
+打开时同样要求 owner/admin，先校验请求者在每个组织内的成员资格，再逐个
+组织比较团队成员是否都在其中，回 `{org-id: bool}`。下一步转向
 `check-team-external-invitations`；`update-file` 与 binfile 依赖仍暂缓，
 `clone-template` 也受 binfile 约束。
 

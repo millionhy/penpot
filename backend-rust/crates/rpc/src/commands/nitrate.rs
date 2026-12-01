@@ -251,6 +251,21 @@ impl NitrateCommands {
                 ParamSpec::required("organization-id", ParamKind::Uuid),
             ])),
         );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        registry.register(
+            Command::new("all-team-members-in-organizations", move |ctx| {
+                all_team_members_in_organizations(enabled, client.clone(), Arc::clone(&teams), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required(
+                    "organization-ids",
+                    ParamKind::Vec(Box::new(ParamKind::Uuid)),
+                ),
+            ])),
+        );
     }
 }
 
@@ -581,6 +596,69 @@ fn all_organization_members_in_team(
                 .iter()
                 .all(|profile_id| team_member_ids.contains(profile_id)),
         )))
+    })
+}
+
+fn all_team_members_in_organizations(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if !enabled {
+            return Ok(CommandResult::ok(Value::map([])));
+        }
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(team_id) = ctx.param("team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let organization_ids: Vec<Uuid> = ctx
+            .param("organization-ids")
+            .and_then(Value::items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(Value::as_uuid)
+            .collect();
+
+        let flags = teams.team_permissions(profile_id, team_id).await?;
+        let allowed = flags.is_some_and(|flags| flags.is_owner || flags.is_admin);
+        if !allowed {
+            return Err(insufficient_permissions());
+        }
+
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        let team_member_ids: HashSet<Uuid> =
+            teams.team_member_ids(team_id).await?.into_iter().collect();
+
+        // Clojure validates every membership before it fetches any member
+        // list, so one bad organization fails the whole call.
+        for organization_id in &organization_ids {
+            assert_membership(client.as_ref(), profile_id, *organization_id).await?;
+        }
+
+        let mut entries = Vec::with_capacity(organization_ids.len());
+        for organization_id in organization_ids {
+            let organization_member_ids: HashSet<Uuid> = client
+                .organization_members(organization_id)
+                .await?
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            entries.push((
+                Value::Uuid(organization_id),
+                Value::Bool(
+                    team_member_ids
+                        .iter()
+                        .all(|profile_id| organization_member_ids.contains(profile_id)),
+                ),
+            ));
+        }
+        Ok(CommandResult::ok(Value::map(entries)))
     })
 }
 
