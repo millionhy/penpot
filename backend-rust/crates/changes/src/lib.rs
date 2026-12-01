@@ -102,6 +102,9 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
         "set-tokens-status" => tokens::set_tokens_status(data, change),
         "set-base-font-size" => tokens::set_base_font_size(data, change),
         "set-tokens-source" => tokens::set_tokens_source(data, change),
+        "rename-token-set-group" => tokens::rename_token_set_group(data, change, timestamp_ms),
+        "move-token-set" => tokens::move_token_set(data, change, timestamp_ms),
+        "move-token-set-group" => tokens::move_token_set_group(data, change, timestamp_ms),
         other => Err(invalid_change(&format!(
             "change type '{other}' is not ported yet"
         ))),

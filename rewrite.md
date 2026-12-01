@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M176 完成（组件变更族见 7.271，token 数据变更族见 7.272），M8 仍不交付；186 条 RPC 命令名均已注册，余项是 `update-file` 行为补齐（token 集合路径变更、`:reg-objects`、迁移/校验/snapshot），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M177 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273），M8 仍不交付；186 条 RPC 命令名均已注册，余项是 `update-file` 行为补齐（`:reg-objects`、迁移/校验/snapshot），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.273 本轮（2026-12-02，第二百七十二批：backend-rust M177 token 集合路径变更）
+
+- 目标：补齐 token 变更族剩余的集合路径操作，让分组改名与拖动
+  能随 `update-file` 落库。
+- `:rename-token-set-group`：按 `set-group-path` 取子树，把组名末段
+  换成 `set-group-fname`，逐个重命名集合；沿用 `update-set` 的
+  移动规则，命中主题时同步改写主题里的集合名并更新时间。
+- `:move-token-set`：按 `from-path`/`to-path` 移动单个集合；
+  `before-path` 存在时插到目标前，`before-group?` 决定是否按组
+  前缀解析；同路径时按 `before-path` 重排；跨组时更新主题引用。
+- `:move-token-set-group`：整棵组子树挪到 `to-path`，保序插入或
+  重排；每个后代集合按旧前缀替换成新名称并盖 `modified-at`，
+  主题里的集合名替换但不改主题时间，与参考实现一致。
+- 测试：changes 51 条（新增 4 条：组改名、跨组插入、同路径重排、
+  组移动同步改主题）；workspace 1496 passed + 82 ignored；fmt 与
+  clippy（workspace，all targets，`-D warnings`）通过。
+- 已知偏差：`:reg-objects` 仍未移植，继续按
+  `validation/invalid-change` 拒绝；`update-file` 的迁移、自动
+  snapshot、媒体引用修复、审计/webhook/climit 与 storage 写后端
+  仍未接。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

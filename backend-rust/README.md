@@ -641,6 +641,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   来源时会建空库、隐藏主题与空状态。changes 47 条测试；
   workspace 1492 passed + 82 ignored。已知偏差：集合组重命名、
   集合/组的移动与 `:reg-objects` 仍未移植。
+- M177 已有：token 集合路径变更。`:rename-token-set-group` 重命名
+  整组并同步主题里的集合名；`:move-token-set` 支持跨组移动、
+  `before-path` 插入与同路径重排；`:move-token-set-group` 搬动整棵
+  子树、按新前缀重命名后代集合并改写主题引用。changes 51 条测试；
+  workspace 1496 passed + 82 ignored。已知偏差：`:reg-objects`、
+  `update-file` 迁移/snapshot/媒体引用/审计与 storage 写后端未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -1744,6 +1744,12 @@ M176 补 token 数据变更族：`:set-tokens-lib`、`:set-token`、
 `G-`/`S-` 前缀嵌套，主题按组与名称两级有序映射；缺库时按
 `ensure-tokens-lib` 建空库、隐藏主题与空状态。changes 47 条测试。
 下一步补集合组重命名、集合/组移动与 `:reg-objects`。
+M177 补 token 集合路径变更：`:rename-token-set-group`、
+`:move-token-set` 与 `:move-token-set-group`。组改名与组移动按
+旧前缀重写后代集合名并同步主题引用，同路径移动走保序重排。
+changes 51 条测试。下一步补 `:reg-objects`，再收 `update-file`
+的迁移、自动 snapshot、媒体引用修复、审计/webhook/climit 与
+storage 写后端。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
