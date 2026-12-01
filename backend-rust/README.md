@@ -354,6 +354,15 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `create-teams` 判断；随后为组织外的团队成员建 `Personal Projects`
   默认团队并 `POST add-user`，再 `POST add-team`，最后按
   `new-team-members` 删除不属于组织的待处理邀请，成功回 204。
+- M122 已有：管理端入口与前四条只读命令。server 现在把
+  `admin-console` 共享键注入路由（显式 `PENPOT_ADMIN_CONSOLE_SHARED_KEY`
+  优先，否则从 `PENPOT_SECRET_KEY` 按 HKDF-BLAKE2b-512 派生并 base64），
+  且只在 `admin-console` flag 打开时注册 management 命令。
+  `authenticate` 回 `{id, name, email, created-at, photo-url, theme,
+  lang}`；`get-profile-by-id` 与 `get-profile-by-email` 回同一摘要（无
+  theme/lang），未命中抛 `not-found/profile-not-found`；
+  `get-air-gapped` 公开回 `{air-gapped bool}`。rpc 6 条 + session 1 条
+  向量；workspace 1210 passed + 78 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

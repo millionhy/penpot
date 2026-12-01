@@ -6031,6 +6031,38 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.220 本轮（2026-12-01，第二百一十九批：backend-rust M122 管理端起步）
+
+- 目标：打通 `/api/management/methods` 的入口，并补管理端前四条只读命令：
+  `authenticate`、`get-profile-by-id`、`get-profile-by-email`、
+  `get-air-gapped`。
+- 入口：Rust 的 management 路由原本已有，但 server 从未注入共享键，等于
+  恒 403。本轮按 `app.setup/shared-keys` 补 `admin-console`：显式配置
+  `PENPOT_ADMIN_CONSOLE_SHARED_KEY` 优先，空白配置视为关闭；缺省用
+  `PENPOT_SECRET_KEY` 做 HKDF-BLAKE2b-512（salt 即服务名）取 32 字节，
+  再以标准 base64 作为 `x-shared-key: admin-console <key>` 的值。
+  `admin-console` flag 关闭时不注册这几条命令，与
+  `resolve-management-methods` 一致。
+- 行为：`authenticate` 需会话，回 `{id, name, email, created-at,
+  photo-url, theme, lang}`；`photo-url` 拼接
+  `<public-uri>/assets/by-id/<photo-id>`，无照片为 nil。两条 profile
+  查询回同样的摘要但不带 theme/lang，查不到时按 Clojure 抛
+  `not-found/profile-not-found`（ex-data 里带 `id` 或 `email`）。
+  `get-air-gapped` 公开，按 `air-gapped-conf` flag 回
+  `{air-gapped bool}`。
+- 公共件：`session::derive_bytes(secret, salt)` 把原 `TokenKey::derive`
+  的 HKDF 步骤抽出来复用；`ManagementCommands` 注入
+  `ProfileStore`、`public-uri` 与 flag 集。
+- 测试：rpc 路由 6 条（共享键缺失/错误 403、无会话 401、三份载荷、
+  flag 开关）+ session 1 条 HKDF 向量（与 OpenSSL
+  `hkdfSync("blake2b512", …)` 对齐）；workspace 1210 passed + 78
+  ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：management 命名空间还剩 23 条未接；`exporter`/`nexus`/
+  `media-processor` 三条共享键尚未接线；未跑 live Nitrate 与 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.219 本轮（2026-12-01，第二百一十八批：backend-rust M121 团队加入组织）
 
 - 目标：补 `add-team-to-organization`，把自有团队挂到组织下并初始化新成员。

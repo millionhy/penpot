@@ -18,6 +18,7 @@ pub mod files;
 pub mod fonts;
 pub mod invitations;
 pub mod libraries;
+pub mod management;
 pub mod media_refs;
 pub mod nitrate;
 pub mod plugins;

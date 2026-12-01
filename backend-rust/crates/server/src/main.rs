@@ -56,6 +56,7 @@ use rpc::commands::files::{
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
 use rpc::commands::invitations::InvitationCommands;
 use rpc::commands::libraries::{LibraryCommands, LibraryStore};
+use rpc::commands::management::ManagementCommands;
 use rpc::commands::nitrate::{
     HttpOidcDiscovery, NitrateClient, NitrateCommands, NitrateHttpClient,
 };
@@ -168,7 +169,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     .with_destination(config.str("user-feedback-destination").map(str::to_owned))
     .register(&mut registry);
 
-    rpc::commands::sso::SsoCommands::new(profiles).register(&mut registry);
+    rpc::commands::sso::SsoCommands::new(profiles.clone()).register(&mut registry);
 
     register_environment_commands(&mut registry, &config, &database, cookie.clone());
 
@@ -234,6 +235,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
     register_nitrate_commands(&mut registry, &database, &config, token.clone());
+    register_management_commands(&mut registry, &config, flags, profiles);
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
     let resolver = token_resolver(token, &database, &cookie, flags.contains("access-tokens"));
@@ -243,10 +245,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         ..Options::default()
     };
 
-    let state = AppState::new(registry)
+    let mut state = AppState::new(registry)
         .with_resolver(Arc::new(resolver))
         .with_public_uri(config.public_uri())
         .with_options(options);
+    if let Some(key) = admin_console_shared_key(&config, secret) {
+        state = state.with_shared_key("admin-console", key);
+    }
     let app = build_router(state).merge(ws_router);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -496,6 +501,34 @@ fn read_domain_file(path: Option<&str>) -> BTreeSet<String> {
             BTreeSet::new()
         }
     }
+}
+
+/// `resolve-management-methods`: the Nitrate management namespace is scanned
+/// only when `admin-console` is on.
+fn register_management_commands(
+    registry: &mut Registry,
+    config: &Config,
+    flags: &config::FlagSet,
+    profiles: Arc<dyn rpc::commands::auth::ProfileStore>,
+) {
+    if !flags.contains("admin-console") {
+        return;
+    }
+    ManagementCommands::new(profiles, config.public_uri(), flags.clone()).register(registry);
+}
+
+/// `app.setup/shared-keys`: the configured key wins; otherwise derive it
+/// from the secret key with the service name as HKDF salt and base64 the
+/// 32 bytes. A configured blank key disables that id, like the Clojure
+/// reducer does.
+fn admin_console_shared_key(config: &Config, secret: &str) -> Option<String> {
+    use base64::Engine as _;
+
+    if let Some(key) = config.admin_console_shared_key() {
+        return (!key.trim().is_empty()).then(|| key.to_owned());
+    }
+    let bytes = session::derive_bytes(secret, b"admin-console").ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 fn register_profile_commands(

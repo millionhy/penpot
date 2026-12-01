@@ -1,6 +1,8 @@
 //! Token key derivation vectors.
 
-use session::{SessionError, TokenKey, TOKEN_KEY_LEN, TOKEN_KEY_SALT};
+use session::{derive_bytes, SessionError, TokenKey, TOKEN_KEY_LEN, TOKEN_KEY_SALT};
+
+use base64::Engine as _;
 
 const SECRET: &str = "penpot-test-secret";
 /// `HKDF-BLAKE2b-512(salt="tokens", ikm=SECRET, info="", L=32)`.
@@ -30,6 +32,23 @@ fn derivation_is_deterministic_and_secret_sensitive() {
 #[test]
 fn rejects_an_empty_secret() {
     assert_eq!(TokenKey::derive("").unwrap_err(), SessionError::EmptySecret);
+}
+
+/// `HKDF-BLAKE2b-512(salt="admin-console", ikm=SECRET, info="", L=32)`,
+/// the salt `app.setup/shared-keys` uses for the admin console. The same
+/// OpenSSL call as [`EXPECTED`] produced this vector; the base64 form is
+/// what goes in the `x-shared-key` header.
+#[test]
+fn derives_the_admin_console_shared_key() {
+    let key = derive_bytes(SECRET, b"admin-console").unwrap();
+    assert_eq!(
+        hex::encode(key),
+        "715165b1ecffa2498a24b77785607af372e83221ed34f571f2932ab6ccb9b443"
+    );
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.encode(key),
+        "cVFlsez/okmKJLd3hWB683LoMiHtNPVx8pMqtsy5tEM="
+    );
 }
 
 #[test]

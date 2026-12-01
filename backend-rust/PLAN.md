@@ -1564,6 +1564,12 @@ M121 补了 `add-team-to-organization`：要求团队 owner 且非默认团队�
 按 `new-team-members` 删除不属于组织的待处理邀请。下一步转向剩余管理端
 命令；`update-file` 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile
 约束。
+M122 补了管理端入口与四条只读命令：`authenticate`、`get-profile-by-id`、
+`get-profile-by-email`、`get-air-gapped`。`/api/management/methods` 的
+共享键门终于接上：显式 `admin-console-shared-key` 优先，否则由
+`PENPOT_SECRET_KEY` 经 HKDF-BLAKE2b-512 派生；管理端命名空间只在
+`admin-console` flag 打开时注册。下一步继续 `app.rpc.management.nitrate`
+剩下的 23 条（团队摘要、邀请、通知与 SSO 校验）。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

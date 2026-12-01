@@ -33,18 +33,7 @@ impl TokenKey {
     ///
     /// Returns [`SessionError::EmptySecret`] when `secret` is empty.
     pub fn derive(secret: &str) -> Result<Self> {
-        if secret.is_empty() {
-            return Err(SessionError::EmptySecret);
-        }
-
-        // BLAKE2b's core is not an "eager" hash, so `Hmac<Blake2b512>` does not
-        // implement the optimized HMAC path; `SimpleHkdf` picks `SimpleHmac`,
-        // which computes the same RFC 2104 construction over any digest.
-        let hkdf = SimpleHkdf::<Blake2b512>::new(Some(TOKEN_KEY_SALT), secret.as_bytes());
-        let mut okm = Zeroizing::new([0_u8; TOKEN_KEY_LEN]);
-        hkdf.expand(&[], &mut okm[..])
-            .map_err(|_| SessionError::KeyDerivation)?;
-        Ok(Self(*okm))
+        Ok(Self(derive_bytes(secret, TOKEN_KEY_SALT)?))
     }
 
     /// Wrap raw key bytes, for tests and for callers that already hold a key.
@@ -58,6 +47,28 @@ impl TokenKey {
     pub fn as_bytes(&self) -> &[u8; TOKEN_KEY_LEN] {
         &self.0
     }
+}
+
+/// Derive 32 bytes with the same HKDF parameters as
+/// `app.setup.keys/derive`, which also backs the shared keys of
+/// `app.setup/shared-keys`.
+///
+/// # Errors
+///
+/// Returns [`SessionError::EmptySecret`] when `secret` is empty.
+pub fn derive_bytes(secret: &str, salt: &[u8]) -> Result<[u8; TOKEN_KEY_LEN]> {
+    if secret.is_empty() {
+        return Err(SessionError::EmptySecret);
+    }
+
+    // BLAKE2b's core is not an "eager" hash, so `Hmac<Blake2b512>` does not
+    // implement the optimized HMAC path; `SimpleHkdf` picks `SimpleHmac`,
+    // which computes the same RFC 2104 construction over any digest.
+    let hkdf = SimpleHkdf::<Blake2b512>::new(Some(salt), secret.as_bytes());
+    let mut okm = Zeroizing::new([0_u8; TOKEN_KEY_LEN]);
+    hkdf.expand(&[], &mut okm[..])
+        .map_err(|_| SessionError::KeyDerivation)?;
+    Ok(*okm)
 }
 
 impl std::fmt::Debug for TokenKey {

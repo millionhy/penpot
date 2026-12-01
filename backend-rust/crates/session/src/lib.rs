@@ -56,7 +56,7 @@ pub use jwe::{
     decode_header, TokenCodec, TokenHeader, ALGORITHM, CEK_LEN, ENCRYPTION, IV_LEN, MAX_HEADER_LEN,
     MAX_TOKEN_LEN, SEGMENTS, TAG_LEN, WRAPPED_KEY_LEN,
 };
-pub use key::{TokenKey, TOKEN_KEY_LEN, TOKEN_KEY_SALT};
+pub use key::{derive_bytes, TokenKey, TOKEN_KEY_LEN, TOKEN_KEY_SALT};
 
 use transit::Value;
 
