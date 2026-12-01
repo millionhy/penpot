@@ -62,6 +62,59 @@ pub fn camel_key(name: &str) -> String {
     out
 }
 
+/// `json/read-kebab-key` for the key shapes Penpot uses.
+///
+/// `pageId` becomes `page-id`, `isShared` becomes `is-shared`, and keys with
+/// a namespace separator are left alone.
+#[must_use]
+pub fn kebab_key(name: &str) -> String {
+    if name.contains('/') {
+        return name.to_owned();
+    }
+    let mut out = String::with_capacity(name.len() + 4);
+    for ch in name.chars() {
+        if matches!(ch, '_' | ' ') {
+            out.push('-');
+        } else if ch.is_uppercase() {
+            if !out.is_empty() && !out.ends_with('-') {
+                out.push('-');
+            }
+            out.extend(ch.to_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Rewrite every object key to kebab-case, as `read-entry` does before the
+/// malli decoder runs.
+///
+/// `svg-attrs` keeps camelCase prop names; `clean-shape-post-decode` restores
+/// them in Clojure, and skipping the rewrite here has the same effect.
+pub fn kebabize(value: &mut Json) {
+    match value {
+        Json::Object(object) => {
+            let mut rewritten = JsonMap::with_capacity(object.len());
+            for (key, mut item) in std::mem::take(object) {
+                let key = kebab_key(&key);
+                let keep_case = key == "svg-attrs";
+                if !keep_case {
+                    kebabize(&mut item);
+                }
+                rewritten.insert(key, item);
+            }
+            *object = rewritten;
+        }
+        Json::Array(items) => {
+            for item in items {
+                kebabize(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Encode one transit value as the JSON the archive stores.
 ///
 /// # Errors
@@ -215,6 +268,35 @@ mod tests {
         assert_eq!(camel_key("fooBar"), "fooBar");
         assert_eq!(camel_key("penpot/pointer"), "penpotPointer");
         assert_eq!(camel_key("grow_type"), "growType");
+    }
+
+    #[test]
+    fn kebab_keys_undo_the_writer() {
+        assert_eq!(kebab_key("pageId"), "page-id");
+        assert_eq!(kebab_key("isShared"), "is-shared");
+        assert_eq!(kebab_key("x"), "x");
+        assert_eq!(kebab_key("already-kebab"), "already-kebab");
+        assert_eq!(kebab_key("penpot/pointer"), "penpot/pointer");
+        assert_eq!(kebab_key("growType"), "grow-type");
+    }
+
+    #[test]
+    fn kebabize_rewrites_nested_keys_but_keeps_svg_props() {
+        let mut value = serde_json::json!({
+            "pageId": "p",
+            "strokeColorRefId": "c",
+            "child": [{"fooBar": 1}],
+            "svgAttrs": {"strokeWidth": 2}
+        });
+        kebabize(&mut value);
+
+        assert_eq!(value["page-id"], Json::String(String::from("p")));
+        assert_eq!(
+            value["stroke-color-ref-id"],
+            Json::String(String::from("c"))
+        );
+        assert_eq!(value["child"][0]["foo-bar"], Json::from(1));
+        assert_eq!(value["svg-attrs"]["strokeWidth"], Json::from(2));
     }
 
     #[test]

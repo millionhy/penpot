@@ -13,6 +13,7 @@ pub mod json;
 pub mod layout;
 pub mod manifest;
 pub mod media;
+pub mod shape;
 
 pub use archive::{
     read_archive, ArchiveError, ArchiveLimits, DEFAULT_MAX_BINARY_ENTRY_SIZE,
@@ -27,7 +28,7 @@ pub use index::{
     index_archive, index_entries, ArchiveIndex, CategoryEntry, IndexedEntry, ObjectEntry,
     PageEntry, ShapeEntry, ThumbnailEntry,
 };
-pub use json::{camel_key, to_json, JsonError};
+pub use json::{camel_key, kebab_key, kebabize, to_json, JsonError};
 pub use layout::{
     detach_external_references, export_entries, manifest_files, manifest_json, slugify_name,
     ExportFile, ExportType, ExternalLibrary, FileEntry, LayoutError, LayoutOptions, ManifestFile,
@@ -38,3 +39,4 @@ pub use manifest::{
     MANIFEST_KIND,
 };
 pub use media::{mtype_extension, storage_object_json, thumbnail_json, MediaEntry};
+pub use shape::{ShapeDoc, ROOT_SHAPE_ID};

@@ -162,7 +162,7 @@ impl PageDoc {
     }
 }
 
-fn string_field<'a>(
+pub(crate) fn string_field<'a>(
     object: &'a serde_json::Map<String, Json>,
     keys: &[&'static str],
 ) -> Result<&'a str, DocumentError> {
@@ -174,7 +174,7 @@ fn string_field<'a>(
     Err(DocumentError::Missing(keys[0]))
 }
 
-fn optional_i64(
+pub(crate) fn optional_i64(
     object: &serde_json::Map<String, Json>,
     keys: &[&'static str],
 ) -> Result<Option<i64>, DocumentError> {
@@ -218,7 +218,7 @@ fn optional_timestamp(
     Ok(None)
 }
 
-fn string_array(
+pub(crate) fn string_array(
     object: &serde_json::Map<String, Json>,
     keys: &[&'static str],
 ) -> Result<Vec<String>, DocumentError> {
@@ -237,7 +237,7 @@ fn string_array(
         .collect()
 }
 
-fn uuid_field(
+pub(crate) fn uuid_field(
     object: &serde_json::Map<String, Json>,
     keys: &[&'static str],
 ) -> Result<Uuid, DocumentError> {
@@ -245,7 +245,7 @@ fn uuid_field(
     Uuid::parse_str(text).map_err(|_| DocumentError::InvalidUuid(keys[0]))
 }
 
-fn optional_uuid(
+pub(crate) fn optional_uuid(
     object: &serde_json::Map<String, Json>,
     keys: &[&'static str],
 ) -> Result<Option<Uuid>, DocumentError> {

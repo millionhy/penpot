@@ -1680,6 +1680,12 @@ M150 补了 `include-libraries` 与 `link-later`：前者递归展开库文件�
 的 `externalLibraries` 带 id/name/slug 与 `usedBy`。`merge-libraries`
 仍回 `export-type-not-implemented`。下一步补 DTCG tokens 与
 `tokens-status`，再转向导入。
+M151 补了导入侧的 ZIP 读取器：stored/deflate、CRC、大小上限与路径
+穿越校验。M152 按 `v3.clj/index-entries` 给归档路径分类，M153 解
+manifest 并只放行 `penpot/export-files`，M154 在写库前生成
+`ImportPlan`，M155/M156 解文件与页面文档。M157 解图形文档并补
+`cleaner.clj` 的 bool content、阴影颜色引用、非法阴影 id 与旧 flex
+方向。下一步组装文件数据，再写导入事务与 RPC。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

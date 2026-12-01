@@ -6031,6 +6031,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.255 本轮（2026-12-01，第二百五十四批：backend-rust M157 图形文档解码）
+
+- 目标：给 `files/<file>/pages/<page>/<shape>.json` 一个类型化入口，并把
+  `cleaner.clj` 中不依赖完整 shape schema 的清理规则固定下来。
+- 实现：`crates/binfile::shape::ShapeDoc` 解 `id`、`type`、`pageId`，
+  其余字段放进 `fields`；`json::kebabize` 按 `json/read-kebab-key` 口径
+  把嵌套键改成 kebab-case，`svg-attrs` 内部保留 camelCase，等价于
+  Clojure 的 `fix-svg-attrs`。
+- 清理：`bool-content` 覆盖为 `content`；阴影颜色的旧 `id`/`file-id` 挪到
+  `ref-id`/`ref-file`，只留 schema 认识的键；非 UUID 的阴影颜色 `id`
+  删除；`layout-flex-dir` 的 `reverse-row`/`reverse-column` 改成
+  `row-reverse`/`column-reverse`。
+- 测试：7 条（身份与字段保留、bool content、阴影引用迁移、非法阴影 id、
+  旧 flex 方向、svg attrs 大小写、缺字段）；`cargo test -p binfile`
+  68 passed；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：`fix-root-shape` 的 `setup-shape` 重算未做，根对象
+  `selrect`/`points` 维持原值；`svg-attrs` 未做 `attrs->props` 的过滤与
+  style 解析；malli schema 校验未做。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.254 本轮（2026-12-01，第二百五十三批：backend-rust M156 页面文档解码）
 
 - 目标：给 `files/<id>/pages/<page>.json` 一个类型化入口，并把
