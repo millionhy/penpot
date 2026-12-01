@@ -1831,6 +1831,14 @@ M189 补 RPC 并发限流：`rpc::climit` 解析 `climit.edn`（最小 EDN
 files 1 条；workspace 1537 passed + 82 ignored。已知偏差：仅
 `update-file` 有命令级桶，指标与缓存回收未接。下一步补迁移变换
 与完整校验。
+M190 补齐命令级限流元数据：`climit::COMMAND_LIMITS` 记录 21 条
+`::climit/id`（auth、profile、缩略图、媒体、快照、binfile、字体、
+插件、反馈、审计推送、update-file），注册处统一
+`.climits(command_limits("x"))`；裸关键字是单全局桶，向量按
+`get-limits` 反转成 global → by-profile。新增顺序用例与 Clojure 源
+对拍（解析 `(sv/defmethod ::x` 与 `::climit/id`）；workspace
+1539 passed + 82 ignored。已知偏差：`::climit/key-fn` 与 Clojure
+一样无效，指标与 bucket 回收未接。下一步补迁移变换与完整校验。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

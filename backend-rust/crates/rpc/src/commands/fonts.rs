@@ -41,6 +41,7 @@ use transit::Value;
 use uuid::Uuid;
 
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -228,6 +229,10 @@ impl FontCommands {
         self
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat list keeps the command names and params together"
+    )]
     pub fn register(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         registry.register(
@@ -332,7 +337,8 @@ impl FontCommands {
                 ParamSpec::required("font-style", ParamKind::Str),
                 ParamSpec::required("uploads", ParamKind::Any),
                 ParamSpec::optional("variant-name", ParamKind::Str),
-            ])),
+            ]))
+            .climits(command_limits("create-font-variant")),
         );
     }
 }

@@ -25,6 +25,7 @@ use transit::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::commands::auth::{filter_props, profile_map, AuthProfile};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -234,7 +235,8 @@ impl ProfileCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("password", ParamKind::Str),
                 ParamSpec::optional("old-password", ParamKind::Str),
-            ])),
+            ]))
+            .climits(command_limits("update-profile-password")),
         );
 
         let store = Arc::clone(&self.store);
@@ -247,7 +249,8 @@ impl ProfileCommands {
                 ParamSpec::required("dashboard-comments", ParamKind::Any),
                 ParamSpec::required("email-comments", ParamKind::Any),
                 ParamSpec::required("email-invites", ParamKind::Any),
-            ])),
+            ]))
+            .climits(command_limits("update-profile-notifications")),
         );
 
         let store = Arc::clone(&self.store);
@@ -272,7 +275,8 @@ impl ProfileCommands {
             .params(ParamSchema::new([ParamSpec::required(
                 "file",
                 ParamKind::Any,
-            )])),
+            )]))
+            .climits(command_limits("update-profile-photo")),
         );
 
         let store = Arc::clone(&self.store);

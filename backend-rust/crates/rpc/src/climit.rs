@@ -56,6 +56,96 @@ impl ClimitLimit {
     }
 }
 
+/// `::climit/id` metadata of every command this crate registers, already in
+/// wrapping order.
+///
+/// The Clojure side writes a keyed limit as
+/// `[[:x/by-profile ::rpc/profile-id] [:x/global]]` and `get-limits` reverses
+/// that vector, so the global bucket always wraps the profile bucket here. A
+/// bare keyword id is a single global bucket; `::climit/key-fn` is ignored by
+/// `wrap` and does not change that.
+pub const COMMAND_LIMITS: &[(&str, &[(&str, ClimitKey)])] = &[
+    ("add-profile-plugin", PROFILE_PLUGIN_OPS),
+    ("assemble-file-media-object", PROCESS_IMAGE),
+    ("create-file-media-object-from-url", PROCESS_IMAGE),
+    ("create-file-object-thumbnail", FILE_THUMBNAIL_OPS),
+    ("create-file-snapshot", CREATE_FILE_SNAPSHOT),
+    ("create-file-thumbnail", FILE_THUMBNAIL_OPS),
+    ("create-font-variant", PROCESS_FONT),
+    ("delete-file-object-thumbnails", FILE_THUMBNAIL_OPS),
+    ("import-binfile", IMPORT_BINFILE),
+    ("login-with-password", AUTH),
+    ("push-audit-events", SUBMIT_AUDIT_EVENTS),
+    ("recover-profile", AUTH),
+    ("register-profile", AUTH),
+    ("remove-profile-plugin", PROFILE_PLUGIN_OPS),
+    ("restore-file-snapshot", RESTORE_FILE_SNAPSHOT),
+    ("send-user-feedback", SEND_USER_FEEDBACK),
+    ("update-file", UPDATE_FILE),
+    ("update-profile-notifications", AUTH),
+    ("update-profile-password", AUTH),
+    ("update-profile-photo", PROCESS_IMAGE),
+    ("upload-file-media-object", PROCESS_IMAGE),
+];
+
+const AUTH: &[(&str, ClimitKey)] = &[("auth/global", ClimitKey::Global)];
+const CREATE_FILE_SNAPSHOT: &[(&str, ClimitKey)] = &[
+    ("create-file-snapshot/global", ClimitKey::Global),
+    ("create-file-snapshot/by-profile", ClimitKey::Profile),
+];
+const FILE_THUMBNAIL_OPS: &[(&str, ClimitKey)] = &[
+    ("file-thumbnail-ops/global", ClimitKey::Global),
+    ("file-thumbnail-ops/by-profile", ClimitKey::Profile),
+];
+const IMPORT_BINFILE: &[(&str, ClimitKey)] = &[
+    ("import-binfile/global", ClimitKey::Global),
+    ("import-binfile/by-profile", ClimitKey::Profile),
+];
+const PROCESS_FONT: &[(&str, ClimitKey)] = &[
+    ("process-font/global", ClimitKey::Global),
+    ("process-font/by-profile", ClimitKey::Profile),
+];
+const PROCESS_IMAGE: &[(&str, ClimitKey)] = &[
+    ("process-image/global", ClimitKey::Global),
+    ("process-image/by-profile", ClimitKey::Profile),
+];
+const PROFILE_PLUGIN_OPS: &[(&str, ClimitKey)] = &[
+    ("profile-plugin-ops/global", ClimitKey::Global),
+    ("profile-plugin-ops/by-profile", ClimitKey::Profile),
+];
+const RESTORE_FILE_SNAPSHOT: &[(&str, ClimitKey)] = &[
+    ("restore-file-snapshot/global", ClimitKey::Global),
+    ("restore-file-snapshot/by-profile", ClimitKey::Profile),
+];
+const SEND_USER_FEEDBACK: &[(&str, ClimitKey)] = &[
+    ("send-user-feedback/global", ClimitKey::Global),
+    ("send-user-feedback/by-profile", ClimitKey::Profile),
+];
+const SUBMIT_AUDIT_EVENTS: &[(&str, ClimitKey)] =
+    &[("submit-audit-events/by-profile", ClimitKey::Global)];
+const UPDATE_FILE: &[(&str, ClimitKey)] = &[
+    ("update-file/global", ClimitKey::Global),
+    ("update-file/by-profile", ClimitKey::Profile),
+];
+
+/// The metadata of `command`, or an empty list when it has none.
+#[must_use]
+pub fn command_limits(command: &str) -> Vec<ClimitLimit> {
+    COMMAND_LIMITS
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map(|(_, limits)| {
+            limits
+                .iter()
+                .map(|(id, key)| ClimitLimit {
+                    id: (*id).to_owned(),
+                    key: *key,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// One parsed limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitSpec {
@@ -411,6 +501,9 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
     use super::*;
 
     fn table(text: &str) -> LimitTable {
@@ -495,6 +588,130 @@ mod tests {
     fn malformed_tails_are_rejected() {
         assert!(LimitTable::parse("{:root/global {:permits 1}} extra").is_err());
         assert!(LimitTable::parse("{:root/global {:permits }}").is_err());
+    }
+
+    #[test]
+    fn command_limits_keep_the_wrapping_order() {
+        assert_eq!(
+            command_limits("update-file"),
+            vec![
+                ClimitLimit::global("update-file/global"),
+                ClimitLimit::profile("update-file/by-profile"),
+            ]
+        );
+        assert!(command_limits("get-file").is_empty());
+    }
+
+    fn collect_clj(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                collect_clj(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "clj") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// One `::climit/id` value: a keyword means one global bucket, and a
+    /// vector is reversed like `get-limits` does.
+    fn parse_limit_block(block: &str) -> Vec<(String, ClimitKey)> {
+        if let Some(keyword) = block.strip_prefix(':') {
+            let id: String = keyword
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/'))
+                .collect();
+            return vec![(id, ClimitKey::Global)];
+        }
+        let mut limits = Vec::new();
+        for part in block.split("[:").skip(1) {
+            let id: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/'))
+                .collect();
+            if id.is_empty() {
+                continue;
+            }
+            let key = if part.contains("::rpc/profile-id") || part.contains("(:profile-id") {
+                ClimitKey::Profile
+            } else {
+                ClimitKey::Global
+            };
+            limits.push((id, key));
+        }
+        if limits.len() > 1 {
+            limits.reverse();
+        }
+        limits
+    }
+
+    fn clojure_limits() -> BTreeMap<String, Vec<(String, ClimitKey)>> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("backend")
+            .join("src")
+            .join("app")
+            .join("rpc");
+        let mut files = Vec::new();
+        collect_clj(&root, &mut files);
+        assert!(files.len() > 20, "found only {} clj files", files.len());
+
+        let mut out = BTreeMap::new();
+        for path in files {
+            let text = std::fs::read_to_string(&path).expect("read clj");
+            let lines: Vec<&str> = text.lines().collect();
+            let mut command = None::<String>;
+            let mut index = 0;
+            while index < lines.len() {
+                let line = lines[index];
+                if let Some(pos) = line.find("(sv/defmethod ::") {
+                    let rest = &line[pos + "(sv/defmethod ::".len()..];
+                    command = Some(
+                        rest.chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                            .collect(),
+                    );
+                }
+                if let Some(pos) = line.find("::climit/id") {
+                    let mut block = line[pos + "::climit/id".len()..].trim().to_owned();
+                    while block.starts_with('[') && !block.contains("]]") && index + 1 < lines.len()
+                    {
+                        index += 1;
+                        block.push(' ');
+                        block.push_str(lines[index].trim());
+                    }
+                    let name = command
+                        .clone()
+                        .expect("climit/id without a preceding defmethod");
+                    out.insert(name, parse_limit_block(&block));
+                }
+                index += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn command_limits_match_the_clojure_metadata() {
+        let expected = clojure_limits();
+        let actual: BTreeMap<String, Vec<(String, ClimitKey)>> = COMMAND_LIMITS
+            .iter()
+            .map(|(name, limits)| {
+                (
+                    (*name).to_owned(),
+                    limits
+                        .iter()
+                        .map(|(id, key)| ((*id).to_owned(), *key))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "COMMAND_LIMITS drifted from the Clojure ::climit/id metadata"
+        );
     }
 
     #[tokio::test]

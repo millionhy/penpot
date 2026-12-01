@@ -20,6 +20,7 @@ use session::{CookiePolicy, SessionClaims, SessionIdentity, Token};
 use transit::{Map, Value};
 use uuid::Uuid;
 
+use crate::climit::command_limits;
 use crate::commands::plugins::clamp_profile_plugins;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -205,7 +206,8 @@ impl AuthCommands {
         registry.register(
             Command::new("login-with-password", move |ctx| login.login(ctx))
                 .public()
-                .params(login_params()),
+                .params(login_params())
+                .climits(command_limits("login-with-password")),
         );
 
         let profile = self.clone();

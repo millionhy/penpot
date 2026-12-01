@@ -13,6 +13,7 @@ use errors::Cause;
 use transit::{Map, Set, Value};
 use uuid::Uuid;
 
+use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -91,7 +92,8 @@ impl PluginCommands {
             .params(ParamSchema::new([ParamSpec::required(
                 "plugin",
                 ParamKind::Any,
-            )])),
+            )]))
+            .climits(command_limits("add-profile-plugin")),
         );
 
         let store = Arc::clone(&self.store);
@@ -103,7 +105,8 @@ impl PluginCommands {
             .params(ParamSchema::new([ParamSpec::required(
                 "plugin-id",
                 ParamKind::Uuid,
-            )])),
+            )]))
+            .climits(command_limits("remove-profile-plugin")),
         );
     }
 }

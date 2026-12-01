@@ -14,6 +14,7 @@ use transit::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -103,7 +104,8 @@ impl AuditCommands {
             .params(ParamSchema::new([ParamSpec::required(
                 "events",
                 ParamKind::Vec(Box::new(ParamKind::Any)),
-            )])),
+            )]))
+            .climits(command_limits("push-audit-events")),
         );
     }
 }

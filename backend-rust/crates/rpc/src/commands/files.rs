@@ -65,6 +65,7 @@ use transit::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::media;
 use crate::notify::{self, NoopNotifier, Notifier};
@@ -981,7 +982,8 @@ impl FileCommands {
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::required("revn", ParamKind::Int),
                 ParamSpec::required("media", ParamKind::Any),
-            ])),
+            ]))
+            .climits(command_limits("create-file-thumbnail")),
         );
 
         let store = Arc::clone(&self.store);
@@ -1003,7 +1005,8 @@ impl FileCommands {
                 ParamSpec::required("object-id", ParamKind::Str),
                 ParamSpec::required("media", ParamKind::Any),
                 ParamSpec::optional("tag", ParamKind::Str),
-            ])),
+            ]))
+            .climits(command_limits("create-file-object-thumbnail")),
         );
 
         let store = Arc::clone(&self.store);
@@ -1025,7 +1028,8 @@ impl FileCommands {
             .params(ParamSchema::new([ParamSpec::required(
                 "object-ids",
                 ParamKind::Vec(Box::new(ParamKind::Str)),
-            )])),
+            )]))
+            .climits(command_limits("delete-file-object-thumbnails")),
         );
     }
 
@@ -1051,7 +1055,8 @@ impl FileCommands {
                 ParamSpec::required("is-local", ParamKind::Bool),
                 ParamSpec::required("name", ParamKind::Str),
                 ParamSpec::required("content", ParamKind::Any),
-            ])),
+            ]))
+            .climits(command_limits("upload-file-media-object")),
         );
 
         let store = Arc::clone(&self.store);
@@ -1087,7 +1092,8 @@ impl FileCommands {
                 ParamSpec::required("is-local", ParamKind::Bool),
                 ParamSpec::required("url", ParamKind::Uri),
                 ParamSpec::optional("name", ParamKind::Str),
-            ])),
+            ]))
+            .climits(command_limits("create-file-media-object-from-url")),
         );
     }
 
@@ -1149,7 +1155,8 @@ impl FileCommands {
                 ParamSpec::required("is-local", ParamKind::Bool),
                 ParamSpec::required("name", ParamKind::Str),
                 ParamSpec::required("mtype", ParamKind::Str),
-            ])),
+            ]))
+            .climits(command_limits("assemble-file-media-object")),
         );
     }
 

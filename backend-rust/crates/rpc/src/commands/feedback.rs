@@ -15,6 +15,7 @@ use errors::Cause;
 use transit::Value;
 
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::commands::auth::{AuthProfile, ProfileStore};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -123,7 +124,8 @@ impl FeedbackCommands {
                 ParamSpec::optional("type", ParamKind::Str),
                 ParamSpec::optional("error-href", ParamKind::Str),
                 ParamSpec::optional("error-report", ParamKind::Str),
-            ])),
+            ]))
+            .climits(command_limits("send-user-feedback")),
         );
     }
 }

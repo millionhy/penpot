@@ -24,6 +24,7 @@ use transit::Value;
 use uuid::Uuid;
 
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::commands::auth::{clean_email, AuthProfile};
 use crate::commands::invitations::EmailReports;
 use crate::commands::profile::validate_password_strength;
@@ -188,7 +189,8 @@ impl RecoveryCommands {
                 .params(ParamSchema::new([
                     ParamSpec::required("token", ParamKind::Str),
                     ParamSpec::required("password", ParamKind::Str),
-                ])),
+                ]))
+                .climits(command_limits("recover-profile")),
         );
     }
 

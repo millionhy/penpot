@@ -723,6 +723,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `root/global`、`root/by-profile`；`update-file` 声明 global →
   by-profile。climit 8 条 + router 2 条 + files 1 条；workspace
   1537 passed + 82 ignored。已知偏差：指标与 bucket 回收未接。
+- M190 已有：命令级限流元数据。`climit::COMMAND_LIMITS` 记录 21 条
+  `::climit/id`（auth、profile、缩略图、媒体、快照、binfile、字体、
+  插件、反馈、审计推送、update-file），注册处统一走
+  `.climits(command_limits("x"))`；裸关键字是单全局桶，向量按
+  `get-limits` 反转成 global → by-profile。新增顺序用例与 Clojure
+  源对拍；workspace 1539 passed + 82 ignored。已知偏差：
+  `::climit/key-fn` 与 Clojure 一样无效。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -38,6 +38,7 @@ use transit::{Map, Value};
 use uuid::Uuid;
 
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::commands::auth::{clean_email, profile_map, AuthProfile, SessionCreator};
 use crate::commands::invitations::EmailReports;
 use crate::commands::profile::validate_new_password;
@@ -246,7 +247,8 @@ impl RegistrationCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("token", ParamKind::Str),
                 ParamSpec::optional("accept-newsletter-updates", ParamKind::Bool),
-            ])),
+            ]))
+            .climits(command_limits("register-profile")),
         );
     }
 

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::auth::Clock;
 use crate::binfile_import::{BinfileImportSessions, BinfileImportStore};
+use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -122,7 +123,8 @@ impl BinfileImportCommands {
                 ParamSpec::optional("version", ParamKind::Int),
                 ParamSpec::optional("file", ParamKind::Any),
                 ParamSpec::optional("upload-id", ParamKind::Uuid),
-            ])),
+            ]))
+            .climits(command_limits("import-binfile")),
         );
     }
 }

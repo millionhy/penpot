@@ -21,6 +21,7 @@ use super::files::{
 };
 use super::{authentication_required, cause, not_found, params_validation};
 use crate::auth::Clock;
+use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -345,7 +346,8 @@ impl SnapshotCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::optional("label", ParamKind::Str),
-            ])),
+            ]))
+            .climits(command_limits("create-file-snapshot")),
         );
     }
 
@@ -369,7 +371,8 @@ impl SnapshotCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::required("id", ParamKind::Uuid),
-            ])),
+            ]))
+            .climits(command_limits("restore-file-snapshot")),
         );
     }
 }
