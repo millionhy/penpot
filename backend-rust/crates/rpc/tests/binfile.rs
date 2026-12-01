@@ -14,7 +14,7 @@ use rpc::commands::auth::{
 use rpc::commands::binfile::{
     BinfileCommands, BinfileSource, BinfileStorage, StoredObject, EXPORT_TTL_MS,
 };
-use rpc::commands::files::FileMediaObjectRow;
+use rpc::commands::files::{FileMediaObjectRow, LibraryRow};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -106,9 +106,11 @@ impl SessionStore for SessionRows {
 
 struct Source {
     can_read: bool,
-    file: ExportFile,
+    files: BTreeMap<Uuid, ExportFile>,
     media: Vec<FileMediaObjectRow>,
     thumbnails: BTreeMap<String, Uuid>,
+    libraries: Vec<Uuid>,
+    direct: BTreeMap<Uuid, Vec<LibraryRow>>,
 }
 
 #[async_trait::async_trait]
@@ -117,8 +119,8 @@ impl BinfileSource for Source {
         Ok(self.can_read)
     }
 
-    async fn load(&self, _file_id: Uuid) -> Result<Option<ExportFile>, Cause> {
-        Ok(Some(self.file.clone()))
+    async fn load(&self, file_id: Uuid) -> Result<Option<ExportFile>, Cause> {
+        Ok(self.files.get(&file_id).cloned())
     }
 
     async fn media(&self, _ids: &[Uuid]) -> Result<Vec<FileMediaObjectRow>, Cause> {
@@ -127,6 +129,14 @@ impl BinfileSource for Source {
 
     async fn thumbnails(&self, _file_id: Uuid) -> Result<BTreeMap<String, Uuid>, Cause> {
         Ok(self.thumbnails.clone())
+    }
+
+    async fn libraries(&self, _ids: &[Uuid]) -> Result<Vec<Uuid>, Cause> {
+        Ok(self.libraries.clone())
+    }
+
+    async fn direct_libraries(&self, file_id: Uuid) -> Result<Vec<LibraryRow>, Cause> {
+        Ok(self.direct.get(&file_id).cloned().unwrap_or_default())
     }
 }
 
@@ -156,17 +166,43 @@ struct Harness {
     storage: Arc<Storage>,
 }
 
-fn app(can_read: bool, data: Value) -> Harness {
-    app_with(can_read, data, Vec::new(), BTreeMap::new(), BTreeMap::new())
-}
-
-fn app_with(
+struct Setup {
     can_read: bool,
     data: Value,
     media: Vec<FileMediaObjectRow>,
     thumbnails: BTreeMap<String, Uuid>,
     objects: BTreeMap<Uuid, StoredObject>,
-) -> Harness {
+    libraries: Vec<Uuid>,
+    direct: BTreeMap<Uuid, Vec<LibraryRow>>,
+    extra_files: Vec<Uuid>,
+}
+
+impl Setup {
+    fn new(data: Value) -> Self {
+        Self {
+            can_read: true,
+            data,
+            media: Vec::new(),
+            thumbnails: BTreeMap::new(),
+            objects: BTreeMap::new(),
+            libraries: Vec::new(),
+            direct: BTreeMap::new(),
+            extra_files: Vec::new(),
+        }
+    }
+}
+
+fn app(setup: Setup) -> Harness {
+    let Setup {
+        can_read,
+        data,
+        media,
+        thumbnails,
+        objects,
+        libraries,
+        direct,
+        extra_files,
+    } = setup;
     let storage = Arc::new(Storage {
         puts: Mutex::new(Vec::new()),
         objects,
@@ -183,12 +219,18 @@ fn app_with(
         lockout: None,
     }
     .register(&mut registry);
+    let mut files = BTreeMap::from([(FILE, export_file(FILE, "Example", data))]);
+    for id in extra_files {
+        files.insert(id, export_file(id, "Library", empty_file_data()));
+    }
     BinfileCommands {
         source: Arc::new(Source {
             can_read,
-            file: export_file(data),
+            files,
             media,
             thumbnails,
+            libraries,
+            direct,
         }),
         storage: storage.clone(),
         public_uri: PUBLIC_URI.to_owned(),
@@ -204,11 +246,11 @@ fn app_with(
     }
 }
 
-fn export_file(data: Value) -> ExportFile {
+fn export_file(id: Uuid, name: &str, data: Value) -> ExportFile {
     ExportFile {
         entry: FileEntry {
-            id: FILE,
-            name: "Example".to_owned(),
+            id,
+            name: name.to_owned(),
             revn: 1,
             vern: Some(1),
             created_at_ms: NOW,
@@ -222,6 +264,13 @@ fn export_file(data: Value) -> ExportFile {
         },
         data,
     }
+}
+
+fn empty_file_data() -> Value {
+    Value::map([
+        (Value::kw("pages"), Value::vector([])),
+        (Value::kw("pages-index"), Value::map([])),
+    ])
 }
 
 fn file_data() -> Value {
@@ -322,7 +371,7 @@ fn file_params() -> Value {
 
 #[tokio::test]
 async fn export_binfile_answers_one_end_frame_with_the_archive_url() {
-    let harness = app(true, file_data());
+    let harness = app(Setup::new(file_data()));
     let cookie = login_cookie(&harness.router).await;
     let response = send(&harness.router, export_request(&cookie, file_params())).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -355,7 +404,9 @@ async fn export_binfile_answers_one_end_frame_with_the_archive_url() {
 
 #[tokio::test]
 async fn export_binfile_hides_files_the_profile_cannot_read() {
-    let harness = app(false, file_data());
+    let mut setup = Setup::new(file_data());
+    setup.can_read = false;
+    let harness = app(setup);
     let cookie = login_cookie(&harness.router).await;
     let response = send(&harness.router, export_request(&cookie, file_params())).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -368,17 +419,17 @@ async fn export_binfile_hides_files_the_profile_cannot_read() {
 }
 
 #[tokio::test]
-async fn export_binfile_rejects_unported_library_types() {
-    let harness = app(true, file_data());
+async fn export_binfile_rejects_merge_libraries() {
+    let harness = app(Setup::new(file_data()));
     let cookie = login_cookie(&harness.router).await;
     for params in [
         Value::map([
             (Value::kw("file-id"), Value::Uuid(FILE)),
-            (Value::kw("type"), Value::kw("include-libraries")),
+            (Value::kw("type"), Value::kw("merge-libraries")),
         ]),
         Value::map([
             (Value::kw("file-id"), Value::Uuid(FILE)),
-            (Value::kw("include-libraries"), Value::Bool(true)),
+            (Value::kw("embed-assets"), Value::Bool(true)),
         ]),
     ] {
         let response = send(&harness.router, export_request(&cookie, params)).await;
@@ -390,6 +441,91 @@ async fn export_binfile_rejects_unported_library_types() {
         );
     }
     assert!(harness.storage.puts.lock().expect("puts").is_empty());
+}
+
+fn library_row(id: Uuid, name: &str, is_indirect: bool) -> LibraryRow {
+    LibraryRow {
+        id,
+        features: Vec::new(),
+        project_id: PROJECT,
+        team_id: TEAM,
+        created_at_ms: NOW,
+        modified_at_ms: NOW,
+        deleted_at_ms: None,
+        name: name.to_owned(),
+        revn: 1,
+        vern: 1,
+        is_shared: true,
+        version: None,
+        synced_at_ms: None,
+        is_indirect,
+    }
+}
+
+#[tokio::test]
+async fn export_binfile_includes_libraries_and_their_relations() {
+    let library = Uuid::from_u128(11);
+    let mut setup = Setup::new(file_data());
+    setup.libraries = vec![library];
+    setup.extra_files = vec![library];
+    setup.direct = BTreeMap::from([
+        (FILE, vec![library_row(library, "Shared UI", false)]),
+        (library, Vec::new()),
+    ]);
+    let harness = app(setup);
+    let cookie = login_cookie(&harness.router).await;
+    let params = Value::map([
+        (Value::kw("file-id"), Value::Uuid(FILE)),
+        (Value::kw("type"), Value::kw("include-libraries")),
+    ]);
+    let response = send(&harness.router, export_request(&cookie, params)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let puts = harness.storage.puts.lock().expect("puts");
+    assert_eq!(puts.len(), 1);
+    let archive = String::from_utf8_lossy(&puts[0].0);
+    assert!(archive.contains(&format!("files/{FILE}.json")), "{archive}");
+    assert!(
+        archive.contains(&format!("files/{library}.json")),
+        "{archive}"
+    );
+    assert!(
+        archive.contains(&format!("\"relations\":[[\"{FILE}\",\"{library}\"]]")),
+        "{archive}"
+    );
+}
+
+#[tokio::test]
+async fn export_binfile_link_later_names_external_libraries() {
+    let library = Uuid::from_u128(11);
+    let mut setup = Setup::new(file_data());
+    setup.direct = BTreeMap::from([(FILE, vec![library_row(library, "Shared UI", false)])]);
+    let harness = app(setup);
+    let cookie = login_cookie(&harness.router).await;
+    let params = Value::map([
+        (Value::kw("file-id"), Value::Uuid(FILE)),
+        (Value::kw("type"), Value::kw("link-later")),
+    ]);
+    let response = send(&harness.router, export_request(&cookie, params)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let puts = harness.storage.puts.lock().expect("puts");
+    assert_eq!(puts.len(), 1);
+    let archive = String::from_utf8_lossy(&puts[0].0);
+    assert!(archive.contains(&format!("files/{FILE}.json")), "{archive}");
+    assert!(
+        !archive.contains(&format!("files/{library}.json")),
+        "{archive}"
+    );
+    assert!(
+        archive.contains("\"externalLibraries\":[{\"id\":\""),
+        "{archive}"
+    );
+    assert!(archive.contains("\"slug\":\"shared-ui\""), "{archive}");
+    assert!(
+        archive.contains(&format!("\"usedBy\":[\"{FILE}\"]")),
+        "{archive}"
+    );
 }
 
 fn media_row(thumbnail_id: Option<Uuid>) -> FileMediaObjectRow {
@@ -433,13 +569,11 @@ async fn export_binfile_writes_media_thumbnails_and_storage_objects() {
             },
         ),
     ]);
-    let harness = app_with(
-        true,
-        file_data_with_media(),
-        vec![media_row(Some(THUMB))],
-        thumbnails,
-        objects,
-    );
+    let mut setup = Setup::new(file_data_with_media());
+    setup.media = vec![media_row(Some(THUMB))];
+    setup.thumbnails = thumbnails;
+    setup.objects = objects;
+    let harness = app(setup);
     let cookie = login_cookie(&harness.router).await;
     let response = send(&harness.router, export_request(&cookie, file_params())).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -485,13 +619,9 @@ async fn export_binfile_writes_media_thumbnails_and_storage_objects() {
 
 #[tokio::test]
 async fn export_binfile_reports_a_missing_storage_object() {
-    let harness = app_with(
-        true,
-        file_data_with_media(),
-        vec![media_row(None)],
-        BTreeMap::new(),
-        BTreeMap::new(),
-    );
+    let mut setup = Setup::new(file_data_with_media());
+    setup.media = vec![media_row(None)];
+    let harness = app(setup);
     let cookie = login_cookie(&harness.router).await;
     let response = send(&harness.router, export_request(&cookie, file_params())).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);

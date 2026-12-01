@@ -84,6 +84,26 @@ pub struct ExternalLibrary {
     pub used_by: Vec<Uuid>,
 }
 
+/// `bfc/slugify-name`: lowercase, replace non-alphanumeric runs with `-`
+/// and strip the leading/trailing dashes.
+#[must_use]
+pub fn slugify_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for character in name.chars() {
+        if character.is_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.extend(character.to_lowercase());
+        } else {
+            pending_dash = true;
+        }
+    }
+    slug
+}
+
 /// Everything the caller tells the layout.
 #[derive(Debug, Clone)]
 pub struct LayoutOptions {
@@ -744,6 +764,14 @@ mod tests {
             manifest["externalLibraries"][0]["slug"],
             Json::from("shared")
         );
+    }
+
+    #[test]
+    fn slugs_follow_the_clojure_rule() {
+        assert_eq!(slugify_name("Shared UI"), "shared-ui");
+        assert_eq!(slugify_name("  Acme / Design  "), "acme-design");
+        assert_eq!(slugify_name("A--B"), "a-b");
+        assert_eq!(slugify_name("---"), "");
     }
 
     #[test]

@@ -22,7 +22,10 @@ use binfile::{
     export_entries, manifest_files, manifest_json, ExportFile, ExportType, LayoutOptions,
 };
 
-use super::files::{decode_realized_file, FileBlobStore, FileMediaObjectRow, FileStore};
+use super::files::{
+    decode_realized_file, FileBlobStore, FileMediaObjectRow, FileStore, LibraryRow,
+};
+use super::libraries::LibraryStore;
 use super::media_refs::collect_used_media;
 use super::zipfile::store_zip;
 use super::{authentication_required, cause, not_found, params_validation};
@@ -55,6 +58,12 @@ pub trait BinfileSource: Send + Sync {
     /// Active tagged object thumbnails, keyed by
     /// `<file>/<page>/<frame>/<tag>`.
     async fn thumbnails(&self, file_id: Uuid) -> Result<BTreeMap<String, Uuid>, Cause>;
+
+    /// `bfc/get-libraries`: every library reachable from the ids.
+    async fn libraries(&self, ids: &[Uuid]) -> Result<Vec<Uuid>, Cause>;
+
+    /// The direct library rows of one file, without indirect edges.
+    async fn direct_libraries(&self, file_id: Uuid) -> Result<Vec<LibraryRow>, Cause>;
 }
 
 /// The one storage write the command needs.
@@ -70,13 +79,22 @@ pub trait BinfileStorage: Send + Sync {
 /// Adapter over the file store and the storage blob reader.
 pub struct FileBinfileSource {
     store: Arc<dyn FileStore>,
+    libraries: Arc<dyn LibraryStore>,
     blobs: Option<Arc<dyn FileBlobStore>>,
 }
 
 impl FileBinfileSource {
     #[must_use]
-    pub fn new(store: Arc<dyn FileStore>, blobs: Option<Arc<dyn FileBlobStore>>) -> Self {
-        Self { store, blobs }
+    pub fn new(
+        store: Arc<dyn FileStore>,
+        libraries: Arc<dyn LibraryStore>,
+        blobs: Option<Arc<dyn FileBlobStore>>,
+    ) -> Self {
+        Self {
+            store,
+            libraries,
+            blobs,
+        }
     }
 }
 
@@ -122,6 +140,15 @@ impl BinfileSource for FileBinfileSource {
         self.store
             .file_object_thumbnails_by_tag(file_id, None)
             .await
+    }
+
+    async fn libraries(&self, ids: &[Uuid]) -> Result<Vec<Uuid>, Cause> {
+        self.libraries.library_dependencies(ids).await
+    }
+
+    async fn direct_libraries(&self, file_id: Uuid) -> Result<Vec<LibraryRow>, Cause> {
+        let rows = self.libraries.file_libraries(file_id).await?;
+        Ok(rows.into_iter().filter(|row| !row.is_indirect).collect())
     }
 }
 
@@ -178,36 +205,55 @@ fn export(
             .and_then(Value::as_uuid)
             .ok_or_else(params_validation)?;
         let export_type = export_type(&ctx)?;
-        if export_type != ExportType::DetachLibraries {
+        if export_type == ExportType::MergeLibraries {
             return Err(cause(
                 "restriction",
                 "export-type-not-implemented",
-                Some("only detach-libraries is ported"),
+                Some("merge-libraries is not ported"),
             ));
         }
         if !source.can_read(profile_id, file_id).await? {
             return Err(not_found());
         }
-        let Some(file) = source.load(file_id).await? else {
-            return Err(not_found());
+
+        let ids = export_ids(source.as_ref(), export_type, file_id).await?;
+        let mut files = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let Some(file) = source.load(*id).await? else {
+                return Err(not_found());
+            };
+            files.push(file);
+        }
+        let relations = if export_type == ExportType::IncludeLibraries {
+            export_relations(source.as_ref(), &ids).await?
+        } else {
+            Vec::new()
         };
-        let media_ids: Vec<Uuid> = collect_used_media(&file.data).into_iter().collect();
-        let media = source.media(&media_ids).await?;
-        let thumbnails = source.thumbnails(file_id).await?;
+        let external_libraries = if export_type == ExportType::LinkLater {
+            external_libraries(source.as_ref(), &ids, file_id).await?
+        } else {
+            Vec::new()
+        };
 
         let options = LayoutOptions {
             export_type,
             generated_by: format!("penpot/{version}"),
             referer: "penpot".to_owned(),
-            relations: Vec::new(),
-            external_libraries: Vec::new(),
+            relations,
+            external_libraries,
         };
-        let mut entries = export_entries(&file, &options).map_err(layout_error)?;
+        let mut entries = Vec::new();
         let mut storage_ids = BTreeSet::new();
-        append_media(&mut entries, &mut storage_ids, file_id, &media)?;
-        append_thumbnails(&mut entries, &mut storage_ids, file_id, &thumbnails)?;
-        let manifest = manifest_json(&manifest_files(std::slice::from_ref(&file)), &options)
-            .map_err(layout_error)?;
+        for file in &files {
+            let id = file.entry.id;
+            entries.extend(export_entries(file, &options).map_err(layout_error)?);
+            let media_ids: Vec<Uuid> = collect_used_media(&file.data).into_iter().collect();
+            let media = source.media(&media_ids).await?;
+            let thumbnails = source.thumbnails(id).await?;
+            append_media(&mut entries, &mut storage_ids, id, &media)?;
+            append_thumbnails(&mut entries, &mut storage_ids, id, &thumbnails)?;
+        }
+        let manifest = manifest_json(&manifest_files(&files), &options).map_err(layout_error)?;
         entries.push(("manifest.json".to_owned(), json_bytes(manifest)?));
         append_storage_objects(&mut entries, storage.as_ref(), storage_ids).await?;
 
@@ -222,6 +268,61 @@ fn export(
             Value::str(url),
         )]))
     })
+}
+
+async fn export_ids(
+    source: &dyn BinfileSource,
+    export_type: ExportType,
+    file_id: Uuid,
+) -> Result<Vec<Uuid>, Cause> {
+    let mut ids = vec![file_id];
+    if export_type == ExportType::IncludeLibraries {
+        for id in source.libraries(&[file_id]).await? {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+async fn export_relations(
+    source: &dyn BinfileSource,
+    ids: &[Uuid],
+) -> Result<Vec<binfile::Relation>, Cause> {
+    let mut relations = Vec::new();
+    for id in ids {
+        for row in source.direct_libraries(*id).await? {
+            if ids.contains(&row.id) {
+                relations.push((*id, row.id));
+            }
+        }
+    }
+    Ok(relations)
+}
+
+async fn external_libraries(
+    source: &dyn BinfileSource,
+    ids: &[Uuid],
+    file_id: Uuid,
+) -> Result<Vec<binfile::ExternalLibrary>, Cause> {
+    let mut libraries = Vec::new();
+    for row in source.direct_libraries(file_id).await? {
+        if ids.contains(&row.id) {
+            continue;
+        }
+        let slug = binfile::slugify_name(&row.name);
+        if slug.is_empty() {
+            continue;
+        }
+        libraries.push(binfile::ExternalLibrary {
+            id: row.id,
+            name: row.name,
+            slug,
+            used_by: vec![file_id],
+        });
+    }
+    Ok(libraries)
 }
 
 fn append_media(

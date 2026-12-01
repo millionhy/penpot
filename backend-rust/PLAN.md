@@ -1675,6 +1675,11 @@ M149 补齐导出载荷：用 `collect-used-media` 取媒体行写
 再把媒体与缩略图的 storage 对象逐个写成 `objects/<id>.json` 与
 `objects/<id><ext>`。缺对象直接回 `binfile-storage-object`。下一步补
 DTCG tokens 与 `tokens-status`，然后转向导入。
+M150 补了 `include-libraries` 与 `link-later`：前者递归展开库文件、
+多文件出条目并在 manifest 写直接库关系；后者只导出请求文件，manifest
+的 `externalLibraries` 带 id/name/slug 与 `usedBy`。`merge-libraries`
+仍回 `export-type-not-implemented`。下一步补 DTCG tokens 与
+`tokens-status`，再转向导入。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

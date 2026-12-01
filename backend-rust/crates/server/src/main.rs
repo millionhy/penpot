@@ -979,12 +979,13 @@ fn register_file_commands(
         .with_enabled_features(config::enabled_features(config.flags()))
         .register(registry);
     let library_store: Arc<dyn LibraryStore> = store.clone();
-    LibraryCommands::new(library_store, projects)
+    LibraryCommands::new(Arc::clone(&library_store), projects)
         .with_blob_store(Arc::clone(&blob_store))
         .register(registry);
     let binfile_source: Arc<dyn rpc::commands::binfile::BinfileSource> =
         Arc::new(rpc::commands::binfile::FileBinfileSource::new(
             store.clone(),
+            library_store,
             Some(Arc::clone(&blob_store)),
         ));
     BinfileCommands {

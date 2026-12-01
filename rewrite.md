@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.248 本轮（2026-12-01，第二百四十七批：backend-rust M150 库导出模式）
+
+- 目标：支持 `include-libraries` 与 `link-later`，只剩
+  `merge-libraries`。
+- include-libraries：`bfc/get-libraries` 递归展开多文件；每个文件各自
+  产出页面、图形、媒体与缩略图；manifest 的 `files` 带全部文件，
+  `relations` 由每个文件的有效直接库边组成，只保留导出集合内的边。
+- link-later：只导出请求文件，manifest 的 `externalLibraries` 列出直接
+  库的 id/name/slug 与 `usedBy`；slug 按 `bfc/slugify-name` 规则
+  （小写、非字母数字串变 `-`、去首尾），空 slug 丢弃。
+- 权限：仍只校验请求文件的读权限，库文件按既有链接关系读取。
+- 类型：`type` 与 legacy 布尔映射不变；`merge-libraries` 及
+  `embed-assets=true` 回 `restriction/export-type-not-implemented`。
+- 接线：`FileBinfileSource` 增 `Arc<dyn LibraryStore>`；
+  `BinfileSource` 增 `libraries`/`direct_libraries`；server 在
+  `LibraryCommands` 之后复用同一 store。
+- 测试：binfile 21 条（新增 slug 用例）；rpc binfile 7 条（多文件关系、
+  link-later 外部库）；workspace 1344 passed + 81 ignored；fmt 与
+  clippy 通过。
+- 已知偏差：`merge-libraries`（embed-assets）未做；DTCG tokens 与
+  `tokens-status` 仍未接；间接库边不写进 relations。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.247 本轮（2026-12-01，第二百四十六批：backend-rust M149 binfile 媒体与对象）
 
 - 目标：补齐 `export-binfile` 的媒体行、缩略图与存储对象原始字节。
