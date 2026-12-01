@@ -8,6 +8,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use blake2::{
+    digest::{consts::U32, Digest},
+    Blake2b,
+};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
@@ -84,6 +88,8 @@ pub struct StorageObjectPlan {
     pub content_type: String,
     pub size: i64,
     pub bucket: String,
+    /// `blake2b:<hex>` from the metadata document, when present.
+    pub hash: Option<String>,
 }
 
 /// A gap that stops the import before it writes anything.
@@ -110,6 +116,14 @@ pub enum ImportError {
         declared: i64,
         actual: u64,
     },
+    /// The metadata hash does not match the binary entry.
+    ObjectHashMismatch {
+        id: Uuid,
+        declared: String,
+        actual: String,
+    },
+    /// A storage object referenced by the plan has no stored id.
+    MissingStoredObject(Uuid),
 }
 
 impl From<ManifestError> for ImportError {
@@ -136,6 +150,17 @@ impl std::fmt::Display for ImportError {
                 formatter,
                 "storage object {id} declares {declared} bytes but has {actual}"
             ),
+            Self::ObjectHashMismatch {
+                id,
+                declared,
+                actual,
+            } => write!(
+                formatter,
+                "storage object {id} declares hash {declared} but has {actual}"
+            ),
+            Self::MissingStoredObject(id) => {
+                write!(formatter, "storage object {id} was not persisted")
+            }
         }
     }
 }
@@ -277,6 +302,7 @@ fn read_object(
     let content_type = doc_string(&object, &["contentType", "content-type"], &metadata_path)?;
     let size = doc_i64(&object, &["size"], &metadata_path)?;
     let bucket = doc_string(&object, &["bucket"], &metadata_path)?;
+    let hash = optional_doc_string(&object, &["hash"], &metadata_path)?;
 
     let extension = mtype_extension(content_type).unwrap_or("");
     let binary_path = format!("objects/{id}{extension}");
@@ -289,6 +315,16 @@ fn read_object(
             actual,
         });
     }
+    if let Some(declared) = hash {
+        let actual = object_hash(binary);
+        if declared != actual {
+            return Err(ImportError::ObjectHashMismatch {
+                id,
+                declared: declared.to_owned(),
+                actual,
+            });
+        }
+    }
 
     Ok(StorageObjectPlan {
         id,
@@ -297,7 +333,36 @@ fn read_object(
         content_type: content_type.to_owned(),
         size,
         bucket: bucket.to_owned(),
+        hash: hash.map(str::to_owned),
     })
+}
+
+/// `impl/calculate-hash`: `blake2b:` plus the hex BLAKE2b-256 digest.
+#[must_use]
+pub fn object_hash(bytes: &[u8]) -> String {
+    let mut hasher = Blake2b::<U32>::new();
+    hasher.update(bytes);
+    format!("blake2b:{}", hex::encode(hasher.finalize()))
+}
+
+/// Map archive object ids to the ids the storage layer returned.
+///
+/// # Errors
+///
+/// Returns [`ImportError::MissingStoredObject`] when the plan lists an
+/// object the uploader did not persist.
+pub fn object_remap(
+    plan: &ImportPlan,
+    stored: &BTreeMap<Uuid, Uuid>,
+) -> Result<BTreeMap<Uuid, Uuid>, ImportError> {
+    let mut remap = BTreeMap::new();
+    for object in &plan.objects {
+        let Some(id) = stored.get(&object.id) else {
+            return Err(ImportError::MissingStoredObject(object.id));
+        };
+        remap.insert(object.id, *id);
+    }
+    Ok(remap)
 }
 
 pub(crate) fn required<'a>(
@@ -415,6 +480,26 @@ fn optional_doc_uuid(
     Ok(None)
 }
 
+fn optional_doc_string<'a>(
+    object: &'a serde_json::Map<String, Json>,
+    keys: &[&'static str],
+    path: &str,
+) -> Result<Option<&'a str>, ImportError> {
+    for key in keys {
+        match object.get(*key) {
+            None | Some(Json::Null) => {}
+            Some(value) => {
+                let text = value.as_str().ok_or_else(|| ImportError::InvalidDocument {
+                    path: path.to_owned(),
+                    field: keys[0],
+                })?;
+                return Ok(Some(text));
+            }
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,7 +552,10 @@ mod tests {
                 "id": MEDIA,
                 "mediaId": MEDIA,
                 "thumbnailId": THUMB,
-                "name": "a.png"
+                "name": "a.png",
+                "width": 10,
+                "height": 20,
+                "mtype": "image/png"
             }),
         );
         insert(
@@ -539,7 +627,10 @@ mod tests {
         let mut media = serde_json::json!({
             "id": MEDIA,
             "mediaId": MEDIA,
-            "name": "a.png"
+            "name": "a.png",
+            "width": 10,
+            "height": 20,
+            "mtype": "image/png"
         });
         media["thumbnailId"] = Json::String(MEDIA.to_owned());
         insert(
@@ -635,6 +726,65 @@ mod tests {
         assert_eq!(
             plan_import(&entries),
             Err(ImportError::Json(format!("objects/{MEDIA}.json")))
+        );
+    }
+
+    #[test]
+    fn verifies_the_declared_object_hash() {
+        let mut entries = sample();
+        let hash = object_hash(b"png");
+        insert(
+            &mut entries,
+            format!("objects/{MEDIA}.json"),
+            serde_json::json!({
+                "id": MEDIA,
+                "size": 3,
+                "contentType": "image/png",
+                "bucket": "file-media-object",
+                "hash": hash
+            }),
+        );
+        let plan = plan_import(&entries).expect("plan");
+        assert_eq!(plan.objects[0].hash.as_deref(), Some(hash.as_str()));
+
+        let mut entries = sample();
+        insert(
+            &mut entries,
+            format!("objects/{MEDIA}.json"),
+            serde_json::json!({
+                "id": MEDIA,
+                "size": 3,
+                "contentType": "image/png",
+                "bucket": "file-media-object",
+                "hash": "blake2b:00"
+            }),
+        );
+        assert_eq!(
+            plan_import(&entries),
+            Err(ImportError::ObjectHashMismatch {
+                id: media_id(),
+                declared: String::from("blake2b:00"),
+                actual: object_hash(b"png"),
+            })
+        );
+    }
+
+    #[test]
+    fn remaps_every_stored_object() {
+        let plan = plan_import(&sample()).expect("plan");
+        let stored: BTreeMap<Uuid, Uuid> = plan
+            .objects
+            .iter()
+            .map(|object| (object.id, object.id))
+            .collect();
+        let remap = object_remap(&plan, &stored).expect("remap");
+        assert_eq!(remap.len(), 2);
+        assert_eq!(remap[&media_id()], media_id());
+
+        let missing = BTreeMap::new();
+        assert_eq!(
+            object_remap(&plan, &missing),
+            Err(ImportError::MissingStoredObject(media_id()))
         );
     }
 }

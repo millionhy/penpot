@@ -23,8 +23,8 @@ pub use archive::{
 pub use assemble::{assemble_file, assemble_import, ImportedFile, ImportedPage};
 pub use document::{DocumentError, FileDoc, PageDoc, DEFAULT_REVN};
 pub use import::{
-    plan_import, FilePlan, ImportError, ImportPlan, MediaDocument, StorageObjectPlan,
-    ThumbnailDocument,
+    object_hash, object_remap, plan_import, FilePlan, ImportError, ImportPlan, MediaDocument,
+    StorageObjectPlan, ThumbnailDocument,
 };
 pub use index::{
     index_archive, index_entries, ArchiveIndex, CategoryEntry, IndexedEntry, ObjectEntry,

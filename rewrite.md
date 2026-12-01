@@ -6031,6 +6031,23 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.257 本轮（2026-12-01，第二百五十六批：backend-rust M159 导入对象校验与 id 映射）
+
+- 目标：补齐 `v3.clj/import-storage-objects` 写库前的两道关：hash 校验与
+  存储对象 id 映射，为媒体与缩略图行提供最终 id。
+- 实现：`StorageObjectPlan` 增 `hash`；`read_object` 读 metadata 的 `hash`，
+  按 `impl/calculate-hash` 口径算 `blake2b:<hex>` 比对，不一致回
+  `ObjectHashMismatch`。新增 `object_remap`，要求 `ImportPlan` 里每个对象
+  都能在上传结果里找到，缺失回 `MissingStoredObject`。
+- 测试：2 条（声明 hash 命中与不命中、映射齐全与缺失）；
+  `cargo test -p binfile` 74 passed；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：上传本身（去重、pending→valid）仍由 storage 层执行，本批只
+  定映射契约；元数据缺 hash 时不计算比对，与 Clojure 一致。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.256 本轮（2026-12-01，第二百五十五批：backend-rust M158 文件数据组装）
 
 - 目标：把导入预检带出的文档拼成 `v3.clj/read-file-data` 的中间结果，

@@ -552,6 +552,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   颜色、字体排版、组件、tokens 与 plugin-data 拼成 `ImportedFile`；
   页面按 index 排序并挂上 objects，id 与归档路径不一致的文档跳过。
   单测 4 条。
+- M159 已有：导入对象校验与 id 映射。`StorageObjectPlan` 带声明 hash，
+  `read_object` 按 `blake2b:<hex>` 核对内容；`object_remap` 把归档对象
+  id 映射到上传后的 id，缺失时报错。单测 2 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

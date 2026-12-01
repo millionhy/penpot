@@ -9,8 +9,10 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+blake2.workspace = true
 chrono.workspace = true
 flate2.workspace = true
+hex.workspace = true
 serde_json.workspace = true
 transit = { path = "../transit" }
 uuid.workspace = true
