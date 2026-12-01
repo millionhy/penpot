@@ -49,6 +49,7 @@ pub mod auth;
 pub mod binfile_import;
 pub mod commands;
 mod context;
+pub mod file_update;
 pub mod media;
 pub mod notify;
 pub mod params;

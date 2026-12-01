@@ -11,6 +11,7 @@ publish.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 binfile = { path = "../binfile" }
+changes = { path = "../changes" }
 chrono.workspace = true
 db = { path = "../db" }
 errors = { path = "../errors" }

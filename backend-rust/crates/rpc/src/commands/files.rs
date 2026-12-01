@@ -3413,7 +3413,12 @@ pub(crate) fn permission_map(flags: RoleFlags) -> Value {
 }
 
 /// Decode one `app.util.blob` payload for the supported backends.
-pub(crate) async fn decode_file_blob(
+///
+/// # Errors
+///
+/// A `restriction`/`internal` cause when the storage-backed blob cannot be
+/// resolved, or a decode error for a malformed blob.
+pub async fn decode_file_blob(
     backend: FileDataBackend,
     data: Option<&[u8]>,
     storage_ref_id: Option<&str>,
