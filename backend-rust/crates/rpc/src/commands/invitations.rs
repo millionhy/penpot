@@ -10,7 +10,6 @@
 //! * the organization / Nitrate branch and its long-lived tokens;
 //! * team access requests (the auto-join path of `create-team-invitations`);
 //! * quotes, audit events and broadcasts;
-//! * `create-team-with-invitations`, which the Next shell does not call;
 //! * the `email-verification`-disabled shortcut that adds an existing
 //!   profile to the team without the mail round trip (the flag is on by
 //!   default, and the server has no team-add path to reuse here);
@@ -36,7 +35,7 @@ use uuid::Uuid;
 
 use crate::auth::Clock;
 use crate::commands::projects::RoleFlags;
-use crate::commands::teams::TeamRole;
+use crate::commands::teams::{created_team_map, team_name, CreatedTeam, TeamRole};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -153,9 +152,24 @@ pub trait InvitationStore: Send + Sync {
     ) -> Result<StoredInvitation, Cause>;
 }
 
+/// The team creation `create-team-with-invitations` needs. Kept apart from
+/// [`crate::commands::teams::TeamStore`] so this module depends on one write.
+#[async_trait]
+pub trait TeamCreationStore: Send + Sync {
+    async fn create_team(
+        &self,
+        profile_id: Uuid,
+        name: &str,
+        features: &[String],
+        is_default: bool,
+        now_ms: i64,
+    ) -> Result<CreatedTeam, Cause>;
+}
+
 /// Registers the M29 invitation commands.
 pub struct InvitationCommands {
     pub store: Arc<dyn InvitationStore>,
+    teams: Arc<dyn TeamCreationStore>,
     token: session::Token,
     public_uri: String,
     /// Task queue of `sendmail`, already carrying the tenant prefix.
@@ -167,12 +181,14 @@ impl InvitationCommands {
     #[must_use]
     pub fn new(
         store: Arc<dyn InvitationStore>,
+        teams: Arc<dyn TeamCreationStore>,
         token: session::Token,
         public_uri: &str,
         tenant: &str,
     ) -> Self {
         Self {
             store,
+            teams,
             // `app.tokens/generate` passes no header, so invitation tokens
             // carry only `alg`/`enc`; the auth resolver never sees them.
             token: token.without_header(),
@@ -233,6 +249,32 @@ impl InvitationCommands {
                 ParamSpec::required("email", ParamKind::Email),
             ])),
         );
+
+        let store = Arc::clone(&self.store);
+        let teams = Arc::clone(&self.teams);
+        let token = self.token.clone();
+        let public_uri = self.public_uri.clone();
+        let queue = self.queue.clone();
+        let clock = Arc::clone(&self.clock);
+        registry.register(
+            Command::new("create-team-with-invitations", move |ctx| {
+                create_team_with_invitations(
+                    Arc::clone(&teams),
+                    Arc::clone(&store),
+                    token.clone(),
+                    public_uri.clone(),
+                    queue.clone(),
+                    Arc::clone(&clock),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("name", ParamKind::Str),
+                ParamSpec::optional("features", ParamKind::Set(Box::new(ParamKind::Str))),
+                ParamSpec::required("emails", ParamKind::Set(Box::new(ParamKind::Email))),
+                ParamSpec::required("role", ParamKind::Keyword),
+            ])),
+        );
     }
 }
 
@@ -286,6 +328,70 @@ fn create_team_invitations(
     })
 }
 
+/// `create-team-with-invitations`: create the team, then run the same
+/// invitation pipeline as `create-team-invitations`. The team transaction in
+/// Clojure also covers the invitations; here the team is created first and a
+/// later failure leaves it in place.
+fn create_team_with_invitations(
+    teams: Arc<dyn TeamCreationStore>,
+    invitations: Arc<dyn InvitationStore>,
+    token: session::Token,
+    public_uri: String,
+    queue: String,
+    clock: Clock,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let name = team_name(&ctx, "name")?;
+        let features = string_values(&ctx, "features").unwrap_or_default();
+        let Some(raw_emails) = string_values(&ctx, "emails") else {
+            return Err(params_validation());
+        };
+        let role = TeamRole::from_value(ctx.param("role")).ok_or_else(params_validation)?;
+        let emails: BTreeSet<String> = raw_emails.iter().map(|email| clean_email(email)).collect();
+        if emails.len() > MAX_INVITATIONS {
+            return Err(max_invitations());
+        }
+        // Clojure's command transaction would roll the team back; checking the
+        // inviter first avoids leaving an orphan team here.
+        let inviter = load_inviter(invitations.as_ref(), profile_id).await?;
+        let now_ms = (clock)();
+        let created = teams
+            .create_team(profile_id, &name, &features, false, now_ms)
+            .await?;
+        let invite_team = InviteTeam {
+            id: created.id,
+            name: created.name.clone(),
+        };
+        let pairs: Vec<InvitationPair> = emails
+            .into_iter()
+            .map(|email| InvitationPair { email, role })
+            .collect();
+        let pending = pending_invitations(invitations.as_ref(), created.id, pairs).await?;
+        let batch = Batch::new(
+            &token,
+            &inviter,
+            &invite_team,
+            &public_uri,
+            &queue,
+            created.id,
+            profile_id,
+            now_ms,
+        )?;
+        store_batch(invitations.as_ref(), &batch, pending).await?;
+        Ok(CommandResult::ok(created_team_map(&created)))
+    })
+}
+
+fn max_invitations() -> Cause {
+    cause(
+        "validation",
+        "max-invitations-by-request",
+        Some("the maximum of invitation on single request is reached"),
+    )
+}
+
 /// The caller's permission checks of `create-team-invitations`.
 async fn authorize(
     store: &dyn InvitationStore,
@@ -303,11 +409,7 @@ async fn authorize(
         return Err(validation("cant-promote-to-owner"));
     }
     if pairs.len() > MAX_INVITATIONS {
-        return Err(cause(
-            "validation",
-            "max-invitations-by-request",
-            Some("the maximum of invitation on single request is reached"),
-        ));
+        return Err(max_invitations());
     }
     Ok(())
 }

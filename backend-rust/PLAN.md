@@ -1543,8 +1543,11 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 `get-leave-organization-summary`：读组织摘要与请求者团队，校验默认团队，
 按 owner 与成员数分出可删、可转、可退团队；再用团队文件数把有文件的
 候选与默认团队改为脱离，回转移候选成员（不含请求者）、入组时间与组织
-人数；新增 `organization_summary` 与三条团队读。下一步转向
-`create-team-with-invitations`；
+人数；新增 `organization_summary` 与三条团队读。M117 补了
+`create-team-with-invitations`：清理去重邮箱、检查 25 条上限与邀请者
+静音状态，建团队后复用邀请流水线写行、签令牌并入队邮件，回团队对象；
+新增 `TeamCreationStore` 窄接口。下一步转向 `leave-organization` 与
+`remove-team-from-organization`；
 `check-nitrate-sso` 需要 OIDC 发现与会话 SSO 状态，留到之后；`update-file`
 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile 约束。
 

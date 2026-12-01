@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
+use rpc::commands::invitations::TeamCreationStore;
 use rpc::commands::nitrate::{NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore};
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
@@ -872,5 +873,19 @@ impl NitrateTeamStore for PgTeamStore {
                 })
             })
             .collect()
+    }
+}
+
+#[async_trait]
+impl TeamCreationStore for PgTeamStore {
+    async fn create_team(
+        &self,
+        profile_id: Uuid,
+        name: &str,
+        features: &[String],
+        is_default: bool,
+        now_ms: i64,
+    ) -> Result<CreatedTeam, Cause> {
+        <Self as TeamStore>::create_team(self, profile_id, name, features, is_default, now_ms).await
     }
 }

@@ -12,11 +12,11 @@ use rpc::commands::auth::{
 };
 use rpc::commands::invitations::{
     EmailReports, InvitationCommands, InvitationDetails, InvitationStore, InviteTeam,
-    InviteeProfile, InviterProfile, NewInvitation, StoredInvitation, IDENTITY_LIFETIME_MS,
-    INVITATION_LIFETIME_MS,
+    InviteeProfile, InviterProfile, NewInvitation, StoredInvitation, TeamCreationStore,
+    IDENTITY_LIFETIME_MS, INVITATION_LIFETIME_MS,
 };
 use rpc::commands::projects::RoleFlags;
-use rpc::commands::teams::TeamRole;
+use rpc::commands::teams::{CreatedTeam, TeamRole};
 use rpc::errors::Cause;
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
@@ -35,6 +35,7 @@ const PROFILE: Uuid = Uuid::from_u128(1);
 const SESSION: Uuid = Uuid::from_u128(2);
 const TEAM: Uuid = Uuid::from_u128(3);
 const MEMBER: Uuid = Uuid::from_u128(4);
+const NEW_TEAM: Uuid = Uuid::from_u128(5);
 
 fn flags(is_owner: bool, is_admin: bool, can_edit: bool) -> RoleFlags {
     RoleFlags {
@@ -174,12 +175,12 @@ impl InvitationStore for Store {
         team_id: Uuid,
         email: &str,
     ) -> Result<Option<InvitationDetails>, Cause> {
-        assert_eq!(team_id, TEAM);
+        assert!(team_id == TEAM || team_id == NEW_TEAM);
         Ok(self.existing.get(email).cloned())
     }
 
     async fn member_emails(&self, team_id: Uuid) -> Result<BTreeSet<String>, Cause> {
-        assert_eq!(team_id, TEAM);
+        assert!(team_id == TEAM || team_id == NEW_TEAM);
         Ok(self.members.clone())
     }
 
@@ -195,7 +196,7 @@ impl InvitationStore for Store {
         invitation: NewInvitation,
         _queue: &str,
     ) -> Result<StoredInvitation, Cause> {
-        assert_eq!(invitation.team_id, TEAM);
+        assert!(invitation.team_id == TEAM || invitation.team_id == NEW_TEAM);
         assert_eq!(invitation.valid_until_ms, NOW + INVITATION_LIFETIME_MS);
         self.calls.lock().expect("calls").push(Call::Upsert {
             email: invitation.email,
@@ -203,6 +204,54 @@ impl InvitationStore for Store {
             mails: invitation.mail.is_some(),
         });
         Ok(StoredInvitation { recent: false })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CreatedTeamCall {
+    name: String,
+    features: Vec<String>,
+    is_default: bool,
+    now_ms: i64,
+}
+
+#[derive(Default)]
+struct NewTeams {
+    calls: Mutex<Vec<CreatedTeamCall>>,
+}
+
+impl NewTeams {
+    fn calls(&self) -> Vec<CreatedTeamCall> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl TeamCreationStore for NewTeams {
+    async fn create_team(
+        &self,
+        _profile_id: Uuid,
+        name: &str,
+        features: &[String],
+        is_default: bool,
+        now_ms: i64,
+    ) -> Result<CreatedTeam, Cause> {
+        self.calls.lock().expect("calls").push(CreatedTeamCall {
+            name: name.to_owned(),
+            features: features.to_vec(),
+            is_default,
+            now_ms,
+        });
+        Ok(CreatedTeam {
+            id: NEW_TEAM,
+            name: name.to_owned(),
+            is_default,
+            features: features.to_vec(),
+            photo_id: None,
+            created_at_ms: now_ms,
+            modified_at_ms: now_ms,
+            default_project_id: Uuid::from_u128(6),
+        })
     }
 }
 
@@ -229,6 +278,10 @@ fn profile() -> AuthProfile {
 }
 
 fn app(store: Store) -> Router {
+    app_with_teams(store, Arc::new(NewTeams::default()))
+}
+
+fn app_with_teams(store: Store, teams: Arc<NewTeams>) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -244,6 +297,7 @@ fn app(store: Store) -> Router {
 
     InvitationCommands::new(
         Arc::new(store) as Arc<dyn InvitationStore>,
+        teams as Arc<dyn TeamCreationStore>,
         token.clone(),
         PUBLIC_URI,
         TENANT,
@@ -820,4 +874,148 @@ async fn the_token_command_requires_authentication() {
         "authentication-required",
     )
     .await;
+}
+
+fn new_team_request(emails: &[&str], role: &str) -> Value {
+    new_team_request_named("Studio", emails, role)
+}
+
+fn new_team_request_named(name: &str, emails: &[&str], role: &str) -> Value {
+    Value::map([
+        (Value::kw("name"), Value::str(name)),
+        (
+            Value::kw("features"),
+            Value::Set(["design".to_owned()].into_iter().map(Value::str).collect()),
+        ),
+        (
+            Value::kw("emails"),
+            Value::Set(emails.iter().map(|email| Value::str(*email)).collect()),
+        ),
+        (Value::kw("role"), Value::kw(role)),
+    ])
+}
+
+#[tokio::test]
+async fn create_team_with_invitations_creates_the_team_and_rows() {
+    let store = Store::owner();
+    let teams = Arc::new(NewTeams::default());
+    let router = app_with_teams(store.clone(), Arc::clone(&teams));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request(
+                &["A@Example.com", " a@example.com ", "b@example.com"],
+                "editor",
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("id"), Some(&Value::Uuid(NEW_TEAM)));
+    assert_eq!(data.get_kw("name").and_then(Value::as_str), Some("Studio"));
+    assert_eq!(data.get_kw("is-default"), Some(&Value::Bool(false)));
+    assert_eq!(
+        data.get_kw("default-project-id"),
+        Some(&Value::Uuid(Uuid::from_u128(6)))
+    );
+    assert_eq!(
+        data.get_kw("features").and_then(Value::items),
+        Some(vec![&Value::str("design")])
+    );
+
+    assert_eq!(
+        store.calls(),
+        vec![
+            Call::Upsert {
+                email: "a@example.com".to_owned(),
+                role: TeamRole::Editor,
+                mails: true,
+            },
+            Call::Upsert {
+                email: "b@example.com".to_owned(),
+                role: TeamRole::Editor,
+                mails: true,
+            },
+        ]
+    );
+    let calls = teams.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "Studio");
+    assert_eq!(calls[0].features, vec!["design".to_owned()]);
+    assert!(!calls[0].is_default);
+    assert_eq!(calls[0].now_ms, NOW);
+}
+
+#[tokio::test]
+async fn create_team_with_invitations_rejects_too_many_emails() {
+    let store = Store::owner();
+    let teams = Arc::new(NewTeams::default());
+    let router = app_with_teams(store.clone(), Arc::clone(&teams));
+    let cookie = login_cookie(&router).await;
+    let emails: Vec<String> = (0..26)
+        .map(|index| format!("user{index}@example.com"))
+        .collect();
+    let refs: Vec<&str> = emails.iter().map(String::as_str).collect();
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request(&refs, "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "max-invitations-by-request",
+    )
+    .await;
+    assert!(teams.calls().is_empty());
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_team_with_invitations_rejects_a_muted_inviter() {
+    let mut store = Store::owner();
+    store.inviter = Some(InviterProfile {
+        id: PROFILE,
+        fullname: "Ana Perez".to_owned(),
+        is_muted: true,
+    });
+    let teams = Arc::new(NewTeams::default());
+    let router = app_with_teams(store, Arc::clone(&teams));
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request(&["member@example.com"], "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "member-is-muted",
+    )
+    .await;
+    assert!(teams.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_team_with_invitations_rejects_a_bad_name() {
+    let store = Store::owner();
+    let teams = Arc::new(NewTeams::default());
+    let router = app_with_teams(store, Arc::clone(&teams));
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request_named("Studio/Design", &["member@example.com"], "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "params-validation",
+    )
+    .await;
+    assert!(teams.calls().is_empty());
 }

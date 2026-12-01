@@ -1032,7 +1032,7 @@ fn string_set(ctx: &CommandContext, name: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn team_name(ctx: &CommandContext, name: &str) -> Result<String, Cause> {
+pub(crate) fn team_name(ctx: &CommandContext, name: &str) -> Result<String, Cause> {
     let Some(raw) = ctx.param(name).and_then(Value::as_str) else {
         return Err(params_validation());
     };
@@ -1124,7 +1124,7 @@ fn team_invitation_map(row: &TeamInvitationRow) -> Value {
     ])
 }
 
-fn created_team_map(team: &CreatedTeam) -> Value {
+pub(crate) fn created_team_map(team: &CreatedTeam) -> Value {
     Value::map([
         (Value::kw("id"), Value::Uuid(team.id)),
         (Value::kw("name"), Value::str(team.name.clone())),

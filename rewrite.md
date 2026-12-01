@@ -6031,6 +6031,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.215 本轮（2026-12-01，第二百一十四批：backend-rust M117 建团队并邀请）
+
+- 目标：补 `create-team-with-invitations`，一次创建团队并向邮箱列表发
+  邀请。
+- 参数：`name`、可选 `features`、必填 `emails` 集合与必填 `role`；
+  参数 schema 封闭，未知字段（包括 `id`）回 `params-validation`。
+- 行为：先按 `profile/clean-email` 清理并去重邮箱，超过 25 个直接回
+  `max-invitations-by-request`；确认邀请者未静音后调用
+  `TeamStore::create_team`（团队、owner 关系、`Drafts` 项目与项目
+  owner 同事务）。随后复用 `create-team-invitations` 的流水线：过滤已有
+  成员与重复地址，检查受邀者静音、退信与投诉，签发邀请令牌，把邀请行与
+  `sendmail` 任务写在同一事务。结果回创建出的团队对象。
+- 公共件：邀请模块新增窄 trait `TeamCreationStore`，`PgTeamStore` 实现
+  并转发 `TeamStore::create_team`；服务器把 `PgTeamStore` 注入
+  `InvitationCommands`；`team_name` 与 `created_team_map` 提升为 crate
+  内可复用。
+- 测试：邀请路由 22 条（新增 4 条：建团队并写两行邀请、超 25 个邮箱、
+  静音邀请者、非法团队名）；workspace 1153 passed + 76 ignored；fmt 与
+  clippy（all targets，`-D warnings`）通过。
+- 已知偏差：quotes、audit、broadcast 与客户端 feature 白名单未接；
+  Clojure 整条命令一个事务，Rust 的团队与每行邀请各自事务，后续失败会
+  留下团队和已写入的邀请；未跑真实 Nitrate 与邮件投递。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.214 本轮（2026-12-01，第二百一十三批：backend-rust M116 离开组织摘要）
 
 - 目标：补 `get-leave-organization-summary`，在成员离开组织前给出团队

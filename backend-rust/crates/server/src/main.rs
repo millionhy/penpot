@@ -329,6 +329,7 @@ fn register_invitation_commands(
 ) {
     InvitationCommands::new(
         Arc::new(PgInvitationStore::new(database.clone())),
+        Arc::new(PgTeamStore::new(database.clone())),
         token,
         config.public_uri(),
         config.tenant(),
