@@ -3924,10 +3924,7 @@ mod tests {
         assert_eq!(etag_migrations(), expected);
         assert_eq!(etag_migrations(), etag_migrations());
         assert_ne!(etag_migrations(), "backend-rust-file-migrations-v1");
-        assert_eq!(
-            super::super::file_create::AVAILABLE_MIGRATIONS.len(),
-            86
-        );
+        assert_eq!(super::super::file_create::AVAILABLE_MIGRATIONS.len(), 86);
     }
 
     #[tokio::test]
