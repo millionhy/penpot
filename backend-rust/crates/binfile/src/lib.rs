@@ -6,6 +6,7 @@
 //! This crate turns those values into the JSON documents the archive carries.
 
 pub mod archive;
+pub mod index;
 pub mod json;
 pub mod layout;
 pub mod media;
@@ -13,6 +14,10 @@ pub mod media;
 pub use archive::{
     read_archive, ArchiveError, ArchiveLimits, DEFAULT_MAX_BINARY_ENTRY_SIZE,
     DEFAULT_MAX_TEXT_ENTRY_SIZE, DEFAULT_MAX_TEXT_TOTAL_SIZE, DEFAULT_MAX_ZIP_ENTRIES,
+};
+pub use index::{
+    index_archive, index_entries, ArchiveIndex, CategoryEntry, IndexedEntry, ObjectEntry,
+    PageEntry, ShapeEntry, ThumbnailEntry,
 };
 pub use json::{camel_key, to_json, JsonError};
 pub use layout::{

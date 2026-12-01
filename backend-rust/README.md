@@ -525,6 +525,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   CRC-32、解压后大小与名称一致性；拒绝 ZIP64、加密、未知压缩、重复名
   与路径穿越。限额默认 100MiB/单条二进制、20MiB/单条 JSON、
   200MiB/JSON 累计、500,000 条。单测 12 条。
+- M152 已有：v3 归档索引。`crates/binfile::index` 单遍分类 objects、
+  tokens、tokens-status、thumbnails、pages、shapes 与
+  media/colors/components/typographies，未知路径忽略；file/page 键用
+  `Uuid`，BTreeMap 保序。单测 5 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

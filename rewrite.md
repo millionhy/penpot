@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.250 本轮（2026-12-01，第二百四十九批：backend-rust M152 归档索引）
+
+- 目标：导入侧第二步。把 M151 读出的条目按 `app.binfile.v3/index-entry-name`
+  的规则一次分类，让导入器按文件与页面取文档，不再反复扫全包。
+- 规则：`objects/<id>.json`；`files/<file>/tokens.json` 与
+  `tokens-status.json`；`files/<file>/thumbnails/<tag>/<page>/<frame>.json`；
+  `files/<file>/pages/<page>.json` 与
+  `files/<file>/pages/<page>/<shape>.json`；
+  `files/<file>/<media|colors|components|typographies>/<id>.json`。
+  后缀按字面 `.json` 匹配，未知路径忽略。
+- 类型：`ArchiveIndex` 的 file/page 键用 `Uuid`，集合用 `BTreeMap` 保证
+  顺序；同一文件重复的 tokens 文档保留在向量里，与 Clojure 的
+  `conj-vec` 一致。
+- 边界：`files/<id>.json`、`plugin-data.json` 与 `objects/<id><ext>`
+  二进制不进索引，和 JVM 的索引范围一致；非法 UUID 段直接忽略
+  （Clojure 会落到 nil 键，同样不可用）。
+- 测试：5 条（十种已知路径、重复文档、未知路径与前缀陷阱、非法 UUID、
+  `index_archive` 读 map 键）；`cargo test -p binfile` 38 passed；
+  fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：路径段大小写不归一；索引只存路径，不复制内容；导入器未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.249 本轮（2026-12-01，第二百四十八批：backend-rust M151 ZIP 读取器）
 
 - 目标：导入侧第一步。JVM 导出的 v3 归档由
