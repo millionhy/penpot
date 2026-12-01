@@ -19,7 +19,7 @@
 //! `ObjectsMap`) so an objects map stays an objects map.
 
 use errors::Cause;
-use transit::{Map, Set, Value};
+use transit::{Map, PathData, Set, Value};
 use uuid::Uuid;
 
 use crate::commands::cause;
@@ -54,11 +54,13 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-67",
     "0001-remove-tokens-from-groups",
     "0002-normalize-bool-content-v2",
+    "0003-convert-path-content-v2",
     "0005-deprecate-image-type",
     "0006-fix-old-texts-fills",
     "0008-fix-library-colors-v4",
     "0009-clean-library-colors",
     "0011-fix-invalid-text-touched-flags",
+    "0012-fix-position-data",
     "0013-fix-component-path",
     "0013-clear-invalid-strokes-and-fills",
     "0014-clear-components-nil-objects",
@@ -252,12 +254,14 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         "0002-normalize-bool-content-v2" => {
             update_containers(data, |shape| Ok(normalize_bool_content(shape)))
         }
+        "0003-convert-path-content-v2" => update_containers(data, convert_path_content),
         "0005-deprecate-image-type" => {
             update_containers(data, |shape| Ok(deprecate_image_type(shape)))
         }
         "0011-fix-invalid-text-touched-flags" => {
             update_containers(data, |shape| Ok(fix_text_touched_flags(shape)))
         }
+        "0012-fix-position-data" => update_containers(data, |shape| Ok(fix_position_data(shape))),
         "0013-fix-component-path" => {
             let Some(components) = data.get_kw("components").cloned() else {
                 return Ok(());
@@ -339,9 +343,285 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
 
 fn migration_features(id: &str) -> &'static [&'static str] {
     match id {
+        "0003-convert-path-content-v2" => &["fdata/path-data"],
         "0021-fix-shape-svg-attrs" | "legacy-32" => &["fdata/shape-data-type"],
         _ => &[],
     }
+}
+
+/// 0003: old path and bool content is a segment vector, not packed path data.
+fn convert_path_content(shape: &Value) -> Result<Value, Cause> {
+    let kind = shape.get_kw("type").and_then(Value::as_keyword);
+    if !matches!(kind, Some("bool" | "path")) {
+        return Ok(shape.clone());
+    }
+
+    let content = match shape.get_kw("content") {
+        Some(Value::PathData(_)) => return Ok(shape.clone()),
+        None | Some(Value::Nil) => Value::PathData(PathData::from_bytes(Vec::new())),
+        Some(content) => Value::PathData(pack_path_segments(content)?),
+    };
+
+    let mut out = shape.clone();
+    set_key(&mut out, "content", content);
+    Ok(out)
+}
+
+fn pack_path_segments(content: &Value) -> Result<PathData, Cause> {
+    let (Value::List(items) | Value::Array(items)) = content else {
+        return Err(invalid_path_content("content is not a segment vector"));
+    };
+
+    let mut bytes = Vec::with_capacity(items.len() * PathData::SEGMENT_U8_SIZE);
+    for item in items {
+        let map = item
+            .as_map()
+            .ok_or_else(|| invalid_path_content("a path segment is not a map"))?;
+        let command = map
+            .get_kw("command")
+            .and_then(path_command)
+            .ok_or_else(|| invalid_path_content("a path segment has no valid command"))?;
+
+        let mut segment = [0_u8; PathData::SEGMENT_U8_SIZE];
+        let code = match command {
+            "move-to" => 1_i16,
+            "line-to" => 2,
+            "curve-to" => 3,
+            "close-path" => 4,
+            _ => {
+                return Err(invalid_path_content(
+                    "a path segment has an unknown command",
+                ))
+            }
+        };
+        segment[0..2].copy_from_slice(&code.to_le_bytes());
+
+        match command {
+            "move-to" | "line-to" => {
+                let params = map
+                    .get_kw("params")
+                    .and_then(Value::as_map)
+                    .ok_or_else(|| invalid_path_content("a path segment has no params"))?;
+                let (x, y) = path_xy(params)?;
+                write_path_float(&mut segment, 20, x);
+                write_path_float(&mut segment, 24, y);
+            }
+            "curve-to" => {
+                let params = map
+                    .get_kw("params")
+                    .and_then(Value::as_map)
+                    .ok_or_else(|| invalid_path_content("a curve segment has no params"))?;
+                let (x, y) = path_xy(params)?;
+                let c1x = optional_path_number(params, "c1x")?.unwrap_or(x);
+                let c1y = optional_path_number(params, "c1y")?.unwrap_or(y);
+                let c2x = optional_path_number(params, "c2x")?.unwrap_or(x);
+                let c2y = optional_path_number(params, "c2y")?.unwrap_or(y);
+                write_path_float(&mut segment, 4, c1x);
+                write_path_float(&mut segment, 8, c1y);
+                write_path_float(&mut segment, 12, c2x);
+                write_path_float(&mut segment, 16, c2y);
+                write_path_float(&mut segment, 20, x);
+                write_path_float(&mut segment, 24, y);
+            }
+            "close-path" => {}
+            _ => unreachable!("the command was checked above"),
+        }
+        bytes.extend_from_slice(&segment);
+    }
+    Ok(PathData::from_bytes(bytes))
+}
+
+fn path_command(value: &Value) -> Option<&str> {
+    let command = match value {
+        Value::Keyword(command) | Value::Str(command) => command.as_str(),
+        _ => return None,
+    };
+    Some(match command {
+        "moveTo" => "move-to",
+        "lineTo" => "line-to",
+        "curveTo" => "curve-to",
+        "closePath" => "close-path",
+        other => other,
+    })
+}
+
+fn path_xy(params: &Map) -> Result<(f64, f64), Cause> {
+    let x = required_path_number(params, "x")?;
+    let y = required_path_number(params, "y")?;
+    Ok((x, y))
+}
+
+fn required_path_number(map: &Map, key: &str) -> Result<f64, Cause> {
+    optional_path_number(map, key)?
+        .ok_or_else(|| invalid_path_content("a path coordinate is missing"))
+}
+
+fn optional_path_number(map: &Map, key: &str) -> Result<Option<f64>, Cause> {
+    match map.get_kw(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| invalid_path_content("a path coordinate is not a number")),
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "PathData stores coordinates as float32"
+)]
+fn write_path_float(segment: &mut [u8], offset: usize, value: f64) {
+    let value = value.clamp(
+        f64::from(PathData::MIN_SAFE_COORD),
+        f64::from(PathData::MAX_SAFE_COORD),
+    );
+    segment[offset..offset + 4].copy_from_slice(&(value as f32).to_le_bytes());
+}
+
+fn invalid_path_content(hint: &str) -> Cause {
+    cause(
+        "internal",
+        "file-migration-invalid-path-content",
+        Some(hint),
+    )
+}
+
+/// 0012: text position data came through JSON, so its typed leaves can still
+/// be strings.
+fn fix_position_data(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let Some(position) = shape.get_kw("position-data").cloned() else {
+        return shape.clone();
+    };
+    let mut out = shape.clone();
+    set_key(&mut out, "position-data", decode_position_data(&position));
+    out
+}
+
+fn decode_position_data(value: &Value) -> Value {
+    map_sequence(value, decode_position_entry).unwrap_or_else(|| value.clone())
+}
+
+fn decode_position_entry(entry: &Value) -> Value {
+    let mut out = entry.clone();
+    for key in ["x", "y", "width", "height"] {
+        update_key(&mut out, key, decode_json_number);
+    }
+    update_key(&mut out, "fills", decode_json_fills);
+    update_key(&mut out, "rtl", decode_json_boolean);
+    out
+}
+
+fn decode_json_fills(value: &Value) -> Value {
+    map_sequence(value, decode_json_fill).unwrap_or_else(|| value.clone())
+}
+
+fn decode_json_fill(fill: &Value) -> Value {
+    let mut out = fill.clone();
+    update_key(&mut out, "fill-opacity", decode_json_number);
+    for key in ["fill-color-ref-id", "fill-color-ref-file"] {
+        update_key(&mut out, key, decode_json_uuid);
+    }
+    update_key(&mut out, "fill-color-gradient", decode_json_gradient);
+    update_key(&mut out, "fill-image", decode_json_image);
+    out
+}
+
+fn decode_json_gradient(gradient: &Value) -> Value {
+    let mut out = gradient.clone();
+    update_key(&mut out, "type", decode_json_keyword);
+    for key in ["start-x", "start-y", "end-x", "end-y", "width"] {
+        update_key(&mut out, key, decode_json_number);
+    }
+    update_key(&mut out, "stops", |stops| {
+        map_sequence(stops, decode_json_gradient_stop).unwrap_or_else(|| stops.clone())
+    });
+    out
+}
+
+fn decode_json_gradient_stop(stop: &Value) -> Value {
+    let mut out = stop.clone();
+    for key in ["opacity", "offset"] {
+        update_key(&mut out, key, decode_json_number);
+    }
+    out
+}
+
+fn decode_json_image(image: &Value) -> Value {
+    let mut out = image.clone();
+    for key in ["width", "height"] {
+        update_key(&mut out, key, decode_json_integer);
+    }
+    update_key(&mut out, "id", decode_json_uuid);
+    update_key(&mut out, "keep-aspect-ratio", decode_json_boolean);
+    update_key(&mut out, "transform", |transform| {
+        let mut out = transform.clone();
+        for key in ["x", "y", "width", "height"] {
+            update_key(&mut out, key, decode_json_number);
+        }
+        out
+    });
+    out
+}
+
+fn decode_json_number(value: &Value) -> Value {
+    match value {
+        Value::Str(text) => text
+            .parse::<f64>()
+            .map_or_else(|_| value.clone(), Value::Double),
+        _ => value.clone(),
+    }
+}
+
+fn decode_json_integer(value: &Value) -> Value {
+    match value {
+        Value::Str(text) => text
+            .parse::<i64>()
+            .map_or_else(|_| value.clone(), Value::Integer),
+        _ => value.clone(),
+    }
+}
+
+fn decode_json_boolean(value: &Value) -> Value {
+    match value {
+        Value::Str(text) => match text.to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" => Value::Bool(true),
+            "false" | "f" | "0" => Value::Bool(false),
+            _ => value.clone(),
+        },
+        _ => value.clone(),
+    }
+}
+
+fn decode_json_keyword(value: &Value) -> Value {
+    match value {
+        Value::Str(text) => Value::kw(camel_to_kebab(text)),
+        _ => value.clone(),
+    }
+}
+
+fn decode_json_uuid(value: &Value) -> Value {
+    match value {
+        Value::Str(text) => Uuid::parse_str(text).map_or_else(|_| value.clone(), Value::Uuid),
+        _ => value.clone(),
+    }
+}
+
+fn camel_to_kebab(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, character) in text.char_indices() {
+        if character.is_ascii_uppercase() {
+            if index > 0 {
+                out.push('-');
+            }
+            out.push(character.to_ascii_lowercase());
+        } else {
+            out.push(character);
+        }
+    }
+    out
 }
 
 /// legacy-38: gradient types were strings before they became keywords.
@@ -2700,6 +2980,7 @@ fn remove_key(value: &mut Value, key: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transit::SegmentKind;
 
     fn full_migrations() -> Vec<String> {
         AVAILABLE_MIGRATIONS
@@ -4580,6 +4861,206 @@ mod tests {
         assert_eq!(
             span.get_kw("font-weight").and_then(Value::as_str),
             Some("700")
+        );
+    }
+
+    #[test]
+    fn path_content_is_packed_and_registers_the_feature() {
+        let path_id = Uuid::from_u128(90);
+        let content = Value::List(vec![
+            Value::map([
+                (Value::kw("command"), Value::str("moveTo")),
+                (
+                    Value::kw("params"),
+                    Value::map([
+                        (Value::kw("x"), Value::Double(1.0)),
+                        (Value::kw("y"), Value::Double(2.0)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (Value::kw("command"), Value::kw("line-to")),
+                (
+                    Value::kw("params"),
+                    Value::map([
+                        (Value::kw("x"), Value::Integer(3)),
+                        (Value::kw("y"), Value::Integer(4)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (Value::kw("command"), Value::kw("curve-to")),
+                (
+                    Value::kw("params"),
+                    Value::map([
+                        (Value::kw("x"), Value::Double(5.0)),
+                        (Value::kw("y"), Value::Double(6.0)),
+                        (Value::kw("c1x"), Value::Double(7.0)),
+                    ]),
+                ),
+            ]),
+            Value::map([(Value::kw("command"), Value::kw("close-path"))]),
+        ]);
+        let shape = Value::map([
+            (Value::kw("id"), Value::Uuid(path_id)),
+            (Value::kw("type"), Value::kw("path")),
+            (Value::kw("content"), content),
+        ]);
+        let mut data = single_shape(shape);
+        let outcome = migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0003-convert-path-content-v2"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        assert_eq!(outcome.features, vec!["fdata/path-data".to_owned()]);
+
+        let Some(Value::PathData(path)) = shape_in(&data).get_kw("content") else {
+            panic!("path data")
+        };
+        let segments = path.segments();
+        assert_eq!(segments.len(), 4);
+        assert_eq!(segments[0].kind, SegmentKind::MoveTo);
+        assert_eq!((segments[0].x, segments[0].y), (1.0, 2.0));
+        assert_eq!(segments[1].kind, SegmentKind::LineTo);
+        assert_eq!((segments[1].x, segments[1].y), (3.0, 4.0));
+        assert_eq!(segments[2].kind, SegmentKind::CurveTo);
+        assert_eq!(
+            (
+                segments[2].c1x,
+                segments[2].c1y,
+                segments[2].c2x,
+                segments[2].c2y,
+                segments[2].x,
+                segments[2].y,
+            ),
+            (7.0, 6.0, 5.0, 6.0, 5.0, 6.0)
+        );
+        assert_eq!(segments[3].kind, SegmentKind::ClosePath);
+    }
+
+    #[test]
+    fn missing_path_content_becomes_an_empty_path_data() {
+        for kind in ["path", "bool"] {
+            let shape = Value::map([(Value::kw("type"), Value::kw(kind))]);
+            let fixed = convert_path_content(&shape).expect("convert");
+            let Some(Value::PathData(path)) = fixed.get_kw("content") else {
+                panic!("path data")
+            };
+            assert!(path.segments().is_empty());
+        }
+
+        let existing = Value::map([
+            (Value::kw("type"), Value::kw("path")),
+            (
+                Value::kw("content"),
+                Value::PathData(PathData::from_bytes(vec![0])),
+            ),
+        ]);
+        assert_eq!(convert_path_content(&existing).expect("convert"), existing);
+    }
+
+    #[test]
+    fn position_data_decodes_json_typed_values() {
+        let ref_id = Uuid::from_u128(91);
+        let image_id = Uuid::from_u128(92);
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("text")),
+            (
+                Value::kw("position-data"),
+                Value::List(vec![Value::map([
+                    (Value::kw("x"), Value::str("1.5")),
+                    (Value::kw("y"), Value::Integer(2)),
+                    (Value::kw("width"), Value::str("3.25")),
+                    (Value::kw("height"), Value::Double(4.0)),
+                    (Value::kw("rtl"), Value::str("TRUE")),
+                    (
+                        Value::kw("fills"),
+                        Value::List(vec![Value::map([
+                            (Value::kw("fill-opacity"), Value::str("0.5")),
+                            (
+                                Value::kw("fill-color-ref-id"),
+                                Value::str(ref_id.to_string()),
+                            ),
+                            (
+                                Value::kw("fill-color-gradient"),
+                                Value::map([
+                                    (Value::kw("type"), Value::str("linear")),
+                                    (Value::kw("start-x"), Value::str("10")),
+                                    (
+                                        Value::kw("stops"),
+                                        Value::List(vec![Value::map([
+                                            (Value::kw("opacity"), Value::str("0.25")),
+                                            (Value::kw("offset"), Value::str("0.75")),
+                                        ])]),
+                                    ),
+                                ]),
+                            ),
+                            (
+                                Value::kw("fill-image"),
+                                Value::map([
+                                    (Value::kw("width"), Value::str("64")),
+                                    (Value::kw("height"), Value::Integer(32)),
+                                    (Value::kw("id"), Value::str(image_id.to_string())),
+                                    (Value::kw("keep-aspect-ratio"), Value::str("false")),
+                                    (
+                                        Value::kw("transform"),
+                                        Value::map([(Value::kw("x"), Value::str("2"))]),
+                                    ),
+                                ]),
+                            ),
+                        ])]),
+                    ),
+                ])]),
+            ),
+        ]);
+        let mut data = single_shape(shape);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0012-fix-position-data"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let Some(Value::List(position)) = shape_in(&data).get_kw("position-data") else {
+            panic!("position-data")
+        };
+        let entry = &position[0];
+        assert_eq!(entry.get_kw("x"), Some(&Value::Double(1.5)));
+        assert_eq!(entry.get_kw("y"), Some(&Value::Integer(2)));
+        assert_eq!(entry.get_kw("width"), Some(&Value::Double(3.25)));
+        assert_eq!(entry.get_kw("rtl"), Some(&Value::Bool(true)));
+
+        let Some(Value::List(fills)) = entry.get_kw("fills") else {
+            panic!("fills")
+        };
+        let fill = &fills[0];
+        assert_eq!(fill.get_kw("fill-opacity"), Some(&Value::Double(0.5)));
+        assert_eq!(fill.get_kw("fill-color-ref-id"), Some(&Value::Uuid(ref_id)));
+        let gradient = fill.get_kw("fill-color-gradient").expect("gradient");
+        assert_eq!(
+            gradient.get_kw("type").and_then(Value::as_keyword),
+            Some("linear")
+        );
+        assert_eq!(gradient.get_kw("start-x"), Some(&Value::Double(10.0)));
+        let Some(Value::List(stops)) = gradient.get_kw("stops") else {
+            panic!("stops")
+        };
+        assert_eq!(stops[0].get_kw("opacity"), Some(&Value::Double(0.25)));
+        assert_eq!(stops[0].get_kw("offset"), Some(&Value::Double(0.75)));
+
+        let image = fill.get_kw("fill-image").expect("image");
+        assert_eq!(image.get_kw("width"), Some(&Value::Integer(64)));
+        assert_eq!(image.get_kw("height"), Some(&Value::Integer(32)));
+        assert_eq!(image.get_kw("id"), Some(&Value::Uuid(image_id)));
+        assert_eq!(image.get_kw("keep-aspect-ratio"), Some(&Value::Bool(false)));
+        assert_eq!(
+            image
+                .get_kw("transform")
+                .and_then(|transform| transform.get_kw("x")),
+            Some(&Value::Double(2.0))
         );
     }
 

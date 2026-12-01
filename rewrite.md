@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.295 本轮（2026-12-02，第二百九十四批：backend-rust M199 路径内容与位置数据）
+
+- 目标：补齐旧路径内容的二进制表示和文本布局数据的 JSON 类型转换。
+- 新增 `0003-convert-path-content-v2`：path/bool shape 的旧 segment
+  向量按 28 字节格式打包为 `PathData`，nil 或缺失 content 变为空
+  路径，已是 `PathData` 的值保持不变，并登记
+  `fdata/path-data` feature。
+- 新增 `0012-fix-position-data`：文本 shape 的 `position-data` 按
+  schema JSON transformer 解码数字、UUID、布尔值和渐变类型，覆盖
+  fill、gradient stop、image 与 image transform。
+- 测试：`file_migrations` 61 条通过；`rpc` 全量通过；fmt 与 clippy
+  （`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已实现 49/86 条迁移。
+- 已知偏差：路径 segment 只接受 map 形式的旧内容，非法坐标会让迁移
+  失败；位置数据仍按当前 position schema 的字段手写转换。其余 37 条
+  变换未移植。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.294 本轮（2026-12-02，第二百九十三批：backend-rust M198 组 token、库颜色与组件对象）
 
 - 目标：继续补组件与库数据的清洗变换。

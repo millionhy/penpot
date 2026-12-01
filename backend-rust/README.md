@@ -789,6 +789,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `:objects`）。`file_migrations` 58 条测试通过。已实现 47/86
   条迁移。已知偏差：库颜色 name/path 用非空字符串近似
   `::sm/text`，其余 39 条变换未移植。
+- M199 已有：路径内容与位置数据。新增
+  `0003-convert-path-content-v2`（旧 segment 向量打包为
+  `PathData`，空 content 补空路径，登记 `fdata/path-data`）和
+  `0012-fix-position-data`（按 schema JSON transformer 解码
+  position-data 的数字、UUID、布尔值与渐变类型）。
+  `file_migrations` 61 条测试通过。已实现 49/86 条迁移。已知
+  偏差：非法路径 segment 会失败，位置数据仍按当前字段手写转换，
+  其余 37 条变换未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

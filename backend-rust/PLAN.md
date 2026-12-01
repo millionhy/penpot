@@ -1902,7 +1902,16 @@ opacity，`0009` 删无效库颜色，`0018` 按删除标记增删组件
 `:objects`。`file_migrations` 58 条测试通过；fmt 与 clippy
 （`-p rpc -p pg --all-targets`）通过。已实现 47/86 条迁移。
 已知偏差：库颜色 name/path 用非空字符串近似 `::sm/text`，
-其余 39 条变换未移植。下一步 M199：路径内容与位置数据。
+其余 39 条变换未移植。M199 补路径内容与位置数据：
+`0003-convert-path-content-v2` 把 path/bool shape 的旧 segment
+向量按 28 字节格式打包为 `PathData`，nil/缺失 content 变为空
+路径，已是 `PathData` 的值保持不变，并登记 `fdata/path-data`
+feature；`0012-fix-position-data` 对文本 `position-data` 按 schema
+JSON transformer 解码数字、UUID、布尔值和渐变类型。`file_migrations`
+61 条测试通过；fmt 与 clippy（`-p rpc -p pg --all-targets`）通过。
+已实现 49/86 条迁移。已知偏差：非法路径 segment 会失败，位置数据
+仍按当前字段手写转换；其余 37 条变换未移植。下一步 M200：交互
+清理与根图形修复。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
