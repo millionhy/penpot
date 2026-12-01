@@ -6031,6 +6031,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.211 本轮（2026-12-01，第二百一十批：backend-rust M113 组织成员与团队交集）
+
+- 目标：补 `all-organization-members-in-team`，判断组织的全部成员是否
+  都在某个团队内。
+- 参数：`team-id` 与 `organization-id`；flag 关闭回 `false`。
+- 行为：打开时会话鉴权，先按 `teams/get-permissions` 取团队角色，非成员
+  或非 owner/admin 回 `validation/insufficient-permissions`；再做组织
+  `assert-membership`；随后取组织成员集合与 `team_profile_rel` 的团队
+  成员集合，回组织成员是否为团队成员的子集。组织成员列表不可用时按空集
+  处理，空集恒为 true（与 Clojure 的 `(every? ... #{})` 一致）。
+- 公共件：新增 `NitrateTeamStore`，只含 `team_permissions` 与
+  `team_member_ids` 两条读，由 `PgTeamStore` 实现；`NitrateCommands`
+  增加团队存储注入口，server 复用同一个 PG 团队仓储。
+- 测试：rpc 路由 6 条 + pg 1 条 `#[ignore]` live（团队关系列表）；
+  workspace 1126 passed + 74 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：`teams/get-read-permissions` 的组织 owner 回退未接，与
+  Clojure 本命令一致（只调 `get-permissions`）；未跑真实 Nitrate 与
+  live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.210 本轮（2026-12-01，第二百零九批：backend-rust M112 组织成员检查）
 
 - 目标：补 `check-organization-members`，让组织的邀请与成员表单

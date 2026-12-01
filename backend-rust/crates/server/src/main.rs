@@ -589,6 +589,7 @@ fn register_nitrate_commands(registry: &mut Registry, database: &Database, confi
         enabled,
         client,
         Arc::new(PgNitrateProfiles::new(database.clone())),
+        Arc::new(PgTeamStore::new(database.clone())),
         config.public_uri(),
     )
     .register(registry);

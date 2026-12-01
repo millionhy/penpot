@@ -1528,10 +1528,14 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 `assert-membership`（不存在/非成员两种校验错误），再按
 `sql:get-profiles-by-emails` 查未删除 profile，对照
 `api/organizations/<org>/members-list` 逐邮箱回布尔值；成员列表
-不可用时全 false，与 Clojure 的 `(into #{} nil)` 一致。下一步
-转向 `all-organization-members-in-team` 等组织成员读命令；
-`update-file` 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile
-约束。
+不可用时全 false，与 Clojure 的 `(into #{} nil)` 一致。M113 补了
+`all-organization-members-in-team`：flag 关闭回 `false`；打开时先按
+`teams/get-permissions` 要求 owner/admin，再做组织成员校验，最后比较
+组织成员集合是否为 `team_profile_rel` 成员集合的子集；成员列表不可用时
+按空集处理恒为 true。新增 `NitrateTeamStore` 两条读，由 `PgTeamStore`
+实现。下一步转向 `all-team-members-in-organizations` 与
+`check-team-external-invitations`；`update-file` 与 binfile 依赖仍暂缓，
+`clone-template` 也受 binfile 约束。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

@@ -7,8 +7,9 @@
 
 use std::time::Duration;
 
-use pg::PgNitrateProfiles;
-use rpc::commands::nitrate::NitrateProfileStore;
+use pg::{PgNitrateProfiles, PgTeamStore};
+use rpc::commands::nitrate::{NitrateProfileStore, NitrateTeamStore};
+use rpc::commands::teams::TeamStore;
 use uuid::Uuid;
 
 fn database() -> db::Database {
@@ -59,4 +60,59 @@ async fn profile_ids_by_emails_skip_deleted_profiles() {
         .execute(database.pool())
         .await
         .expect("cleanup");
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn team_member_ids_lists_every_relation() {
+    let database = database();
+    let teams = PgTeamStore::new(database.clone());
+    let owner = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    for (id, label) in [(owner, "Owner"), (member, "Member")] {
+        let email = format!("rust-nitrate-team-{id}@example.com");
+        sqlx::query(
+            "INSERT INTO profile (id, email, fullname, password, is_active) \
+             VALUES ($1, $2, $3, '!', true)",
+        )
+        .bind(id)
+        .bind(&email)
+        .bind(label)
+        .execute(database.pool())
+        .await
+        .expect("insert profile");
+    }
+
+    let created = teams
+        .create_team(owner, "Nitrate", &[], false, 1_700_000_000_000)
+        .await
+        .expect("create team");
+    sqlx::query(
+        "INSERT INTO team_profile_rel \
+             (id, team_id, profile_id, is_owner, is_admin, can_edit) \
+         VALUES ($1, $2, $3, false, false, true)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(created.id)
+    .bind(member)
+    .execute(database.pool())
+    .await
+    .expect("insert member");
+
+    let mut ids = teams.team_member_ids(created.id).await.expect("member ids");
+    ids.sort();
+    let mut expected = vec![owner, member];
+    expected.sort();
+    assert_eq!(ids, expected);
+
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(created.id)
+        .execute(database.pool())
+        .await
+        .expect("cleanup team");
+    sqlx::query("DELETE FROM profile WHERE id = ANY($1)")
+        .bind(&[owner, member][..])
+        .execute(database.pool())
+        .await
+        .expect("cleanup profiles");
 }

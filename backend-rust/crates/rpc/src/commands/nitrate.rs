@@ -26,6 +26,7 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
+use super::projects::RoleFlags;
 use super::{authentication_required, cause, params_validation};
 
 /// `(with-retries 3)` counts three total attempts.
@@ -132,6 +133,22 @@ pub trait NitrateClient: Send + Sync {
         -> Result<Option<Vec<Uuid>>, Cause>;
 }
 
+/// The team reads `all-organization-members-in-team` needs. Kept apart from
+/// [`crate::commands::teams::TeamStore`] so the Nitrate command does not pull
+/// the whole team surface.
+#[async_trait]
+pub trait NitrateTeamStore: Send + Sync {
+    /// `teams/get-permissions`: `None` when the profile is not a member.
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause>;
+
+    /// `(db/query cfg :team-profile-rel {:team-id team-id})` folded to ids.
+    async fn team_member_ids(&self, team_id: Uuid) -> Result<Vec<Uuid>, Cause>;
+}
+
 /// Registers `get-subscription-warning`.
 pub struct NitrateCommands {
     /// `admin-console` flag.
@@ -139,6 +156,7 @@ pub struct NitrateCommands {
     /// `None` while configured but without a URI or shared key.
     client: Option<Arc<dyn NitrateClient>>,
     profiles: Arc<dyn NitrateProfileStore>,
+    teams: Arc<dyn NitrateTeamStore>,
     /// `public-uri`, prepended to the `custom-photo` of an owned
     /// organization.
     public_uri: String,
@@ -150,12 +168,14 @@ impl NitrateCommands {
         enabled: bool,
         client: Option<Arc<dyn NitrateClient>>,
         profiles: Arc<dyn NitrateProfileStore>,
+        teams: Arc<dyn NitrateTeamStore>,
         public_uri: impl Into<String>,
     ) -> Self {
         Self {
             enabled,
             client,
             profiles,
+            teams,
             public_uri: public_uri.into(),
         }
     }
@@ -217,6 +237,18 @@ impl NitrateCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("organization-id", ParamKind::Uuid),
                 ParamSpec::required("emails", ParamKind::Vec(Box::new(ParamKind::Email))),
+            ])),
+        );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        registry.register(
+            Command::new("all-organization-members-in-team", move |ctx| {
+                all_organization_members_in_team(enabled, client.clone(), Arc::clone(&teams), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required("organization-id", ParamKind::Uuid),
             ])),
         );
     }
@@ -498,6 +530,57 @@ fn check_organization_members(
                 .is_some_and(|profile_id| member_ids.contains(profile_id));
             (Value::str(email.clone()), Value::Bool(is_member))
         }))))
+    })
+}
+
+fn insufficient_permissions() -> Cause {
+    cause("validation", "insufficient-permissions", None)
+}
+
+fn all_organization_members_in_team(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if !enabled {
+            return Ok(CommandResult::ok(Value::Bool(false)));
+        }
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(team_id) = ctx.param("team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+
+        let flags = teams.team_permissions(profile_id, team_id).await?;
+        let allowed = flags.is_some_and(|flags| flags.is_owner || flags.is_admin);
+        if !allowed {
+            return Err(insufficient_permissions());
+        }
+
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        assert_membership(client.as_ref(), profile_id, organization_id).await?;
+
+        let organization_member_ids: HashSet<Uuid> = client
+            .organization_members(organization_id)
+            .await?
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let team_member_ids: HashSet<Uuid> =
+            teams.team_member_ids(team_id).await?.into_iter().collect();
+        Ok(CommandResult::ok(Value::Bool(
+            organization_member_ids
+                .iter()
+                .all(|profile_id| team_member_ids.contains(profile_id)),
+        )))
     })
 }
 

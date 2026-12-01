@@ -15,6 +15,7 @@
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
+use rpc::commands::nitrate::NitrateTeamStore;
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
     non_deletable_team, CreatedTeam, MemberTeam, OwnedTeam, TeamDetail, TeamInfo,
@@ -133,6 +134,10 @@ const SQL_TEAM_INVITATIONS: &str = "SELECT email_to AS email, role, \
    FROM team_invitation \
   WHERE team_id = $2 \
   ORDER BY valid_until DESC, created_at DESC";
+
+/// `(db/query cfg :team-profile-rel {:team-id team-id})` folded to ids.
+const SQL_TEAM_MEMBER_IDS: &str = "SELECT profile_id FROM team_profile_rel \
+  WHERE team_id = $1";
 
 /// `create-team*` insert, returning the fields the response carries.
 const SQL_INSERT_TEAM: &str = "INSERT INTO team \
@@ -720,4 +725,26 @@ fn not_found() -> Cause {
         (Value::kw("code"), Value::kw("object-not-found")),
         (Value::kw("hint"), Value::str("not found")),
     ]))
+}
+
+#[async_trait]
+impl NitrateTeamStore for PgTeamStore {
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        self.role_flags(profile_id, team_id).await
+    }
+
+    async fn team_member_ids(&self, team_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        let rows = sqlx::query(SQL_TEAM_MEMBER_IDS)
+            .bind(team_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| row.try_get("profile_id").map_err(db::map_sqlx))
+            .collect()
+    }
 }

@@ -10,8 +10,9 @@ use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
     NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateProfileStore,
-    OrganizationMembership, OwnedOrganizationSummary, SubscriptionWarning,
+    NitrateTeamStore, OrganizationMembership, OwnedOrganizationSummary, SubscriptionWarning,
 };
+use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
 use tower::ServiceExt;
 use transit::Value;
@@ -172,6 +173,27 @@ impl NitrateProfileStore for Profiles {
     }
 }
 
+#[derive(Default)]
+struct Teams {
+    flags: Option<RoleFlags>,
+    member_ids: Vec<Uuid>,
+}
+
+#[async_trait::async_trait]
+impl NitrateTeamStore for Teams {
+    async fn team_permissions(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok(self.flags)
+    }
+
+    async fn team_member_ids(&self, _team_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        Ok(self.member_ids.clone())
+    }
+}
+
 fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
     app_with_profiles(
         enabled,
@@ -188,11 +210,21 @@ fn app_with_profiles(
     client: Option<Arc<Client>>,
     profiles: Arc<Profiles>,
 ) -> Router {
+    app_full(enabled, client, profiles, Arc::new(Teams::default()))
+}
+
+fn app_full(
+    enabled: bool,
+    client: Option<Arc<Client>>,
+    profiles: Arc<Profiles>,
+    teams: Arc<Teams>,
+) -> Router {
     let mut registry = Registry::new();
     NitrateCommands::new(
         enabled,
         client.map(|client| client as Arc<dyn NitrateClient>),
         profiles,
+        teams,
         "http://penpot.test/",
     )
     .register(&mut registry);
@@ -765,5 +797,201 @@ async fn check_organization_members_rejects_bad_addresses() {
             .get_kw("code")
             .and_then(Value::as_keyword),
         Some("params-validation")
+    );
+}
+
+const TEAM: Uuid = Uuid::from_u128(0x0b);
+
+fn team_params() -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+    ])
+}
+
+fn admin_flags() -> RoleFlags {
+    RoleFlags {
+        is_owner: false,
+        is_admin: true,
+        can_edit: true,
+    }
+}
+
+#[tokio::test]
+async fn all_organization_members_in_team_is_false_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_params(
+            "all-organization-members-in-team",
+            Some(PROFILE),
+            team_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Bool(false));
+}
+
+#[tokio::test]
+async fn all_organization_members_in_team_checks_the_subset() {
+    let alice = Uuid::from_u128(0x11);
+    let bob = Uuid::from_u128(0x12);
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        members: Some(vec![alice, bob]),
+        ..Client::default()
+    });
+    let teams = Arc::new(Teams {
+        flags: Some(admin_flags()),
+        member_ids: vec![alice, bob, Uuid::from_u128(0x13)],
+    });
+    let router = app_full(
+        true,
+        Some(Arc::clone(&client)),
+        Arc::new(Profiles::default()),
+        teams,
+    );
+    let response = send(
+        &router,
+        post_params(
+            "all-organization-members-in-team",
+            Some(PROFILE),
+            team_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Bool(true));
+    assert_eq!(client.calls(), vec![PROFILE]);
+}
+
+#[tokio::test]
+async fn all_organization_members_in_team_answers_false_for_missing_teammates() {
+    let alice = Uuid::from_u128(0x11);
+    let bob = Uuid::from_u128(0x12);
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        members: Some(vec![alice, bob]),
+        ..Client::default()
+    });
+    let teams = Arc::new(Teams {
+        flags: Some(admin_flags()),
+        member_ids: vec![alice],
+    });
+    let router = app_full(true, Some(client), Arc::new(Profiles::default()), teams);
+    let response = send(
+        &router,
+        post_params(
+            "all-organization-members-in-team",
+            Some(PROFILE),
+            team_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await, Value::Bool(false));
+}
+
+#[tokio::test]
+async fn all_organization_members_in_team_is_true_without_a_member_list() {
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        members: None,
+        ..Client::default()
+    });
+    let teams = Arc::new(Teams {
+        flags: Some(admin_flags()),
+        member_ids: Vec::new(),
+    });
+    let router = app_full(true, Some(client), Arc::new(Profiles::default()), teams);
+    let response = send(
+        &router,
+        post_params(
+            "all-organization-members-in-team",
+            Some(PROFILE),
+            team_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body(response).await,
+        Value::Bool(true),
+        "an unusable member list folds to the empty set"
+    );
+}
+
+#[tokio::test]
+async fn all_organization_members_in_team_requires_team_admin() {
+    for flags in [
+        Some(RoleFlags {
+            is_owner: false,
+            is_admin: false,
+            can_edit: true,
+        }),
+        None,
+    ] {
+        let teams = Arc::new(Teams {
+            flags,
+            member_ids: Vec::new(),
+        });
+        let router = app_full(
+            true,
+            Some(Arc::new(Client::default())),
+            Arc::new(Profiles::default()),
+            teams,
+        );
+        let response = send(
+            &router,
+            post_params(
+                "all-organization-members-in-team",
+                Some(PROFILE),
+                team_params(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(response)
+                .await
+                .get_kw("code")
+                .and_then(Value::as_keyword),
+            Some("insufficient-permissions")
+        );
+    }
+}
+
+#[tokio::test]
+async fn all_organization_members_in_team_requires_organization_membership() {
+    let teams = Arc::new(Teams {
+        flags: Some(admin_flags()),
+        member_ids: Vec::new(),
+    });
+    let router = app_full(
+        true,
+        Some(Arc::new(Client {
+            membership: Some(membership(false)),
+            ..Client::default()
+        })),
+        Arc::new(Profiles::default()),
+        teams,
+    );
+    let response = send(
+        &router,
+        post_params(
+            "all-organization-members-in-team",
+            Some(PROFILE),
+            team_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("user-doesnt-belong-organization")
     );
 }
