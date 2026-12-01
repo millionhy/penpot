@@ -74,6 +74,10 @@ pub const NO_MIGRATION_FEATURES: &[&str] = &[
     "variants/v1",
 ];
 
+/// `no-team-inheritable-features` (sorted): features a file may carry
+/// without copying them into the team row.
+pub const NO_TEAM_INHERITABLE_FEATURES: &[&str] = &["fdata/path-data", "fdata/shape-data-type"];
+
 /// `flag->feature`: the feature a `feature-*` flag turns on.
 #[must_use]
 pub fn feature_for_flag(flag: &str) -> Option<&'static str> {
@@ -189,5 +193,8 @@ mod tests {
         assert!(!NO_MIGRATION_FEATURES.contains(&"components/v2"));
         assert!(FRONTEND_ONLY_FEATURES.contains(&"render-wasm/v1"));
         assert!(BACKEND_ONLY_FEATURES.contains(&"fdata/objects-map"));
+        assert!(NO_TEAM_INHERITABLE_FEATURES.contains(&"fdata/path-data"));
+        assert!(NO_TEAM_INHERITABLE_FEATURES.contains(&"fdata/shape-data-type"));
+        assert!(!NO_TEAM_INHERITABLE_FEATURES.contains(&"components/v2"));
     }
 }

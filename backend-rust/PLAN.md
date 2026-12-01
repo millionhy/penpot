@@ -1704,6 +1704,12 @@ M167 补了 `clone-template`：先查项目编辑权限，再从
 `builtin-templates/<id>` 或 onboarding 的 `:file-uri` 取模板，复用
 M166 的导入流水线写库并回同一 progress/end；`audit-log` 打开时逐文件
 写 `create-file` 事件。下一步只剩 `update-file` 一条 RPC 命令。
+M168 开始 `update-file` 的变更处理器：新 `crates/changes` 落页面与
+集合族（comment-thread-position、guide/flow/default-grid、page 增删改移、
+plugin-data、color/media/typography），未移植类型回
+`validation/invalid-change`；`add-page` 的空页与 `create-file` 共用
+`changes::make_empty_page`，config 补 `NO_TEAM_INHERITABLE_FEATURES`。
+下一步补 shape 族（`add-obj`/`mod-obj` 等），再落 PG 存储与命令注册。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

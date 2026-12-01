@@ -13,6 +13,7 @@ axum = { workspace = true, features = ["tokio", "http1"] }
 base64.workspace = true
 binfile = { path = "../binfile" }
 blake2.workspace = true
+changes = { path = "../changes" }
 chrono.workspace = true
 config = { path = "../config" }
 errors = { path = "../errors" }

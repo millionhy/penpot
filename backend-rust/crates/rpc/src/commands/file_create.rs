@@ -37,9 +37,6 @@ pub const FILE_VERSION: i64 = 67;
 /// `app.common.types.file/BASE-FONT-SIZE`.
 const BASE_FONT_SIZE: &str = "16px";
 
-/// The root frame id every page carries (`uuid/zero`).
-const ROOT_ID: Uuid = Uuid::nil();
-
 /// One file ready for the store.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewFile {
@@ -218,15 +215,7 @@ fn file_name(ctx: &CommandContext) -> Result<String, Cause> {
 
 /// `ctf/make-file-data` with the default empty page.
 fn default_file_data(file_id: Uuid, page_id: Uuid) -> Value {
-    let root = root_frame();
-    let page = Value::map([
-        (Value::kw("id"), Value::Uuid(page_id)),
-        (Value::kw("name"), Value::str("Page 1")),
-        (
-            Value::kw("objects"),
-            Value::map([(Value::Uuid(ROOT_ID), root)]),
-        ),
-    ]);
+    let page = changes::make_empty_page(page_id, "Page 1");
     Value::map([
         (Value::kw("id"), Value::Uuid(file_id)),
         (Value::kw("pages"), Value::Array(vec![Value::Uuid(page_id)])),
@@ -241,60 +230,6 @@ fn default_file_data(file_id: Uuid, page_id: Uuid) -> Value {
                 (Value::kw("base-font-size"), Value::str(BASE_FONT_SIZE)),
             ]),
         ),
-    ])
-}
-
-/// `ctp/make-empty-page` root frame, including the default frame fill.
-fn root_frame() -> Value {
-    let point = |x: f64, y: f64| {
-        Value::map([
-            (Value::kw("x"), Value::Double(x)),
-            (Value::kw("y"), Value::Double(y)),
-        ])
-    };
-    Value::map([
-        (Value::kw("id"), Value::Uuid(ROOT_ID)),
-        (Value::kw("type"), Value::kw("frame")),
-        (Value::kw("name"), Value::str("Root Frame")),
-        (Value::kw("parent-id"), Value::Uuid(ROOT_ID)),
-        (Value::kw("frame-id"), Value::Uuid(ROOT_ID)),
-        (Value::kw("x"), Value::Double(0.0)),
-        (Value::kw("y"), Value::Double(0.0)),
-        (Value::kw("width"), Value::Double(0.01)),
-        (Value::kw("height"), Value::Double(0.01)),
-        (Value::kw("rotation"), Value::Double(0.0)),
-        (
-            Value::kw("selrect"),
-            Value::map([
-                (Value::kw("x"), Value::Double(0.0)),
-                (Value::kw("y"), Value::Double(0.0)),
-                (Value::kw("width"), Value::Double(0.01)),
-                (Value::kw("height"), Value::Double(0.01)),
-            ]),
-        ),
-        (
-            Value::kw("points"),
-            Value::Array(vec![
-                point(0.0, 0.0),
-                point(0.01, 0.0),
-                point(0.01, 0.01),
-                point(0.0, 0.01),
-            ]),
-        ),
-        (Value::kw("shapes"), Value::Array(Vec::new())),
-        (
-            Value::kw("fills"),
-            Value::Array(vec![Value::map([
-                (Value::kw("fill-color"), Value::str("#FFFFFF")),
-                (Value::kw("fill-opacity"), Value::Double(1.0)),
-            ])]),
-        ),
-        (Value::kw("strokes"), Value::Array(Vec::new())),
-        (Value::kw("r1"), Value::Double(0.0)),
-        (Value::kw("r2"), Value::Double(0.0)),
-        (Value::kw("r3"), Value::Double(0.0)),
-        (Value::kw("r4"), Value::Double(0.0)),
-        (Value::kw("hide-fill-on-export"), Value::Bool(false)),
     ])
 }
 

@@ -6031,6 +6031,36 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.266 本轮（2026-12-02，第二百六十五批：backend-rust M168 页面变更处理器）
+
+- 目标：为 `update-file` 落 `app.common.files.changes` 的页面与集合族。
+- 新 crate：`crates/changes` 提供 `process_changes`（系统时钟）与
+  `process_changes_at`（注入毫秒时间戳，测试用）。未移植的
+  `:type` 回 `validation/invalid-change`，不静默落盘。
+- 覆盖：`set-comment-thread-position`、`set-guide`、`set-flow`、
+  `set-default-grid`、`add-page`、`mod-page`、`set-plugin-data`、
+  `del-page`、`mov-page`，以及 color / media / typography 的
+  add、mod、del。
+- 语义对齐：`add-page` 的 `:id`+`:name` 形式走 `ctp/make-empty-page`
+  （root frame 与 `create-file` 共用 `changes::make_empty_page`），
+  `:page` 形式支持 `:index` 并在入库前去掉该键，重复 id 幂等；
+  `mov-page` 复刻 `d/insert-at-index` 的 split-at 语义；所有“目标不存在”
+  路径按 `d/update-in-when` 静默；`set-plugin-data` 删键后保留空
+  namespace 与空 `:plugin-data`（与参考一致）；`add-color` 直接 assoc，
+  `mod-color` 整体替换，media / typography 的 mod 走 merge，
+  颜色与字体写 `:modified-at`。
+- config：新增 `NO_TEAM_INHERITABLE_FEATURES`
+  （`fdata/path-data`、`fdata/shape-data-type`），对齐 CLJC。
+- 测试：changes 新增 13 条（空页与幂等、双形式冲突、页改名与清空、
+  删/移页、guide/flow/grid、评论位置、plugin data、颜色、媒体、字体、
+  未知类型）；workspace 1447 passed + 82 ignored；fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：shape 族（`add-obj` 等）仍回 `invalid-change`，属下一批；
+  未与 Clojure 做逐字节 diff。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.265 本轮（2026-12-01，第二百六十四批：backend-rust M167 clone-template）
 
 - 目标：补 `management.clj` 的 `clone-template`，把内置模板导入项目。

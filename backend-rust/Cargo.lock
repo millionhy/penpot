@@ -803,6 +803,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "changes"
+version = "0.1.0"
+dependencies = [
+ "errors",
+ "transit",
+ "uuid",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2733,6 +2742,7 @@ dependencies = [
  "base64 0.23.1",
  "binfile",
  "blake2",
+ "changes",
  "chrono",
  "config",
  "errors",

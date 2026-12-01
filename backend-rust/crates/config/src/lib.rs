@@ -28,7 +28,7 @@ pub use duration::{parse_duration, DurationError};
 pub use features::{
     enabled_features, feature_for_flag, team_enabled_features, team_enabled_from,
     BACKEND_ONLY_FEATURES, DEFAULT_FEATURES, FRONTEND_ONLY_FEATURES, NO_MIGRATION_FEATURES,
-    SUPPORTED_FEATURES,
+    NO_TEAM_INHERITABLE_FEATURES, SUPPORTED_FEATURES,
 };
 pub use flags::{FlagSet, ALL_FLAGS, DEFAULT_FLAGS};
 pub use keys::{key_status, KeyStatus, PENDING_KEYS};

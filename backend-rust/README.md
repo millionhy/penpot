@@ -589,6 +589,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   M166 的导入流水线与 progress/end 事件；`audit-log` 打开时逐文件写
   `create-file`。rpc 4 条新增测试。已知偏差：v1 未移植、审计 context
   只带 request-id。
+- M168 已有：`crates/changes` 的页面与集合族变更处理器
+  （`process_changes` / `process_changes_at`）：comment-thread-position、
+  guide/flow/default-grid、page 增删改移、plugin-data、color/media/
+  typography；未移植类型回 `validation/invalid-change`。`add-page` 空页
+  与 `create-file` 共用 `changes::make_empty_page`，config 补
+  `NO_TEAM_INHERITABLE_FEATURES`。changes 13 条测试。已知偏差：shape 族
+  尚未移植，未与 Clojure 做字节 diff。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
