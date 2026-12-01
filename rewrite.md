@@ -6031,6 +6031,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.232 本轮（2026-12-01，第二百三十一批：backend-rust M134 用户组织删除通知）
+
+- 目标：补 `notify-user-organizations-deletion`，复用 M133 的删除计划。
+- 行为：需会话，`profile-id` 必须 uuid（命令用它查 Nitrate，不比对
+  会话本人，与 Clojure 一致）；用新增的
+  `NitrateClient::owned_organizations`
+  （`api/users/<id>/owned-organizations`，
+  `[:vector schema:organization-summary]`）取该用户拥有的组织，逐个跑
+  `manage_deleted_organization_teams`；列表为空、Nitrate 未配置直接
+  回 204。
+- HTTP：把单条摘要解析抽成 `parse_organization_summary_value`，单条与
+  数组入口共用；数组任一元素不合 schema 就整体回 `None`。
+- 测试：rpc nitrate 99 条（新增跨两个组织的前缀与软删及两条通知、
+  未登录 401、空列表 204 三条）+ lib 新增数组解析 1 条；workspace
+  1258 passed + 80 ignored；fmt 与 clippy（all targets，`-D warnings`）
+  通过。RPC 清单 175/189。
+- 已知偏差：逐组织顺序执行（Clojure 也是 `doseq`）；未跑真实
+  Nitrate/PG/Redis。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.231 本轮（2026-12-01，第二百三十批：backend-rust M133 组织删除通知）
 
 - 目标：补 `notify-organization-deletion`，并把

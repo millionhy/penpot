@@ -1609,6 +1609,9 @@ M132 补了 `notify-team-change`：把团队的 `id`/`is-your-penpot`/
 M133 补了 `notify-organization-deletion`：抽共享的
 `manage-deleted-organization-teams`，按文件数给导入团队加前缀或软删，
 再发 `:organization-deleted`。下一步接按用户的通知删除。
+M134 补了 `notify-user-organizations-deletion`：用新的
+`owned_organizations` 读用户拥有的组织，按组织顺序复用同一份删除计划。
+下一步接管理端组织邀请与续费邮件那批写命令。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

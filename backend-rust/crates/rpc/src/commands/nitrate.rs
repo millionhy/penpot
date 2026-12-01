@@ -217,6 +217,13 @@ pub trait NitrateClient: Send + Sync {
         profile_id: Uuid,
     ) -> Result<Option<Vec<OwnedOrganizationSummary>>, Cause>;
 
+    /// `api/users/<id>/owned-organizations`; `None` when the payload breaks
+    /// the `schema:organization-summary` vector.
+    async fn owned_organizations(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Option<Vec<OrganizationSummary>>, Cause>;
+
     /// `api/identity`; `None` when the payload breaks the schema.
     async fn identity(&self) -> Result<Option<NitrateIdentity>, Cause>;
 
@@ -842,6 +849,30 @@ impl NitrateCommands {
                     .public()
                     .params(ParamSchema::new([ParamSpec::required(
                         "organization-id",
+                        ParamKind::Uuid,
+                    )])),
+                );
+
+                let client = self.client.clone();
+                let teams = Arc::clone(&self.teams);
+                let user_notifier = Arc::clone(&notifier);
+                let clock = Arc::clone(&self.clock);
+                let queue = self.queue.clone();
+                let deletion_delay_ms = self.deletion_delay_ms;
+                registry.register(
+                    Command::new("notify-user-organizations-deletion", move |ctx| {
+                        notify_user_organizations_deletion(
+                            client.clone(),
+                            Arc::clone(&teams),
+                            Arc::clone(&user_notifier),
+                            queue.clone(),
+                            deletion_delay_ms,
+                            clock(),
+                            ctx,
+                        )
+                    })
+                    .params(ParamSchema::new([ParamSpec::required(
+                        "profile-id",
                         ParamKind::Uuid,
                     )])),
                 );
@@ -1785,6 +1816,52 @@ fn notify_organization_deletion(
             &summary.teams,
         )
         .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// `notify-user-organizations-deletion`: run the deletion plan over every
+/// organization the requested profile owns.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one command needs the client, team store, bus and timing"
+)]
+fn notify_user_organizations_deletion(
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    notifier: Arc<dyn Notifier>,
+    queue: String,
+    deletion_delay_ms: i64,
+    now_ms: i64,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if ctx.profile_id().is_none() {
+            return Err(authentication_required());
+        }
+        let Some(profile_id) = ctx.param("profile-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(client) = client else {
+            return Ok(CommandResult::empty());
+        };
+        let organizations = client
+            .owned_organizations(profile_id)
+            .await?
+            .unwrap_or_default();
+        for organization in &organizations {
+            manage_deleted_organization_teams(
+                &teams,
+                &notifier,
+                &queue,
+                deletion_delay_ms,
+                now_ms,
+                organization.id,
+                &organization.name,
+                &organization.teams,
+            )
+            .await?;
+        }
         Ok(CommandResult::empty())
     })
 }
@@ -2911,6 +2988,19 @@ impl NitrateClient for NitrateHttpClient {
         Ok(body.and_then(|body| parse_owned_organizations(&body)))
     }
 
+    async fn owned_organizations(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Option<Vec<OrganizationSummary>>, Cause> {
+        let body = self
+            .fetch(
+                &format!("api/users/{profile_id}/owned-organizations"),
+                Some(profile_id),
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_organization_summaries(&body)))
+    }
+
     async fn identity(&self) -> Result<Option<NitrateIdentity>, Cause> {
         let body = self.fetch("api/identity", None).await?;
         Ok(body.and_then(|body| parse_identity(&body)))
@@ -3552,12 +3642,24 @@ fn uuid_field(map: &serde_json::Map<String, Json>, keys: &[&str]) -> Option<Uuid
 /// `schema:organization-summary`: `id`, `name`, `owner-id` and the team ids
 /// with their `is-your-penpot` flag.
 fn parse_organization_summary(body: &str) -> Option<OrganizationSummary> {
-    let Json::Object(map) = decode_json(body)? else {
+    parse_organization_summary_value(&decode_json(body)?)
+}
+
+/// `[:vector schema:organization-summary]` of `api/users/<id>/owned-organizations`.
+fn parse_organization_summaries(body: &str) -> Option<Vec<OrganizationSummary>> {
+    let Json::Array(items) = decode_json(body)? else {
         return None;
     };
-    let id = uuid_field(&map, &["id"])?;
-    let name = string_field(&map, "name")?;
-    let owner_id = uuid_field(&map, &["owner-id", "ownerId"])?;
+    items.iter().map(parse_organization_summary_value).collect()
+}
+
+fn parse_organization_summary_value(value: &Json) -> Option<OrganizationSummary> {
+    let Json::Object(map) = value else {
+        return None;
+    };
+    let id = uuid_field(map, &["id"])?;
+    let name = string_field(map, "name")?;
+    let owner_id = uuid_field(map, &["owner-id", "ownerId"])?;
     let Json::Array(raw_teams) = map.get("teams")? else {
         return None;
     };
@@ -3977,6 +4079,20 @@ mod tests {
         );
         assert_eq!(parse_redeem("{}"), None);
         assert_eq!(parse_redeem(r#"{"cancel-at":"soon"}"#), None);
+    }
+
+    #[test]
+    fn parses_owned_organization_summaries() {
+        let body = r#"[{"id":"00000000-0000-0000-0000-00000000000a",
+                       "name":"Acme",
+                       "owner-id":"00000000-0000-0000-0000-00000000000b",
+                       "teams":[{"id":"00000000-0000-0000-0000-00000000000c",
+                                 "is-your-penpot":true}]}]"#;
+        let rows = parse_organization_summaries(body).expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, Uuid::from_u128(0x0a));
+        assert!(rows[0].teams[0].is_your_penpot);
+        assert!(parse_organization_summaries(r#"{"id":"x"}"#).is_none());
     }
 
     #[test]

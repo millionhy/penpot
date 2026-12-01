@@ -64,6 +64,7 @@ struct Client {
     warning: Option<SubscriptionWarning>,
     connectivity: Option<NitrateConnectivity>,
     organizations: Option<Vec<OwnedOrganizationSummary>>,
+    owned: Vec<OrganizationSummary>,
     identity: Option<NitrateIdentity>,
     #[allow(
         clippy::option_option,
@@ -138,6 +139,17 @@ impl NitrateClient for Client {
             return Err(error.clone());
         }
         Ok(self.organizations.clone())
+    }
+
+    async fn owned_organizations(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Option<Vec<OrganizationSummary>>, Cause> {
+        self.calls.lock().expect("calls").push(profile_id);
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(Some(self.owned.clone()))
     }
 
     async fn identity(&self) -> Result<Option<NitrateIdentity>, Cause> {
@@ -2703,6 +2715,106 @@ async fn organization_deletion_skips_an_empty_summary() {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(teams.prefixed.lock().expect("prefixed").is_empty());
     assert!(teams.deleted.lock().expect("deleted").is_empty());
+    assert!(notifier.published.lock().expect("published").is_empty());
+}
+
+fn owned_summary(id: Uuid, name: &str, teams: Vec<OrganizationTeam>) -> OrganizationSummary {
+    OrganizationSummary {
+        id,
+        name: name.to_owned(),
+        owner_id: PROFILE,
+        teams,
+    }
+}
+
+#[tokio::test]
+async fn user_organization_deletion_runs_the_plan_for_every_owned_organization() {
+    let keep = Uuid::from_u128(0x71);
+    let drop = Uuid::from_u128(0x72);
+    let first = Uuid::from_u128(0x73);
+    let second = Uuid::from_u128(0x74);
+    let notifier = Arc::new(RecordingNotifier::default());
+    let teams = Arc::new(LeaveTeams {
+        file_counts: HashMap::from([(keep, 1), (drop, 0)]),
+        ..LeaveTeams::default()
+    });
+    let router = deletion_router(
+        Arc::new(Client {
+            owned: vec![
+                owned_summary(first, "Acme", vec![organization_team(keep, true)]),
+                owned_summary(second, "Beta", vec![organization_team(drop, true)]),
+            ],
+            ..Client::default()
+        }),
+        Arc::clone(&teams),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "notify-user-organizations-deletion",
+            Some(PROFILE),
+            Value::map([(Value::kw("profile-id"), Value::Uuid(PROFILE))]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        teams.prefixed.lock().expect("prefixed").as_slice(),
+        &[(keep, "[Acme] ".to_owned())]
+    );
+    assert_eq!(
+        teams.deleted.lock().expect("deleted").as_slice(),
+        &[(drop, true)]
+    );
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[0].0, first);
+    assert_eq!(published[1].0, second);
+}
+
+#[tokio::test]
+async fn user_organization_deletion_requires_a_session() {
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = deletion_router(
+        Arc::new(Client::default()),
+        Arc::new(LeaveTeams::default()),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "notify-user-organizations-deletion",
+            None,
+            Value::map([(Value::kw("profile-id"), Value::Uuid(PROFILE))]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(notifier.published.lock().expect("published").is_empty());
+}
+
+#[tokio::test]
+async fn user_organization_deletion_accepts_an_empty_owned_list() {
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = deletion_router(
+        Arc::new(Client::default()),
+        Arc::new(LeaveTeams::default()),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "notify-user-organizations-deletion",
+            Some(PROFILE),
+            Value::map([(Value::kw("profile-id"), Value::Uuid(PROFILE))]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(notifier.published.lock().expect("published").is_empty());
 }
 
