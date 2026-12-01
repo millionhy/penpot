@@ -6031,6 +6031,33 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.213 本轮（2026-12-01，第二百一十二批：backend-rust M115 团队外部邀请检查）
+
+- 目标：补 `check-team-external-invitations`，判断团队是否还有不属于
+  组织的待处理邀请。
+- 参数：`team-id` 与 `organization-id`；flag 关闭回
+  `{has-external-invitations false, allows-anybody false}`。
+- 行为：打开时先按 `teams/get-permissions` 要求 owner/admin，再做组织
+  `assert-membership`；随后读 `api/organizations/<org>/permissions`，按
+  `cto/allowed? :add-anybody-to-team` 的默认值判断：权限载荷不可用或缺少
+  `new-team-members` 键都按 `"anyone"`，直接回 `allows-anybody = true`。
+  否则取 `sql:get-team-invitation-emails`（未过期、按邮箱去重），用
+  `sql:get-profiles-by-emails` 把邮箱映射到 profile，再对照
+  `members-list` 找出不属于组织的邀请邮箱；有任意一个就回
+  `has-external-invitations = true`，没有 profile 的邮箱算外部。
+- 公共件：`NitrateClient` 增 `organization_permissions`（camelCase 权限
+  名折成 kebab-case）；`NitrateTeamStore` 增
+  `team_invitation_emails`，`PgTeamStore` 按 Clojure SQL 实现。
+- 测试：rpc 路由 6 条 + 命令内 3 条单测 + pg 1 条 `#[ignore]` live；
+  workspace 1140 passed + 75 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：`::db/transaction` 未移植；权限载荷 schema 不符时按 Clojure
+  的 nil 处理（从而 `allows-anybody` 为 true）；未跑真实 Nitrate 与
+  live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.212 本轮（2026-12-01，第二百一十一批：backend-rust M114 团队成员与多组织交集）
 
 - 目标：补 `all-team-members-in-organizations`，一次判断团队成员是否

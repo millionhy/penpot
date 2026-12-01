@@ -77,6 +77,26 @@ pub struct OrganizationMembership {
     pub organization_id: Option<Uuid>,
 }
 
+/// `schema:organization-permissions` of `api/organizations/<org>/permissions`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrganizationPermissions {
+    pub organization_id: Uuid,
+    pub owner_id: Uuid,
+    /// `:permissions` with camelCase keys folded to kebab-case.
+    pub permissions: HashMap<String, String>,
+}
+
+impl OrganizationPermissions {
+    /// `(cto/allowed? :add-anybody-to-team ...)`: a missing value defaults to
+    /// `"anyone"`; every present value must be exactly `"anyone"`.
+    #[must_use]
+    pub fn allows_anybody(&self) -> bool {
+        self.permissions
+            .get("new-team-members")
+            .is_none_or(|value| value == "anyone")
+    }
+}
+
 /// The one profile field the activation-code commands read.
 #[async_trait]
 pub trait NitrateProfileStore: Send + Sync {
@@ -131,6 +151,13 @@ pub trait NitrateClient: Send + Sync {
     /// the schema.
     async fn organization_members(&self, organization_id: Uuid)
         -> Result<Option<Vec<Uuid>>, Cause>;
+
+    /// `api/organizations/<org>/permissions`; `None` when the payload breaks
+    /// the schema.
+    async fn organization_permissions(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationPermissions>, Cause>;
 }
 
 /// The team reads `all-organization-members-in-team` needs. Kept apart from
@@ -147,6 +174,9 @@ pub trait NitrateTeamStore: Send + Sync {
 
     /// `(db/query cfg :team-profile-rel {:team-id team-id})` folded to ids.
     async fn team_member_ids(&self, team_id: Uuid) -> Result<Vec<Uuid>, Cause>;
+
+    /// `sql:get-team-invitation-emails`: distinct valid recipient emails.
+    async fn team_invitation_emails(&self, team_id: Uuid) -> Result<Vec<String>, Cause>;
 }
 
 /// Registers `get-subscription-warning`.
@@ -264,6 +294,25 @@ impl NitrateCommands {
                     "organization-ids",
                     ParamKind::Vec(Box::new(ParamKind::Uuid)),
                 ),
+            ])),
+        );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        let profiles = Arc::clone(&self.profiles);
+        registry.register(
+            Command::new("check-team-external-invitations", move |ctx| {
+                check_team_external_invitations(
+                    enabled,
+                    client.clone(),
+                    Arc::clone(&teams),
+                    Arc::clone(&profiles),
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required("organization-id", ParamKind::Uuid),
             ])),
         );
     }
@@ -662,6 +711,91 @@ fn all_team_members_in_organizations(
     })
 }
 
+/// `get-external-invitation-info`: pending team invitations whose recipient is
+/// not an organization member. When the organization allows anybody to join a
+/// team, the check answers `allows-anybody` without looking at invitations.
+fn check_team_external_invitations(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    profiles: Arc<dyn NitrateProfileStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        if !enabled {
+            return Ok(CommandResult::ok(external_invitations_value(false, false)));
+        }
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(team_id) = ctx.param("team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+
+        let flags = teams.team_permissions(profile_id, team_id).await?;
+        let allowed = flags.is_some_and(|flags| flags.is_owner || flags.is_admin);
+        if !allowed {
+            return Err(insufficient_permissions());
+        }
+
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        assert_membership(client.as_ref(), profile_id, organization_id).await?;
+
+        // A missing permissions payload folds to the defaults, where
+        // `new-team-members` is `"anyone"`.
+        let permissions = client.organization_permissions(organization_id).await?;
+        let allows_anybody = permissions
+            .as_ref()
+            .is_none_or(OrganizationPermissions::allows_anybody);
+        if allows_anybody {
+            return Ok(CommandResult::ok(external_invitations_value(false, true)));
+        }
+
+        let emails = teams.team_invitation_emails(team_id).await?;
+        if emails.is_empty() {
+            return Ok(CommandResult::ok(external_invitations_value(false, false)));
+        }
+        let by_email: HashMap<String, Uuid> = profiles
+            .profile_ids_by_emails(&emails)
+            .await?
+            .into_iter()
+            .collect();
+        let organization_member_ids: HashSet<Uuid> = client
+            .organization_members(organization_id)
+            .await?
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let member_emails: HashSet<&str> = by_email
+            .iter()
+            .filter(|(_, profile_id)| organization_member_ids.contains(profile_id))
+            .map(|(email, _)| email.as_str())
+            .collect();
+        let has_external = emails
+            .iter()
+            .any(|email| !member_emails.contains(email.as_str()));
+        Ok(CommandResult::ok(external_invitations_value(
+            has_external,
+            false,
+        )))
+    })
+}
+
+fn external_invitations_value(has_external: bool, allows_anybody: bool) -> Value {
+    Value::map([
+        (
+            Value::kw("has-external-invitations"),
+            Value::Bool(has_external),
+        ),
+        (Value::kw("allows-anybody"), Value::Bool(allows_anybody)),
+    ])
+}
+
 fn invalid_activation_code() -> Cause {
     cause(
         "validation",
@@ -834,6 +968,19 @@ impl NitrateClient for NitrateHttpClient {
             )
             .await?;
         Ok(body.and_then(|body| parse_organization_members(&body)))
+    }
+
+    async fn organization_permissions(
+        &self,
+        organization_id: Uuid,
+    ) -> Result<Option<OrganizationPermissions>, Cause> {
+        let body = self
+            .fetch(
+                &format!("api/organizations/{organization_id}/permissions"),
+                None,
+            )
+            .await?;
+        Ok(body.and_then(|body| parse_organization_permissions(&body)))
     }
 }
 
@@ -1108,6 +1255,54 @@ fn parse_organization_members(body: &str) -> Option<Vec<Uuid>> {
         .iter()
         .map(|item| item.as_str().and_then(|text| Uuid::parse_str(text).ok()))
         .collect()
+}
+
+/// `schema:organization-permissions`: `organization-id`, `owner-id` and a
+/// keyword-to-string `permissions` map. A null value breaks the schema, just
+/// like `[:map-of :keyword :string]` does.
+fn parse_organization_permissions(body: &str) -> Option<OrganizationPermissions> {
+    let Json::Object(map) = decode_json(body)? else {
+        return None;
+    };
+    let organization_id = map
+        .get("organization-id")
+        .or_else(|| map.get("organizationId"))
+        .and_then(Json::as_str)
+        .and_then(|text| Uuid::parse_str(text).ok())?;
+    let owner_id = map
+        .get("owner-id")
+        .or_else(|| map.get("ownerId"))
+        .and_then(Json::as_str)
+        .and_then(|text| Uuid::parse_str(text).ok())?;
+    let Json::Object(raw_permissions) = map.get("permissions")? else {
+        return None;
+    };
+    let mut permissions = HashMap::with_capacity(raw_permissions.len());
+    for (key, value) in raw_permissions {
+        let Json::String(value) = value else {
+            return None;
+        };
+        permissions.insert(kebab_case(key), value.clone());
+    }
+    Some(OrganizationPermissions {
+        organization_id,
+        owner_id,
+        permissions,
+    })
+}
+
+/// `json/read-kebab-key`'s effect on the permission names.
+fn kebab_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for character in name.chars() {
+        if character.is_ascii_uppercase() {
+            out.push('-');
+            out.push(character.to_ascii_lowercase());
+        } else {
+            out.push(character);
+        }
+    }
+    out
 }
 
 /// `Ok(None)` when the key is absent or null, `Ok(Some(days))` for an
@@ -1535,6 +1730,93 @@ mod tests {
             format!("http://nitrate.test/api/organizations/{organization_id}/members-list")
         );
         assert!(requests[1]
+            .headers
+            .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    #[test]
+    fn parses_organization_permissions() {
+        let permissions = parse_organization_permissions(
+            r#"{"organizationId":"00000000-0000-0000-0000-00000000000a",
+                "ownerId":"00000000-0000-0000-0000-00000000000b",
+                "permissions":{"newTeamMembers":"members","moveTeams":"always"}}"#,
+        )
+        .expect("permissions");
+        assert_eq!(permissions.organization_id, Uuid::from_u128(0x0a));
+        assert_eq!(permissions.owner_id, Uuid::from_u128(0x0b));
+        assert_eq!(
+            permissions
+                .permissions
+                .get("new-team-members")
+                .map(String::as_str),
+            Some("members")
+        );
+        assert_eq!(
+            permissions
+                .permissions
+                .get("move-teams")
+                .map(String::as_str),
+            Some("always")
+        );
+        assert!(!permissions.allows_anybody());
+
+        let defaults = parse_organization_permissions(
+            r#"{"organization-id":"00000000-0000-0000-0000-00000000000a",
+                "owner-id":"00000000-0000-0000-0000-00000000000b",
+                "permissions":{}}"#,
+        )
+        .expect("defaults");
+        assert!(
+            defaults.allows_anybody(),
+            "the missing value defaults to anyone"
+        );
+
+        let anyone = parse_organization_permissions(
+            r#"{"organization-id":"00000000-0000-0000-0000-00000000000a",
+                "owner-id":"00000000-0000-0000-0000-00000000000b",
+                "permissions":{"new-team-members":"anyone"}}"#,
+        )
+        .expect("anyone");
+        assert!(anyone.allows_anybody());
+    }
+
+    #[test]
+    fn rejects_bad_permission_payloads() {
+        for body in [
+            r"{}",
+            r#"{"organization-id":"00000000-0000-0000-0000-00000000000a"}"#,
+            r#"{"organization-id":"nope","owner-id":"00000000-0000-0000-0000-00000000000b","permissions":{}}"#,
+            r#"{"organization-id":"00000000-0000-0000-0000-00000000000a","owner-id":"00000000-0000-0000-0000-00000000000b","permissions":{"new-team-members":null}}"#,
+            r#"{"organization-id":"00000000-0000-0000-0000-00000000000a","owner-id":"00000000-0000-0000-0000-00000000000b","permissions":{"new-team-members":7}}"#,
+            r#"{"organization-id":"00000000-0000-0000-0000-00000000000a","owner-id":"00000000-0000-0000-0000-00000000000b","permissions":[]}"#,
+            "[]",
+            "nope",
+        ] {
+            assert_eq!(parse_organization_permissions(body), None, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn organization_permissions_use_the_clojure_path() {
+        let organization_id = Uuid::from_u128(0x0a);
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"organizationId":"00000000-0000-0000-0000-00000000000a",
+                "ownerId":"00000000-0000-0000-0000-00000000000b",
+                "permissions":{"newTeamMembers":"members"}}"#,
+        )]);
+        let permissions = client(Arc::clone(&transport))
+            .organization_permissions(organization_id)
+            .await
+            .expect("permissions")
+            .expect("some");
+        assert!(!permissions.allows_anybody());
+        let requests = transport.requests();
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/permissions")
+        );
+        assert!(requests[0]
             .headers
             .contains(&("x-profile-id".to_owned(), String::new())));
     }

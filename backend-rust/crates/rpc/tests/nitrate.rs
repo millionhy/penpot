@@ -1,5 +1,6 @@
 //! `get-subscription-warning` through the real router (M109).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -10,7 +11,8 @@ use errors::Cause;
 use http_body_util::BodyExt;
 use rpc::commands::nitrate::{
     NitrateClient, NitrateCommands, NitrateConnectivity, NitrateIdentity, NitrateProfileStore,
-    NitrateTeamStore, OrganizationMembership, OwnedOrganizationSummary, SubscriptionWarning,
+    NitrateTeamStore, OrganizationMembership, OrganizationPermissions, OwnedOrganizationSummary,
+    SubscriptionWarning,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
@@ -57,6 +59,7 @@ struct Client {
     memberships_by_org: Vec<(Uuid, OrganizationMembership)>,
     members: Option<Vec<Uuid>>,
     members_by_org: Vec<(Uuid, Option<Vec<Uuid>>)>,
+    permissions: Option<OrganizationPermissions>,
     error: Option<Cause>,
 }
 
@@ -165,6 +168,16 @@ impl NitrateClient for Client {
         }
         Ok(self.members.clone())
     }
+
+    async fn organization_permissions(
+        &self,
+        _organization_id: Uuid,
+    ) -> Result<Option<OrganizationPermissions>, Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.permissions.clone())
+    }
 }
 
 #[derive(Default)]
@@ -208,6 +221,35 @@ impl NitrateTeamStore for Teams {
     async fn team_member_ids(&self, _team_id: Uuid) -> Result<Vec<Uuid>, Cause> {
         Ok(self.member_ids.clone())
     }
+
+    async fn team_invitation_emails(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(Vec::new())
+    }
+}
+
+/// Wraps [`Teams`] with the pending invitation emails of one team.
+struct InvitingTeams {
+    inner: Teams,
+    emails: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl NitrateTeamStore for InvitingTeams {
+    async fn team_permissions(
+        &self,
+        profile_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        self.inner.team_permissions(profile_id, team_id).await
+    }
+
+    async fn team_member_ids(&self, team_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        self.inner.team_member_ids(team_id).await
+    }
+
+    async fn team_invitation_emails(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(self.emails.clone())
+    }
 }
 
 fn app(enabled: bool, client: Option<Arc<Client>>) -> Router {
@@ -233,7 +275,7 @@ fn app_full(
     enabled: bool,
     client: Option<Arc<Client>>,
     profiles: Arc<Profiles>,
-    teams: Arc<Teams>,
+    teams: Arc<dyn NitrateTeamStore>,
 ) -> Router {
     let mut registry = Registry::new();
     NitrateCommands::new(
@@ -1195,6 +1237,217 @@ async fn all_team_members_in_organizations_checks_every_membership_first() {
             "all-team-members-in-organizations",
             Some(PROFILE),
             organizations_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("user-doesnt-belong-organization")
+    );
+}
+
+fn permissions_with(new_team_members: Option<&str>) -> OrganizationPermissions {
+    let mut permissions = HashMap::new();
+    if let Some(value) = new_team_members {
+        permissions.insert("new-team-members".to_owned(), value.to_owned());
+    }
+    OrganizationPermissions {
+        organization_id: ORGANIZATION,
+        owner_id: Uuid::from_u128(1),
+        permissions,
+    }
+}
+
+fn external_app(client: Arc<Client>, profiles: Arc<Profiles>, emails: &[&str]) -> Router {
+    let teams = Arc::new(InvitingTeams {
+        inner: Teams {
+            flags: Some(admin_flags()),
+            member_ids: Vec::new(),
+        },
+        emails: emails.iter().map(|email| (*email).to_owned()).collect(),
+    });
+    app_full(true, Some(client), profiles, teams)
+}
+
+fn external_params() -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+    ])
+}
+
+#[tokio::test]
+async fn check_team_external_invitations_is_false_when_the_flag_is_off() {
+    let router = app(false, None);
+    let response = send(
+        &router,
+        post_params(
+            "check-team-external-invitations",
+            Some(PROFILE),
+            external_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(
+        data.get_kw("has-external-invitations"),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(data.get_kw("allows-anybody"), Some(&Value::Bool(false)));
+}
+
+#[tokio::test]
+async fn check_team_external_invitations_allows_anybody_by_default() {
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        permissions: None,
+        ..Client::default()
+    });
+    let router = external_app(
+        client,
+        Arc::new(Profiles::default()),
+        &["outsider@example.com"],
+    );
+    let response = send(
+        &router,
+        post_params(
+            "check-team-external-invitations",
+            Some(PROFILE),
+            external_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(data.get_kw("allows-anybody"), Some(&Value::Bool(true)));
+    assert_eq!(
+        data.get_kw("has-external-invitations"),
+        Some(&Value::Bool(false))
+    );
+}
+
+#[tokio::test]
+async fn check_team_external_invitations_sees_an_outsider() {
+    let alice = Uuid::from_u128(0x11);
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        permissions: Some(permissions_with(Some("members"))),
+        members: Some(vec![alice]),
+        ..Client::default()
+    });
+    let profiles = Arc::new(Profiles {
+        email: None,
+        ids: vec![("member@example.com".to_owned(), alice)],
+    });
+    let router = external_app(client, profiles, &["outsider@example.com"]);
+    let response = send(
+        &router,
+        post_params(
+            "check-team-external-invitations",
+            Some(PROFILE),
+            external_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(
+        data.get_kw("has-external-invitations"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(data.get_kw("allows-anybody"), Some(&Value::Bool(false)));
+}
+
+#[tokio::test]
+async fn check_team_external_invitations_ignores_members() {
+    let alice = Uuid::from_u128(0x11);
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        permissions: Some(permissions_with(Some("members"))),
+        members: Some(vec![alice]),
+        ..Client::default()
+    });
+    let profiles = Arc::new(Profiles {
+        email: None,
+        ids: vec![("member@example.com".to_owned(), alice)],
+    });
+    let router = external_app(client, profiles, &["member@example.com"]);
+    let response = send(
+        &router,
+        post_params(
+            "check-team-external-invitations",
+            Some(PROFILE),
+            external_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = body(response).await;
+    assert_eq!(
+        data.get_kw("has-external-invitations"),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(data.get_kw("allows-anybody"), Some(&Value::Bool(false)));
+}
+
+#[tokio::test]
+async fn check_team_external_invitations_requires_team_admin() {
+    let teams = Arc::new(Teams {
+        flags: Some(RoleFlags {
+            is_owner: false,
+            is_admin: false,
+            can_edit: true,
+        }),
+        member_ids: Vec::new(),
+    });
+    let router = app_full(
+        true,
+        Some(Arc::new(Client::default())),
+        Arc::new(Profiles::default()),
+        teams,
+    );
+    let response = send(
+        &router,
+        post_params(
+            "check-team-external-invitations",
+            Some(PROFILE),
+            external_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("insufficient-permissions")
+    );
+}
+
+#[tokio::test]
+async fn check_team_external_invitations_requires_organization_membership() {
+    let client = Arc::new(Client {
+        membership: Some(membership(false)),
+        permissions: Some(permissions_with(Some("members"))),
+        ..Client::default()
+    });
+    let router = external_app(
+        client,
+        Arc::new(Profiles::default()),
+        &["outsider@example.com"],
+    );
+    let response = send(
+        &router,
+        post_params(
+            "check-team-external-invitations",
+            Some(PROFILE),
+            external_params(),
         ),
     )
     .await;

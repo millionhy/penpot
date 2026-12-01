@@ -1535,9 +1535,14 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 按空集处理恒为 true。新增 `NitrateTeamStore` 两条读，由 `PgTeamStore`
 实现。M114 补了 `all-team-members-in-organizations`：flag 关闭回 `{}`；
 打开时同样要求 owner/admin，先校验请求者在每个组织内的成员资格，再逐个
-组织比较团队成员是否都在其中，回 `{org-id: bool}`。下一步转向
-`check-team-external-invitations`；`update-file` 与 binfile 依赖仍暂缓，
-`clone-template` 也受 binfile 约束。
+组织比较团队成员是否都在其中，回 `{org-id: bool}`。M115 补了
+`check-team-external-invitations`：读组织权限判断
+`add-anybody-to-team`（缺省 `"anyone"`），否则从未过期邀请邮箱里去掉
+组织成员，回 `{has-external-invitations, allows-anybody}`；新增
+`organization_permissions` 与 `team_invitation_emails` 两条读。下一步转向
+`get-leave-organization-summary` 与 `create-team-with-invitations`；
+`check-nitrate-sso` 需要 OIDC 发现与会话 SSO 状态，留到之后；`update-file`
+与 binfile 依赖仍暂缓，`clone-template` 也受 binfile 约束。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

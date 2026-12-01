@@ -313,6 +313,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `team-id` 与 `organization-ids`；flag 关闭回 `{}`。打开时同样要求
   owner/admin，先逐组织校验请求者成员资格（任一失败即报错），再逐个
   组织判断团队成员是否都在其中，回 `{org-id: bool}`。
+- M115 已有：`check-team-external-invitations`。参数
+  `team-id`/`organization-id`；flag 关闭回两个 `false`。打开时要求
+  owner/admin 并校验组织成员，读组织权限判断
+  `add-anybody-to-team`（缺省 `"anyone"`）；否则把未过期邀请邮箱与
+  组织成员对照，回 `{has-external-invitations, allows-anybody}`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.212 为 M114 团队成员与多组织交集；§7.211 为 M113 组织成员与团队交集 |
+| 最新记录 | §7.213 为 M115 团队外部邀请检查；§7.212 为 M114 团队成员与多组织交集 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -174,6 +174,7 @@
 | 阶段 B（M112） | **M112 ✅（2026-12-01）**：`check-organization-members`。参数 `organization-id` 与 `emails`；flag 关闭回 `{}`。打开时先 `assert-membership`（`api/organizations/<org>/members/<profile>`，缺 `isMember`/`organizationId` 回 `organization-does-not-exist`，非成员回 `user-doesnt-belong-organization`），再按 `sql:get-profiles-by-emails` 查未删除 profile，读 `api/organizations/<org>/members-list`，逐邮箱回布尔值；成员列表不可用时全 false。`NitrateClient` 增两条读，`NitrateProfileStore` 增 `profile_ids_by_emails`。同时清掉 Rust 1.98 的旧 pedantic lint。rpc 路由 6 条 + 命令内 3 条单测 + pg 1 条 `#[ignore]` live；workspace 1120 passed + 73 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.210。已知偏差：`::db/transaction` 未移植、未跑真实 Nitrate 与 live PG |
 | 阶段 B（M113） | **M113 ✅（2026-12-01）**：`all-organization-members-in-team`。参数 `team-id`/`organization-id`；flag 关闭回 `false`。打开时先按 `teams/get-permissions` 要求 owner/admin（非成员或只读回 `insufficient-permissions`），再做组织成员校验，最后比较组织成员集合是否为 `team_profile_rel` 成员集合的子集；成员列表不可用时按空集恒为 true。新增 `NitrateTeamStore`（`team_permissions`/`team_member_ids`），`PgTeamStore` 实现，server 复用同一个团队仓储。rpc 路由 6 条 + pg 1 条 `#[ignore]` live；workspace 1126 passed + 74 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.211。已知偏差：组织 owner 读权限回退未接、未跑真实 Nitrate 与 live PG |
 | 阶段 B（M114） | **M114 ✅（2026-12-01）**：`all-team-members-in-organizations`。参数 `team-id`/`organization-ids`；flag 关闭回 `{}`。打开时先要求 owner/admin，取团队成员后逐组织 `assert-membership`（任一失败整体报错），再逐个组织比较团队成员是否都在其中，回 `{org-id: bool}`；成员列表不可用时团队非空即 false。复用 `NitrateTeamStore`，无新增存储方法。rpc 路由 5 条；workspace 1131 passed + 74 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.212。已知偏差：组织成员顺序查询、未跑真实 Nitrate 与 live PG |
+| 阶段 B（M115） | **M115 ✅（2026-12-01）**：`check-team-external-invitations`。参数 `team-id`/`organization-id`；flag 关闭回 `{has-external-invitations false, allows-anybody false}`。打开时先要求 owner/admin 再验组织成员，读 `api/organizations/<org>/permissions` 判断 `add-anybody-to-team`（缺省 `"anyone"`，直接回 `allows-anybody true`）；否则取未过期且去重的邀请邮箱，用 `get-profiles-by-emails` 与 `members-list` 过滤出非组织成员，回 `has-external-invitations`。新增 `organization_permissions` 与 `team_invitation_emails`。rpc 路由 6 条 + 命令内 3 条单测 + pg 1 条 `#[ignore]` live；workspace 1140 passed + 75 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.213。已知偏差：`::db/transaction` 未移植、未跑真实 Nitrate 与 live PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

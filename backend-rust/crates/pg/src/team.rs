@@ -139,6 +139,14 @@ const SQL_TEAM_INVITATIONS: &str = "SELECT email_to AS email, role, \
 const SQL_TEAM_MEMBER_IDS: &str = "SELECT profile_id FROM team_profile_rel \
   WHERE team_id = $1";
 
+/// `sql:get-team-invitation-emails`: distinct valid recipients.
+const SQL_TEAM_INVITATION_EMAILS: &str = "SELECT DISTINCT ON (email_to) \
+        email_to AS email \
+   FROM team_invitation \
+  WHERE team_id = $1 \
+    AND valid_until >= now() \
+  ORDER BY email_to, valid_until DESC, created_at DESC";
+
 /// `create-team*` insert, returning the fields the response carries.
 const SQL_INSERT_TEAM: &str = "INSERT INTO team \
         (id, name, features, is_default, created_at, modified_at) \
@@ -745,6 +753,17 @@ impl NitrateTeamStore for PgTeamStore {
             .map_err(db::map_sqlx)?;
         rows.into_iter()
             .map(|row| row.try_get("profile_id").map_err(db::map_sqlx))
+            .collect()
+    }
+
+    async fn team_invitation_emails(&self, team_id: Uuid) -> Result<Vec<String>, Cause> {
+        let rows = sqlx::query(SQL_TEAM_INVITATION_EMAILS)
+            .bind(team_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| row.try_get("email").map_err(db::map_sqlx))
             .collect()
     }
 }

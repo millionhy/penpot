@@ -116,3 +116,57 @@ async fn team_member_ids_lists_every_relation() {
         .await
         .expect("cleanup profiles");
 }
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn team_invitation_emails_skip_expired_rows() {
+    let database = database();
+    let teams = PgTeamStore::new(database.clone());
+    let owner = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO profile (id, email, fullname, password, is_active) \
+         VALUES ($1, $2, 'Owner', '!', true)",
+    )
+    .bind(owner)
+    .bind(format!("rust-nitrate-invite-{owner}@example.com"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    let created = teams
+        .create_team(owner, "Invitations", &[], false, 1_700_000_000_000)
+        .await
+        .expect("create team");
+
+    for (email, window) in [
+        ("valid@example.com", "1 day"),
+        ("expired@example.com", "-1 day"),
+    ] {
+        sqlx::query(
+            "INSERT INTO team_invitation (team_id, email_to, role, valid_until) \
+             VALUES ($1, $2, 'editor', now() + ($3::text)::interval)",
+        )
+        .bind(created.id)
+        .bind(email)
+        .bind(window)
+        .execute(database.pool())
+        .await
+        .expect("insert invitation");
+    }
+
+    let emails = teams
+        .team_invitation_emails(created.id)
+        .await
+        .expect("emails");
+    assert_eq!(emails, vec!["valid@example.com".to_owned()]);
+
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(created.id)
+        .execute(database.pool())
+        .await
+        .expect("cleanup team");
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(owner)
+        .execute(database.pool())
+        .await
+        .expect("cleanup profile");
+}
