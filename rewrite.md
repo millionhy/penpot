@@ -6031,6 +6031,30 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.216 本轮（2026-12-01，第二百一十五批：backend-rust M118 团队移出组织）
+
+- 目标：补 `remove-team-from-organization`，把自有团队从组织里移出。
+- 参数：`team-id`、`organization-id` 与 `organization-name`；组织名在
+  Clojure 里只用于通知，Rust 未发广播，但仍按 schema 要求接收。
+- 行为：先按 `teams/get-permissions` 要求团队 owner，非 owner 回
+  `insufficient-permissions`；默认团队回 `cant-move-default-team`。
+  flag 关闭时按 Clojure 的 nil membership 回
+  `organization-does-not-exist`。打开后先 `assert-membership`，再读组织
+  权限：`move-teams` 缺省 `"always"` 放行，`"myOrganizations"`、
+  `"never"` 与其它值拒绝；权限载荷不可用同样回 `not-allowed`。最后
+  POST `api/organizations/<org>/remove-team`，请求体为
+  `{"teamId": "<uuid>"}`，空 `x-profile-id`，成功回 204。
+- 公共件：`NitrateClient` 增 `remove_team_from_organization` 与通用
+  POST 助手；`NitrateTeamStore` 增 `team_is_default`；
+  `OrganizationPermissions` 增 `allows_move_team`。
+- 测试：rpc 路由 7 条 + 命令内 1 条 HTTP 单测；workspace 1161 passed +
+  76 ignored；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：未发 `dashboard.team-no-longer-belong-organization`
+  broadcast；未跑真实 Nitrate。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.215 本轮（2026-12-01，第二百一十四批：backend-rust M117 建团队并邀请）
 
 - 目标：补 `create-team-with-invitations`，一次创建团队并向邮箱列表发

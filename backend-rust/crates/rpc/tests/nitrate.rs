@@ -47,6 +47,7 @@ impl SessionResolver for Resolver {
 #[derive(Default)]
 struct Client {
     calls: Mutex<Vec<Uuid>>,
+    removed_teams: Mutex<Vec<(Uuid, Uuid)>>,
     warning: Option<SubscriptionWarning>,
     connectivity: Option<NitrateConnectivity>,
     organizations: Option<Vec<OwnedOrganizationSummary>>,
@@ -190,6 +191,21 @@ impl NitrateClient for Client {
         }
         Ok(self.summary.clone())
     }
+
+    async fn remove_team_from_organization(
+        &self,
+        organization_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<(), Cause> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.removed_teams
+            .lock()
+            .expect("removed teams")
+            .push((organization_id, team_id));
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -256,6 +272,10 @@ impl NitrateTeamStore for Teams {
     ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
         Ok(Vec::new())
     }
+
+    async fn team_is_default(&self, _team_id: Uuid) -> Result<Option<bool>, Cause> {
+        Ok(None)
+    }
 }
 
 /// Wraps [`Teams`] with the pending invitation emails of one team.
@@ -301,6 +321,10 @@ impl NitrateTeamStore for InvitingTeams {
         team_ids: &[Uuid],
     ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
         self.inner.team_member_rows(team_ids).await
+    }
+
+    async fn team_is_default(&self, team_id: Uuid) -> Result<Option<bool>, Cause> {
+        self.inner.team_is_default(team_id).await
     }
 }
 
@@ -1596,6 +1620,10 @@ impl NitrateTeamStore for LeaveTeams {
     ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
         Ok(self.members.clone())
     }
+
+    async fn team_is_default(&self, _team_id: Uuid) -> Result<Option<bool>, Cause> {
+        Ok(None)
+    }
 }
 
 fn leave_params() -> Value {
@@ -1822,5 +1850,271 @@ async fn leave_summary_is_not_valid_when_the_flag_is_off() {
             .get_kw("code")
             .and_then(Value::as_keyword),
         Some("not-valid-teams")
+    );
+}
+
+struct MovingTeams {
+    flags: Option<RoleFlags>,
+    is_default: Option<bool>,
+}
+
+#[async_trait::async_trait]
+impl NitrateTeamStore for MovingTeams {
+    async fn team_permissions(
+        &self,
+        _profile_id: Uuid,
+        _team_id: Uuid,
+    ) -> Result<Option<RoleFlags>, Cause> {
+        Ok(self.flags)
+    }
+
+    async fn team_member_ids(&self, _team_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn team_invitation_emails(&self, _team_id: Uuid) -> Result<Vec<String>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn organization_teams_for_profile(
+        &self,
+        _profile_id: Uuid,
+        _team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamRow>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn team_file_counts(&self, _team_ids: &[Uuid]) -> Result<HashMap<Uuid, i64>, Cause> {
+        Ok(HashMap::new())
+    }
+
+    async fn team_member_rows(
+        &self,
+        _team_ids: &[Uuid],
+    ) -> Result<Vec<NitrateTeamMemberRow>, Cause> {
+        Ok(Vec::new())
+    }
+
+    async fn team_is_default(&self, _team_id: Uuid) -> Result<Option<bool>, Cause> {
+        Ok(self.is_default)
+    }
+}
+
+fn owner_flags() -> RoleFlags {
+    RoleFlags {
+        is_owner: true,
+        is_admin: true,
+        can_edit: true,
+    }
+}
+
+fn move_params() -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+        (Value::kw("organization-name"), Value::str("Acme")),
+    ])
+}
+
+fn move_permissions(value: Option<&str>) -> OrganizationPermissions {
+    let mut permissions = HashMap::new();
+    if let Some(value) = value {
+        permissions.insert("move-teams".to_owned(), value.to_owned());
+    }
+    OrganizationPermissions {
+        organization_id: ORGANIZATION,
+        owner_id: Uuid::from_u128(1),
+        permissions,
+    }
+}
+
+fn moving_app(flags: Option<RoleFlags>, is_default: Option<bool>, client: Arc<Client>) -> Router {
+    app_full(
+        true,
+        Some(client),
+        Arc::new(Profiles::default()),
+        Arc::new(MovingTeams { flags, is_default }),
+    )
+}
+
+#[tokio::test]
+async fn remove_team_from_organization_calls_nitrate() {
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        permissions: Some(move_permissions(None)),
+        ..Client::default()
+    });
+    let router = moving_app(Some(owner_flags()), Some(false), Arc::clone(&client));
+    let response = send(
+        &router,
+        post_params(
+            "remove-team-from-organization",
+            Some(PROFILE),
+            move_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        client.removed_teams.lock().expect("removed").as_slice(),
+        &[(ORGANIZATION, TEAM)]
+    );
+}
+
+#[tokio::test]
+async fn remove_team_from_organization_requires_the_owner() {
+    let client = Arc::new(Client::default());
+    let router = moving_app(Some(admin_flags()), Some(false), client);
+    let response = send(
+        &router,
+        post_params(
+            "remove-team-from-organization",
+            Some(PROFILE),
+            move_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("insufficient-permissions")
+    );
+}
+
+#[tokio::test]
+async fn remove_team_from_organization_rejects_the_default_team() {
+    let client = Arc::new(Client::default());
+    let router = moving_app(Some(owner_flags()), Some(true), client);
+    let response = send(
+        &router,
+        post_params(
+            "remove-team-from-organization",
+            Some(PROFILE),
+            move_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("cant-move-default-team")
+    );
+}
+
+#[tokio::test]
+async fn remove_team_from_organization_requires_membership() {
+    let client = Arc::new(Client {
+        membership: Some(membership(false)),
+        permissions: Some(move_permissions(None)),
+        ..Client::default()
+    });
+    let router = moving_app(Some(owner_flags()), Some(false), client);
+    let response = send(
+        &router,
+        post_params(
+            "remove-team-from-organization",
+            Some(PROFILE),
+            move_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("user-doesnt-belong-organization")
+    );
+}
+
+#[tokio::test]
+async fn remove_team_from_organization_needs_readable_permissions() {
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        permissions: None,
+        ..Client::default()
+    });
+    let router = moving_app(Some(owner_flags()), Some(false), client);
+    let response = send(
+        &router,
+        post_params(
+            "remove-team-from-organization",
+            Some(PROFILE),
+            move_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-allowed")
+    );
+}
+
+#[tokio::test]
+async fn remove_team_from_organization_honors_the_move_policy() {
+    let client = Arc::new(Client {
+        membership: Some(membership(true)),
+        permissions: Some(move_permissions(Some("never"))),
+        ..Client::default()
+    });
+    let router = moving_app(Some(owner_flags()), Some(false), Arc::clone(&client));
+    let response = send(
+        &router,
+        post_params(
+            "remove-team-from-organization",
+            Some(PROFILE),
+            move_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("not-allowed")
+    );
+    assert!(client.removed_teams.lock().expect("removed").is_empty());
+}
+
+#[tokio::test]
+async fn remove_team_from_organization_is_unavailable_when_the_flag_is_off() {
+    let router = app_full(
+        false,
+        None,
+        Arc::new(Profiles::default()),
+        Arc::new(MovingTeams {
+            flags: Some(owner_flags()),
+            is_default: Some(false),
+        }),
+    );
+    let response = send(
+        &router,
+        post_params(
+            "remove-team-from-organization",
+            Some(PROFILE),
+            move_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body(response)
+            .await
+            .get_kw("code")
+            .and_then(Value::as_keyword),
+        Some("organization-does-not-exist")
     );
 }

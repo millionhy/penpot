@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.215 为 M117 建团队并邀请；§7.214 为 M116 离开组织摘要 |
+| 最新记录 | §7.216 为 M118 团队移出组织；§7.215 为 M117 建团队并邀请 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -177,6 +177,7 @@
 | 阶段 B（M115） | **M115 ✅（2026-12-01）**：`check-team-external-invitations`。参数 `team-id`/`organization-id`；flag 关闭回 `{has-external-invitations false, allows-anybody false}`。打开时先要求 owner/admin 再验组织成员，读 `api/organizations/<org>/permissions` 判断 `add-anybody-to-team`（缺省 `"anyone"`，直接回 `allows-anybody true`）；否则取未过期且去重的邀请邮箱，用 `get-profiles-by-emails` 与 `members-list` 过滤出非组织成员，回 `has-external-invitations`。新增 `organization_permissions` 与 `team_invitation_emails`。rpc 路由 6 条 + 命令内 3 条单测 + pg 1 条 `#[ignore]` live；workspace 1140 passed + 75 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.213。已知偏差：`::db/transaction` 未移植、未跑真实 Nitrate 与 live PG |
 | 阶段 B（M116） | **M116 ✅（2026-12-01）**：`get-leave-organization-summary`。参数 `id`/`default-team-id`；flag 关闭回 `not-valid-teams`。打开时读组织摘要与 `sql:get-member-teams-info`，要求默认团队在请求者团队内；自有单人团队进删除候选，自有多人团队进转移，非自有多人团队进退出。再读组织成员关系与成员列表，按 `sql:get-teams-files-counts` 把有文件候选与默认团队改为脱离；转移列表批量取成员并排除请求者。新增 `organization_summary`、`created_at` 与三条团队读。rpc 路由 5 条 + 命令内 4 条单测 + pg 1 条 `#[ignore]` live；workspace 1149 passed + 76 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.214。已知偏差：`::db/transaction` 未移植、flag 关闭与 Clojure 的报错路径不完全一致、未跑真实 Nitrate 与 live PG |
 | 阶段 B（M117） | **M117 ✅（2026-12-01）**：`create-team-with-invitations`。参数 `name`/可选 `features`/`emails`/`role`，封闭 schema 拒绝 `id`。清理并去重邮箱，超过 25 回 `max-invitations-by-request`；确认邀请者未静音后建团队，再复用邀请流水线写行、签令牌并入队邮件；回团队对象。新增 `TeamCreationStore` 窄接口并由 `PgTeamStore` 实现，服务器注入邀请命令。邀请路由 22 条；workspace 1153 passed + 76 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.215。已知偏差：quotes/audit/broadcast/feature 白名单未接、团队与邀请行不在同一事务、未跑真实 Nitrate 与邮件投递 |
+| 阶段 B（M118） | **M118 ✅（2026-12-01）**：`remove-team-from-organization`。参数 `team-id`/`organization-id`/`organization-name`；要求团队 owner 且非默认团队，flag 关闭回 `organization-does-not-exist`；打开时校验组织成员与 `move-teams` 策略（缺省 `"always"`，否则仅 `"always"` 放行），再 POST `api/organizations/<org>/remove-team`，成功回 204。新增 `remove_team_from_organization`、POST 助手、`team_is_default` 与 `allows_move_team`。rpc 路由 7 条 + 命令内 1 条单测；workspace 1161 passed + 76 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.216。已知偏差：未发团队变更 broadcast、未跑真实 Nitrate |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

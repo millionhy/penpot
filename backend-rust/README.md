@@ -327,6 +327,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `features`、`emails` 与 `role`；清理去重邮箱并检查 25 条上限，确认
   邀请者未静音后建团队，再复用邀请流水线写行、签令牌并入队邮件；回
   团队对象。新增窄 trait `TeamCreationStore`。
+- M118 已有：`remove-team-from-organization`。参数 `team-id`、
+  `organization-id` 与 `organization-name`；要求团队 owner 且非默认
+  团队，校验组织成员资格与 `move-teams`（缺省 `"always"`），再 POST
+  `api/organizations/<org>/remove-team`，成功回 204。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

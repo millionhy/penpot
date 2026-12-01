@@ -874,6 +874,20 @@ impl NitrateTeamStore for PgTeamStore {
             })
             .collect()
     }
+
+    async fn team_is_default(&self, team_id: Uuid) -> Result<Option<bool>, Cause> {
+        let row = sqlx::query(
+            "SELECT is_default FROM team \
+              WHERE id = $1 \
+                AND deleted_at IS NULL",
+        )
+        .bind(team_id)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("is_default").map_err(db::map_sqlx))
+            .transpose()
+    }
 }
 
 #[async_trait]

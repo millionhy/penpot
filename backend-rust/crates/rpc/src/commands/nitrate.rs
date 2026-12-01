@@ -97,6 +97,16 @@ impl OrganizationPermissions {
             .get("new-team-members")
             .is_none_or(|value| value == "anyone")
     }
+
+    /// `(cto/allowed? :move-team ...)` for taking a team out of an
+    /// organization: the missing value defaults to `"always"`, and any other
+    /// value except `"always"` denies the move.
+    #[must_use]
+    pub fn allows_move_team(&self) -> bool {
+        self.permissions
+            .get("move-teams")
+            .is_none_or(|value| value == "always")
+    }
 }
 
 /// `schema:organization-summary` narrowed to the fields the leave plan reads.
@@ -204,6 +214,13 @@ pub trait NitrateClient: Send + Sync {
         &self,
         organization_id: Uuid,
     ) -> Result<Option<OrganizationSummary>, Cause>;
+
+    /// POST `api/organizations/<org>/remove-team`.
+    async fn remove_team_from_organization(
+        &self,
+        organization_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<(), Cause>;
 }
 
 /// The team reads `all-organization-members-in-team` needs. Kept apart from
@@ -238,6 +255,9 @@ pub trait NitrateTeamStore: Send + Sync {
     /// `teams/get-team-members` for a batch of teams.
     async fn team_member_rows(&self, team_ids: &[Uuid])
         -> Result<Vec<NitrateTeamMemberRow>, Cause>;
+
+    /// `teams/get-team-info`'s `is-default`; `None` when the team is gone.
+    async fn team_is_default(&self, team_id: Uuid) -> Result<Option<bool>, Cause>;
 }
 
 /// Registers `get-subscription-warning`.
@@ -390,6 +410,19 @@ impl NitrateCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("id", ParamKind::Uuid),
                 ParamSpec::required("default-team-id", ParamKind::Uuid),
+            ])),
+        );
+
+        let client = self.client.clone();
+        let teams = Arc::clone(&self.teams);
+        registry.register(
+            Command::new("remove-team-from-organization", move |ctx| {
+                remove_team_from_organization(enabled, client.clone(), Arc::clone(&teams), ctx)
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required("organization-id", ParamKind::Uuid),
+                ParamSpec::required("organization-name", ParamKind::Str),
             ])),
         );
     }
@@ -1088,6 +1121,72 @@ fn leave_summary_value(
     ])
 }
 
+fn not_allowed(hint: &str) -> Cause {
+    cause("validation", "not-allowed", Some(hint))
+}
+
+fn cant_move_default_team() -> Cause {
+    cause("validation", "cant-move-default-team", None)
+}
+
+/// `remove-team-from-organization`: take one owned, non-default team out of
+/// its organization after checking the organization's `move-teams` policy.
+fn remove_team_from_organization(
+    enabled: bool,
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(profile_id) = ctx.profile_id() else {
+            return Err(authentication_required());
+        };
+        let Some(team_id) = ctx.param("team-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        if ctx
+            .param("organization-name")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return Err(params_validation());
+        }
+
+        let flags = teams.team_permissions(profile_id, team_id).await?;
+        if !flags.is_some_and(|flags| flags.is_owner) {
+            return Err(insufficient_permissions());
+        }
+        if teams.team_is_default(team_id).await? == Some(true) {
+            return Err(cant_move_default_team());
+        }
+        if !enabled {
+            // `nitrate/call` returns nil with the flag off, so the membership
+            // check answers that the organization does not exist.
+            return Err(organization_does_not_exist());
+        }
+        let Some(client) = client else {
+            return Err(not_configured());
+        };
+        assert_membership(client.as_ref(), profile_id, organization_id).await?;
+        let Some(permissions) = client.organization_permissions(organization_id).await? else {
+            return Err(not_allowed("Unable to verify organization permissions"));
+        };
+        if !permissions.allows_move_team() {
+            return Err(not_allowed(
+                "You are not allowed to move teams that are part of this organization. \
+                 If you need more information, contact the owner.",
+            ));
+        }
+        client
+            .remove_team_from_organization(organization_id, team_id)
+            .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
 fn invalid_activation_code() -> Cause {
     cause(
         "validation",
@@ -1287,6 +1386,20 @@ impl NitrateClient for NitrateHttpClient {
             .await?;
         Ok(body.and_then(|body| parse_organization_summary(&body)))
     }
+
+    async fn remove_team_from_organization(
+        &self,
+        organization_id: Uuid,
+        team_id: Uuid,
+    ) -> Result<(), Cause> {
+        let document = serde_json::json!({"teamId": team_id.to_string()});
+        self.post(
+            &format!("api/organizations/{organization_id}/remove-team"),
+            None,
+            document.to_string(),
+        )
+        .await
+    }
 }
 
 impl NitrateHttpClient {
@@ -1296,6 +1409,15 @@ impl NitrateHttpClient {
         let uri = join_uri(&self.base_uri, path);
         let response = self.request("GET", &uri, profile_id, String::new()).await?;
         interpret(&uri, response)
+    }
+
+    /// POST with the mutable calls' schema of `nil`: any 2xx, 4xx or 204 is
+    /// accepted, and only a 5xx or transport failure becomes an error.
+    async fn post(&self, path: &str, profile_id: Option<Uuid>, body: String) -> Result<(), Cause> {
+        let uri = join_uri(&self.base_uri, path);
+        let response = self.request("POST", &uri, profile_id, body).await?;
+        interpret(&uri, response)?;
+        Ok(())
     }
 
     /// One request with `(with-retries 3)`; any received answer is returned,
@@ -2245,6 +2367,27 @@ mod tests {
             requests[0].uri,
             format!("http://nitrate.test/api/organizations/{organization_id}/summary")
         );
+        assert!(requests[0]
+            .headers
+            .contains(&("x-profile-id".to_owned(), String::new())));
+    }
+
+    #[tokio::test]
+    async fn remove_team_uses_the_clojure_path() {
+        let organization_id = Uuid::from_u128(0x0a);
+        let team_id = Uuid::from_u128(0x0b);
+        let transport = FakeTransport::new(vec![response(204, "")]);
+        client(Arc::clone(&transport))
+            .remove_team_from_organization(organization_id, team_id)
+            .await
+            .expect("remove team");
+        let requests = transport.requests();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].uri,
+            format!("http://nitrate.test/api/organizations/{organization_id}/remove-team")
+        );
+        assert_eq!(requests[0].body, format!(r#"{{"teamId":"{team_id}"}}"#));
         assert!(requests[0]
             .headers
             .contains(&("x-profile-id".to_owned(), String::new())));

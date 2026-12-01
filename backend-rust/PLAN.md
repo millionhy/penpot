@@ -1546,8 +1546,10 @@ content 后按 Clojure 规则合成 `kind`/`version`。`ParamKind::Instant`
 人数；新增 `organization_summary` 与三条团队读。M117 补了
 `create-team-with-invitations`：清理去重邮箱、检查 25 条上限与邀请者
 静音状态，建团队后复用邀请流水线写行、签令牌并入队邮件，回团队对象；
-新增 `TeamCreationStore` 窄接口。下一步转向 `leave-organization` 与
-`remove-team-from-organization`；
+新增 `TeamCreationStore` 窄接口。M118 补了
+`remove-team-from-organization`：要求 owner 且非默认团队，校验组织成员
+资格与 `move-teams` 策略，再调用 Nitrate 的 `remove-team`，成功回 204。
+下一步转向 `leave-organization` 的完整离开流程；
 `check-nitrate-sso` 需要 OIDC 发现与会话 SSO 状态，留到之后；`update-file`
 与 binfile 依赖仍暂缓，`clone-template` 也受 binfile 约束。
 
