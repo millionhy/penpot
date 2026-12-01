@@ -808,9 +808,10 @@ impl NitrateCommands {
 
         if enabled {
             if let Some(notifier) = self.notifier.clone() {
+                let team_notifier = Arc::clone(&notifier);
                 registry.register(
                     Command::new("notify-team-change", move |ctx| {
-                        notify_team_change(Arc::clone(&notifier), ctx)
+                        notify_team_change(Arc::clone(&team_notifier), ctx)
                     })
                     .public()
                     .params(ParamSchema::new([
@@ -818,6 +819,31 @@ impl NitrateCommands {
                         ParamSpec::required("organization", ParamKind::Any),
                         ParamSpec::optional("is-your-penpot", ParamKind::Bool),
                     ])),
+                );
+
+                let client = self.client.clone();
+                let teams = Arc::clone(&self.teams);
+                let deletion_notifier = Arc::clone(&notifier);
+                let clock = Arc::clone(&self.clock);
+                let queue = self.queue.clone();
+                let deletion_delay_ms = self.deletion_delay_ms;
+                registry.register(
+                    Command::new("notify-organization-deletion", move |ctx| {
+                        notify_organization_deletion(
+                            client.clone(),
+                            Arc::clone(&teams),
+                            Arc::clone(&deletion_notifier),
+                            queue.clone(),
+                            deletion_delay_ms,
+                            clock(),
+                            ctx,
+                        )
+                    })
+                    .public()
+                    .params(ParamSchema::new([ParamSpec::required(
+                        "organization-id",
+                        ParamKind::Uuid,
+                    )])),
                 );
             }
         }
@@ -1721,6 +1747,122 @@ fn delete_all_organization_invitations(
             .await?;
         Ok(CommandResult::empty())
     })
+}
+
+/// `notify-organization-deletion`: take the organization summary and hand
+/// its team list to the shared deletion plan.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one command needs the client, team store, bus and timing"
+)]
+fn notify_organization_deletion(
+    client: Option<Arc<dyn NitrateClient>>,
+    teams: Arc<dyn NitrateTeamStore>,
+    notifier: Arc<dyn Notifier>,
+    queue: String,
+    deletion_delay_ms: i64,
+    now_ms: i64,
+    ctx: crate::context::CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
+            return Err(params_validation());
+        };
+        let Some(client) = client else {
+            return Ok(CommandResult::empty());
+        };
+        let Some(summary) = client.organization_summary(organization_id).await? else {
+            return Ok(CommandResult::empty());
+        };
+        manage_deleted_organization_teams(
+            &teams,
+            &notifier,
+            &queue,
+            deletion_delay_ms,
+            now_ms,
+            summary.id,
+            &summary.name,
+            &summary.teams,
+        )
+        .await?;
+        Ok(CommandResult::empty())
+    })
+}
+
+/// `manage-deleted-organization-teams`: prefix the imported Personal
+/// Projects teams that still hold files, soft delete the empty ones and
+/// publish the deletion with both id lists.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the Clojure helper takes the same organization context"
+)]
+async fn manage_deleted_organization_teams(
+    teams: &Arc<dyn NitrateTeamStore>,
+    notifier: &Arc<dyn Notifier>,
+    queue: &str,
+    deletion_delay_ms: i64,
+    now_ms: i64,
+    organization_id: Uuid,
+    organization_name: &str,
+    summary_teams: &[OrganizationTeam],
+) -> Result<(), Cause> {
+    let mut all_ids: Vec<Uuid> = Vec::new();
+    let mut your_penpot: Vec<Uuid> = Vec::new();
+    for team in summary_teams {
+        if !all_ids.contains(&team.id) {
+            all_ids.push(team.id);
+        }
+        if team.is_your_penpot && !your_penpot.contains(&team.id) {
+            your_penpot.push(team.id);
+        }
+    }
+    if all_ids.is_empty() {
+        return Ok(());
+    }
+    let counts = if your_penpot.is_empty() {
+        HashMap::new()
+    } else {
+        teams.team_file_counts(&your_penpot).await?
+    };
+    let prefix = format!("[{}] ", sanitize_string(organization_name));
+    let mut deleted: Vec<Uuid> = Vec::new();
+    for team_id in &your_penpot {
+        if counts.get(team_id).is_some_and(|total| *total > 0) {
+            teams
+                .prefix_team_name_and_unset_default(*team_id, &prefix)
+                .await?;
+        } else {
+            deleted.push(*team_id);
+        }
+    }
+    let deleted_at_ms = now_ms.saturating_add(deletion_delay_ms);
+    for team_id in &deleted {
+        teams
+            .delete_team(*team_id, true, deleted_at_ms, now_ms, queue)
+            .await?;
+    }
+    notifier
+        .publish(
+            organization_id,
+            notify::message([
+                (Value::kw("type"), Value::kw("organization-deleted")),
+                (Value::kw("organization-id"), Value::Uuid(organization_id)),
+                (
+                    Value::kw("organization-name"),
+                    Value::str(organization_name),
+                ),
+                (
+                    Value::kw("teams"),
+                    Value::List(all_ids.into_iter().map(Value::Uuid).collect()),
+                ),
+                (
+                    Value::kw("deleted-teams"),
+                    Value::List(deleted.iter().copied().map(Value::Uuid).collect()),
+                ),
+            ]),
+        )
+        .await;
+    Ok(())
 }
 
 /// `notify-team-change`: publish the selected team keys and a notice when

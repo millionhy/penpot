@@ -1606,6 +1606,9 @@ owner、最后活动与三个计数，照片 id 才拼 URL。下一步接管理�
 M132 补了 `notify-team-change`：把团队的 `id`/`is-your-penpot`/
 `organization` 发到团队主题，组织不再有 `id` 时附带通知文案。下一步
 接组织删除通知那批写命令。
+M133 补了 `notify-organization-deletion`：抽共享的
+`manage-deleted-organization-teams`，按文件数给导入团队加前缀或软删，
+再发 `:organization-deleted`。下一步接按用户的通知删除。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

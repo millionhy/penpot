@@ -2450,6 +2450,42 @@ impl rpc::notify::Notifier for RecordingNotifier {
     }
 }
 
+fn deletion_router(
+    client: Arc<Client>,
+    teams: Arc<LeaveTeams>,
+    notifier: Arc<RecordingNotifier>,
+) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles::default()),
+        teams,
+        "http://penpot.example",
+        "test:default",
+        std::time::Duration::from_secs(60),
+    )
+    .with_notifier(notifier)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
+fn summary_with(teams: Vec<OrganizationTeam>, name: &str) -> Arc<Client> {
+    Arc::new(Client {
+        summary: Some(OrganizationSummary {
+            id: ORGANIZATION,
+            name: name.to_owned(),
+            owner_id: PROFILE,
+            teams,
+        }),
+        ..Client::default()
+    })
+}
+
+fn organization_team(id: Uuid, is_your_penpot: bool) -> OrganizationTeam {
+    OrganizationTeam { id, is_your_penpot }
+}
+
 fn notify_router(notifier: Arc<RecordingNotifier>) -> Router {
     let mut registry = Registry::new();
     NitrateCommands::new(
@@ -2566,6 +2602,107 @@ async fn notify_team_change_rejects_a_nameless_organization() {
     .await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(notifier.published.lock().expect("published").is_empty());
+}
+
+#[tokio::test]
+async fn organization_deletion_prefixes_imported_teams_with_files() {
+    let imported = Uuid::from_u128(0x61);
+    let organization_owned = Uuid::from_u128(0x62);
+    let notifier = Arc::new(RecordingNotifier::default());
+    let teams = Arc::new(LeaveTeams {
+        file_counts: HashMap::from([(imported, 3)]),
+        ..LeaveTeams::default()
+    });
+    let router = deletion_router(
+        summary_with(
+            vec![
+                organization_team(imported, true),
+                organization_team(organization_owned, false),
+            ],
+            "Acme (EU)!!",
+        ),
+        Arc::clone(&teams),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params("notify-organization-deletion", None, organization_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        teams.prefixed.lock().expect("prefixed").as_slice(),
+        &[(imported, "[Acme (EU)] ".to_owned())]
+    );
+    assert!(teams.deleted.lock().expect("deleted").is_empty());
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 1);
+    let message = &published[0].1;
+    assert_eq!(
+        message.get_kw("teams"),
+        Some(&Value::List(vec![
+            Value::Uuid(imported),
+            Value::Uuid(organization_owned),
+        ]))
+    );
+    assert_eq!(
+        message.get_kw("deleted-teams"),
+        Some(&Value::List(Vec::new()))
+    );
+}
+
+#[tokio::test]
+async fn organization_deletion_removes_empty_imported_teams() {
+    let imported = Uuid::from_u128(0x61);
+    let notifier = Arc::new(RecordingNotifier::default());
+    let teams = Arc::new(LeaveTeams {
+        file_counts: HashMap::from([(imported, 0)]),
+        ..LeaveTeams::default()
+    });
+    let router = deletion_router(
+        summary_with(vec![organization_team(imported, true)], "Acme"),
+        Arc::clone(&teams),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params("notify-organization-deletion", None, organization_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(teams.prefixed.lock().expect("prefixed").is_empty());
+    assert_eq!(
+        teams.deleted.lock().expect("deleted").as_slice(),
+        &[(imported, true)]
+    );
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(
+        published[0].1.get_kw("deleted-teams"),
+        Some(&Value::List(vec![Value::Uuid(imported)]))
+    );
+}
+
+#[tokio::test]
+async fn organization_deletion_skips_an_empty_summary() {
+    let notifier = Arc::new(RecordingNotifier::default());
+    let teams = Arc::new(LeaveTeams::default());
+    let router = deletion_router(
+        summary_with(Vec::new(), "Acme"),
+        Arc::clone(&teams),
+        Arc::clone(&notifier),
+    );
+    let response = send(
+        &router,
+        post_params("notify-organization-deletion", None, organization_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(teams.prefixed.lock().expect("prefixed").is_empty());
+    assert!(teams.deleted.lock().expect("deleted").is_empty());
     assert!(notifier.published.lock().expect("published").is_empty());
 }
 

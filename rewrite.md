@@ -6031,6 +6031,31 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.231 本轮（2026-12-01，第二百三十批：backend-rust M133 组织删除通知）
+
+- 目标：补 `notify-organization-deletion`，并把
+  `manage-deleted-organization-teams` 抽成共享逻辑供下一批复用。
+- 行为：公开命令，`organization-id` 必须 uuid；取 Nitrate 组织摘要，
+  Nitrate 未配置、摘要不可用或团队为空时直接回 204，不通知。
+- 计划：组织自有团队原样保留；`is-your-penpot` 团队按活跃文件数分
+  两路：有文件的加 `[<净化后的组织名>] ` 前缀并清 `is_default`，
+  没文件的按 `deletion-delay` 软删并入队 `delete-object`（允许默认
+  团队，对应 Clojure 里不带默认团队判断的 UPDATE）。
+- 通知：向组织主题发 `:organization-deleted`，带组织 id、组织名、
+  全部团队 id 与被删团队 id。
+- 公共件：`manage_deleted_organization_teams` 复用
+  `NitrateTeamStore` 既有的 `team_file_counts`、
+  `prefix_team_name_and_unset_default` 与 `delete_team`；前缀用文件里
+  已有的 `sanitize_string`。
+- 测试：rpc nitrate 96 条（新增带文件团队加前缀并净化组织名、空团队
+  软删并通知、空摘要不通知三条）；workspace 1254 passed + 80 ignored；
+  fmt 与 clippy（all targets，`-D warnings`）通过。RPC 清单 174/189。
+- 已知偏差：Clojure 的批量 UPDATE 在一个事务里，Rust 逐团队发写；
+  未跑 live PG 与真实 Redis。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.230 本轮（2026-12-01，第二百二十九批：backend-rust M132 团队组织变化通知）
 
 - 目标：补 `app.rpc.management.nitrate/notify-team-change`。

@@ -421,6 +421,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `dashboard.team-no-longer-belong-organization` 通知，回 204。
   `NitrateCommands::with_notifier` 由 server 的 bus 实现。rpc
   nitrate 93 条；workspace 1251 passed + 80 ignored。
+- M133 已有：`notify-organization-deletion`。公开命令，按 Nitrate
+  组织摘要把导入的 Personal Projects 团队分两路：有文件的加
+  `[组织名] ` 前缀并清默认标记，没文件的软删并入队 `delete-object`；
+  随后向组织主题发 `:organization-deleted`（全部团队 id 与被删 id）。
+  空摘要直接回 204。rpc nitrate 96 条；workspace 1254 passed +
+  80 ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

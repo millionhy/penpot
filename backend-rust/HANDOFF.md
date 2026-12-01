@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.230 为 M132 团队组织变化通知；§7.229 为 M131 组织团队明细 |
+| 最新记录 | §7.231 为 M133 组织删除通知；§7.230 为 M132 团队组织变化通知 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -192,6 +192,7 @@
 | 阶段 B（M130） | **M130 ✅（2026-12-01）**：`upload-organization-logo`。需会话，`content` 复用文件上传的 upload 映射且 `mtype` 只收五种图片类型，否则 400 `media-type-not-allowed`；可选 `previous-id` 先 `touch-object!`，再按内容哈希、`organization` 桶与 `organization-id` 元数据去重写入（不设 touched-at），回 `{id}`。新增 `OrganizationLogoStore`，server 用同一 storage 实现。rpc management 27 条；workspace 1245 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.228。已知偏差：不做解码/缩略图、SVG 原样入库、未跑 live PG |
 | 阶段 B（M131） | **M131 ✅（2026-12-01）**：`get-teams-detail`。需会话，`organization-id` 必须 uuid；先取 Nitrate 组织摘要团队 id，空回 `[]`；否则查未删非默认团队的名字、创建时间、最后活动（项目/文件/非 owner 成员/邀请四路最大值）、owner 与项目/文件/成员计数，照片 id 才补 `photo-url` 与 `owner-photo-url`。`TeamDetailRow`/`NitrateTeamDetailStore` 由 `PgTeamStore` 实现，时间在 SQL 里转 epoch 毫秒。rpc nitrate 90 条；workspace 1248 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.229。已知偏差：未跑 live PG |
 | 阶段 B（M132） | **M132 ✅（2026-12-01）**：`notify-team-change`。公开命令，`organization` 必须带非空 `name`，`organization.id` 可选且须 uuid，`is-your-penpot` 可选布尔；把 `select-keys` 后的团队与 `:type :team-organization-change` 发到团队主题，组织缺 `id` 时 `notification` 为 `dashboard.team-no-longer-belong-organization`，回 204。`NitrateCommands::with_notifier`，server 用 `ws_runtime::BusNotifier` 接同一条 bus。rpc nitrate 93 条；workspace 1251 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.230。已知偏差：`is-your-penpot` 缺省不补 false、未跑真实 Redis 端到端 |
+| 阶段 B（M133） | **M133 ✅（2026-12-01）**：`notify-organization-deletion`。公开命令，按 Nitrate 组织摘要处理导入的 Personal Projects 团队：有活跃文件的加 `[组织名] ` 前缀并清 `is_default`，没文件的按 `deletion-delay` 软删并入队 `delete-object`（允许默认团队）；随后向组织主题发 `:organization-deleted`，带全部团队 id 与被删 id。空摘要/未配置 Nitrate 直接 204。抽出 `manage_deleted_organization_teams` 供 M134 复用。rpc nitrate 96 条；workspace 1254 passed + 80 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.231。已知偏差：逐团队写而非单事务、未跑 live PG/Redis |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
