@@ -6031,6 +6031,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.260 本轮（2026-12-01，第二百五十九批：backend-rust M162 文件数据值组装）
+
+- 目标：把 `ImportedFile` 组装成 `v3.clj/read-file-data` 的
+  `file.data` transit 值，供后续写库。
+- 实现：`crates/binfile::assemble::file_data` 产出八个键：`pages`
+  （按 index 的向量）、`pages-index`（同一批页面映射）、
+  `colors`/`typographies`/`components`（uuid 键映射，空则 nil）、
+  `tokens-lib`/`tokens-status`/`plugin-data`（可选，缺省 nil）。
+  页面带 id/name/字段/objects；图形带 id/type/page-id 与字段。
+  `typed` 增 plugin-data 转换（外层关键字、内层字符串键），
+  对象键是 UUID 时还原 uuid。
+- 测试：6 条（file.data 键序与页面、分类与组件 uuid 键、tokens 与
+  plugin-data、真实归档 fixture 端到端）；binfile 88 passed；
+  workspace 1411 passed + 81 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。
+- 已知偏差：tokens-lib 暂存 DTCG JSON，不是
+  `penpot/tokens-lib/v1.4` 标记值；tokens-status 的名字→id 未解；
+  未做 schema 校验。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.259 本轮（2026-12-01，第二百五十八批：backend-rust M161 归档 JSON 回转 transit）
 
 - 目标：把导入读到的 JSON 文档转回 `file.data` 存的 transit 值，

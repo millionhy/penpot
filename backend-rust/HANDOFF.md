@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.259 为 M161 归档 JSON 回转 transit；§7.258 为 M160 媒体与缩略图行计划 |
+| 最新记录 | §7.260 为 M162 文件数据值组装；§7.259 为 M161 归档 JSON 回转 transit |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -222,6 +222,8 @@
 | 阶段 B（M160） | **M160 ✅（2026-12-01）**：媒体与缩略图行计划。`crates/binfile::rows` 的 `media_rows` 用映射后的 id 产出 file_media_object 行（name/width/height/mtype，created-at 缺省导入时间戳）；`thumbnail_rows` 产出 `<file>/<page>/<frame>/<tag>` 形式的 object-id 并映射 media-id。binfile 78 条单测；workspace 1401 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.258。已知偏差：只出计划不写库；is-local 由插入层补；缩略图冲突策略未接 |
 
 | 阶段 B（M161） | **M161 ✅（2026-12-01）**：归档 JSON 回转 transit。`crates/binfile::typed` 的 `value_from_json`/`svg_attrs_from_json` 把对象键转 kebab-case 关键字、`svg-attrs` 内保持 camelCase；`KEYWORD_VALUE_KEYS` 枚举字符串转关键字，`*-at` 的 RFC 3339 转 instant，UUID 字符串转 uuid，`touched` 转关键字集合。binfile 82 条单测；workspace 1405 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.259。已知偏差：未接 malli 校验；UUID 形状的普通字符串会被误判；集合只还原 `touched` |
+
+| 阶段 B（M162） | **M162 ✅（2026-12-01）**：文件数据值组装。`crates/binfile::assemble::file_data` 产出 `pages`/`pages-index`、uuid 键的 colors/typographies/components（空为 nil）、可选 tokens-lib/tokens-status/plugin-data；页面带 id/name/字段/objects，图形带 id/type/page-id。`typed` 补 plugin-data 内层字符串键与 UUID 映射键。binfile 88 条单测（含真实归档 fixture）；workspace 1411 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.260。已知偏差：tokens-lib 暂存 DTCG JSON 而非 `penpot/tokens-lib/v1.4`；tokens-status 名字→id 未解；无 schema 校验 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

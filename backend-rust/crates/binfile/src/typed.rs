@@ -77,6 +77,35 @@ pub fn svg_attrs_from_json(value: &Json) -> Value {
     convert(value, None, Context::SvgAttrs)
 }
 
+/// Convert the file-level `plugin-data.json` document.
+///
+/// The schema is `[:map-of :keyword [:map-of :string :string]]`, so outer
+/// keys become keywords and inner keys stay strings.
+#[must_use]
+pub fn plugin_data_from_json(value: &Json) -> Value {
+    let Some(object) = value.as_object() else {
+        return Value::Nil;
+    };
+    let mut result = transit::Map::new();
+    for (plugin, data) in object {
+        let inner = match data {
+            Json::Object(entries) => {
+                let mut map = transit::Map::new();
+                for (key, value) in entries {
+                    map.insert(
+                        Value::Str(key.clone()),
+                        convert(value, None, Context::Normal),
+                    );
+                }
+                Value::Map(map)
+            }
+            other => convert(other, None, Context::Normal),
+        };
+        result.insert(Value::Keyword(kebab(plugin)), inner);
+    }
+    Value::Map(result)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Context {
     Normal,
@@ -111,7 +140,15 @@ fn convert(value: &Json, key: Option<&str>, context: Context) -> Value {
                         ("touched", Context::Normal) => touched_set(item),
                         _ => convert(item, Some(&key_name), child),
                     };
-                    (Value::Keyword(key_name), value)
+                    let key_value = if context == Context::Normal {
+                        match Uuid::parse_str(&key_name) {
+                            Ok(id) => Value::Uuid(id),
+                            Err(_) => Value::Keyword(key_name),
+                        }
+                    } else {
+                        Value::Keyword(key_name)
+                    };
+                    (key_value, value)
                 })
                 .collect(),
         ),
@@ -293,5 +330,41 @@ mod tests {
             map.get(&Value::kw("layout-flex-dir")),
             Some(&Value::kw("row-reverse"))
         );
+    }
+
+    #[test]
+    fn uuid_shaped_keys_become_uuid_keys() {
+        let json = serde_json::json!({
+            "objects": {
+                SHAPE: {"id": SHAPE, "type": "rect"},
+                "not-a-uuid": {"id": SHAPE}
+            }
+        });
+        let Value::Map(map) = value_from_json(&json) else {
+            panic!("expected a map")
+        };
+        let Some(Value::Map(objects)) = map.get(&Value::kw("objects")) else {
+            panic!("expected objects")
+        };
+
+        assert!(objects
+            .get(&Value::Uuid(Uuid::parse_str(SHAPE).expect("shape")))
+            .is_some());
+        assert!(objects.get(&Value::kw("not-a-uuid")).is_some());
+    }
+
+    #[test]
+    fn plugin_data_keeps_string_inner_keys() {
+        let json = serde_json::json!({
+            "pluginKey": {"fooBar": "value"}
+        });
+        let Value::Map(map) = plugin_data_from_json(&json) else {
+            panic!("expected a map")
+        };
+        let Some(Value::Map(entry)) = map.get(&Value::kw("plugin-key")) else {
+            panic!("expected plugin entry")
+        };
+
+        assert_eq!(entry.get(&Value::str("fooBar")), Some(&Value::str("value")));
     }
 }

@@ -13,12 +13,14 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map as JsonMap, Value as Json};
+use transit::{Map as TransitMap, Value};
 use uuid::Uuid;
 
 use crate::document::{DocumentError, FileDoc, PageDoc};
 use crate::import::{required, FilePlan, ImportError, ImportPlan};
 use crate::json::kebabize;
 use crate::shape::{clean_post_decode, clean_pre_decode, ShapeDoc};
+use crate::typed::{plugin_data_from_json, value_from_json};
 use crate::CategoryEntry;
 
 /// One assembled file.
@@ -96,6 +98,106 @@ pub fn assemble_file(
         tokens_status,
         plugin_data,
     })
+}
+
+/// Build the `file.data` transit value.
+///
+/// Mirrors `app.binfile.v3/read-file-data`: pages in index order, the same
+/// page maps under `pages-index`, uuid-keyed category maps, and optional
+/// tokens and plugin data. Empty categories become `nil`, as `not-empty`
+/// does in Clojure.
+///
+/// Deferred: the tokens library is stored as the decoded DTCG JSON instead
+/// of a `penpot/tokens-lib/v1.4` tagged value, and `tokens-status` keeps
+/// names until the DTCG reader and `names->ids` are ported.
+#[must_use]
+pub fn file_data(file: &ImportedFile) -> Value {
+    let mut pages = Vec::with_capacity(file.pages.len());
+    let mut pages_index = TransitMap::new();
+    for page in &file.pages {
+        let value = page_value(page);
+        pages_index.insert(Value::Uuid(page.id), value.clone());
+        pages.push(value);
+    }
+
+    let mut map = TransitMap::new();
+    map.insert(Value::kw("pages"), Value::vector(pages));
+    map.insert(Value::kw("pages-index"), Value::Map(pages_index));
+    map.insert(Value::kw("colors"), category_value(&file.colors));
+    map.insert(
+        Value::kw("typographies"),
+        category_value(&file.typographies),
+    );
+    map.insert(
+        Value::kw("tokens-lib"),
+        optional_value(file.tokens_lib.as_ref()),
+    );
+    map.insert(
+        Value::kw("tokens-status"),
+        optional_value(file.tokens_status.as_ref()),
+    );
+    map.insert(Value::kw("components"), category_value(&file.components));
+    map.insert(
+        Value::kw("plugin-data"),
+        file.plugin_data
+            .as_ref()
+            .map_or(Value::Nil, plugin_data_from_json),
+    );
+    Value::Map(map)
+}
+
+fn page_value(page: &ImportedPage) -> Value {
+    let mut map = TransitMap::new();
+    map.insert(Value::kw("id"), Value::Uuid(page.id));
+    map.insert(Value::kw("name"), Value::str(page.name.clone()));
+    insert_fields(&mut map, &page.fields);
+
+    let mut objects = TransitMap::new();
+    for (id, shape) in &page.objects {
+        objects.insert(Value::Uuid(*id), shape_value(shape));
+    }
+    // `read-file-shapes` returns nil for a page without shapes.
+    let objects = if objects.is_empty() {
+        Value::Nil
+    } else {
+        Value::Map(objects)
+    };
+    map.insert(Value::kw("objects"), objects);
+    Value::Map(map)
+}
+
+fn shape_value(shape: &ShapeDoc) -> Value {
+    let mut map = TransitMap::new();
+    map.insert(Value::kw("id"), Value::Uuid(shape.id));
+    map.insert(Value::kw("type"), Value::Keyword(shape.kind.clone()));
+    if let Some(page_id) = shape.page_id {
+        map.insert(Value::kw("page-id"), Value::Uuid(page_id));
+    }
+    insert_fields(&mut map, &shape.fields);
+    Value::Map(map)
+}
+
+fn insert_fields(target: &mut TransitMap, fields: &JsonMap<String, Json>) {
+    if let Value::Map(map) = value_from_json(&Json::Object(fields.clone())) {
+        for (key, value) in map.into_entries() {
+            target.insert(key, value);
+        }
+    }
+}
+
+fn category_value(categories: &BTreeMap<Uuid, Json>) -> Value {
+    if categories.is_empty() {
+        return Value::Nil;
+    }
+    let mut map = TransitMap::new();
+    for (id, value) in categories {
+        map.insert(Value::Uuid(*id), value_from_json(value));
+    }
+    Value::Map(map)
+}
+
+fn optional_value(value: Option<&Json>) -> Value {
+    value.map_or(Value::Nil, value_from_json)
 }
 
 fn assemble_pages(
@@ -420,5 +522,177 @@ mod tests {
                 "files/{FILE}/colors/{COLOR}.json"
             )))
         );
+    }
+
+    fn uuid(text: &str) -> Uuid {
+        Uuid::parse_str(text).expect("uuid")
+    }
+
+    #[test]
+    fn builds_the_file_data_map() {
+        let file = assemble(&sample());
+        let Value::Map(data) = file_data(&file) else {
+            panic!("expected file data")
+        };
+
+        let keys: Vec<_> = data.keys().cloned().collect();
+        assert_eq!(
+            keys,
+            vec![
+                Value::kw("pages"),
+                Value::kw("pages-index"),
+                Value::kw("colors"),
+                Value::kw("typographies"),
+                Value::kw("tokens-lib"),
+                Value::kw("tokens-status"),
+                Value::kw("components"),
+                Value::kw("plugin-data"),
+            ]
+        );
+
+        let Some(Value::List(pages)) = data.get_kw("pages") else {
+            panic!("expected pages")
+        };
+        assert_eq!(pages.len(), 2);
+        let Some(Value::Map(index)) = data.get_kw("pages-index") else {
+            panic!("expected pages index")
+        };
+        assert_eq!(index.get(&Value::Uuid(uuid(PAGE_B))), Some(&pages[0]));
+
+        let Value::Map(page_b) = &pages[0] else {
+            panic!("expected page")
+        };
+        assert_eq!(page_b.get_kw("name"), Some(&Value::str("Page B")));
+        assert_eq!(page_b.get_kw("objects"), Some(&Value::Nil));
+
+        let Value::Map(page_a) = &pages[1] else {
+            panic!("expected page")
+        };
+        assert_eq!(page_a.get_kw("background"), Some(&Value::str("#ffffff")));
+        let Some(Value::Map(objects)) = page_a.get_kw("objects") else {
+            panic!("expected objects")
+        };
+        let Value::Map(shape) = objects.get(&Value::Uuid(uuid(SHAPE))).expect("shape") else {
+            panic!("expected shape")
+        };
+        assert_eq!(shape.get_kw("type"), Some(&Value::kw("bool")));
+        assert_eq!(shape.get_kw("page-id"), Some(&Value::Uuid(uuid(PAGE_A))));
+        assert_eq!(
+            shape.get_kw("content"),
+            Some(&Value::vector([Value::str("c1")]))
+        );
+        assert_eq!(shape.get_kw("x"), Some(&Value::Integer(10)));
+
+        assert_eq!(data.get_kw("typographies"), Some(&Value::Nil));
+        assert_eq!(data.get_kw("tokens-status"), Some(&Value::Nil));
+    }
+
+    #[test]
+    fn keys_categories_and_component_shapes_by_uuid() {
+        let file = assemble(&sample());
+        let Value::Map(data) = file_data(&file) else {
+            panic!("expected file data")
+        };
+
+        let Some(Value::Map(colors)) = data.get_kw("colors") else {
+            panic!("expected colors")
+        };
+        let Value::Map(color) = colors.get(&Value::Uuid(uuid(COLOR))).expect("color") else {
+            panic!("expected color")
+        };
+        assert_eq!(color.get_kw("name"), Some(&Value::str("Red")));
+        assert_eq!(color.get_kw("color"), Some(&Value::str("#ff0000")));
+
+        let Some(Value::Map(components)) = data.get_kw("components") else {
+            panic!("expected components")
+        };
+        let Value::Map(component) = components
+            .get(&Value::Uuid(uuid(COMPONENT)))
+            .expect("component")
+        else {
+            panic!("expected component")
+        };
+        let Some(Value::Map(objects)) = component.get_kw("objects") else {
+            panic!("expected component objects")
+        };
+        let Value::Map(shape) = objects.get(&Value::Uuid(uuid(SHAPE))).expect("object") else {
+            panic!("expected component shape")
+        };
+        assert_eq!(shape.get_kw("type"), Some(&Value::kw("bool")));
+        assert_eq!(
+            shape.get_kw("content"),
+            Some(&Value::vector([Value::str("c2")]))
+        );
+    }
+
+    #[test]
+    fn converts_tokens_and_plugin_data() {
+        let file = assemble(&sample());
+        let Value::Map(data) = file_data(&file) else {
+            panic!("expected file data")
+        };
+
+        let Some(Value::Map(tokens)) = data.get_kw("tokens-lib") else {
+            panic!("expected tokens")
+        };
+        let Some(Value::Map(sets)) = tokens.get(&Value::kw("sets")) else {
+            panic!("expected sets")
+        };
+        let Some(Value::Map(core)) = sets.get(&Value::kw("core")) else {
+            panic!("expected core set")
+        };
+        assert_eq!(core.get_kw("name"), Some(&Value::str("Core")));
+
+        let Some(Value::Map(plugin)) = data.get_kw("plugin-data") else {
+            panic!("expected plugin data")
+        };
+        let Some(Value::Map(entry)) = plugin.get(&Value::kw("plugin-key")) else {
+            panic!("expected plugin entry")
+        };
+        assert_eq!(entry.get(&Value::str("value")), Some(&Value::Integer(1)));
+    }
+
+    #[test]
+    fn assembles_the_real_exported_archive() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../backend/test/backend_tests/test_files/svg-attrs-camel-case.penpot"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let entries =
+            crate::archive::read_archive(&bytes, &crate::archive::ArchiveLimits::default())
+                .expect("archive");
+        let plan = plan_import(&entries).expect("plan");
+        let files = assemble_import(&entries, &plan, 0).expect("assemble");
+        assert_eq!(files.len(), 1);
+
+        let Value::Map(data) = file_data(&files[0]) else {
+            panic!("expected file data")
+        };
+        let Some(Value::List(pages)) = data.get_kw("pages") else {
+            panic!("expected pages")
+        };
+        let page = pages.first().expect("page");
+        let Value::Map(page) = page else {
+            panic!("expected page")
+        };
+        let Some(Value::Map(objects)) = page.get_kw("objects") else {
+            panic!("expected objects")
+        };
+        let shape_id = Uuid::parse_str("ce3641bd-48c8-804c-8008-b54d35cc6f80").expect("shape");
+        let Value::Map(shape) = objects.get(&Value::Uuid(shape_id)).expect("shape") else {
+            panic!("expected shape")
+        };
+        assert_eq!(shape.get_kw("type"), Some(&Value::kw("path")));
+        let Some(Value::Map(attrs)) = shape.get_kw("svg-attrs") else {
+            panic!("expected svg attrs")
+        };
+        assert_eq!(
+            attrs.get(&Value::kw("fillRule")),
+            Some(&Value::str("evenodd"))
+        );
+        assert!(matches!(shape.get_kw("fills"), Some(Value::List(_))));
     }
 }
