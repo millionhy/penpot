@@ -105,6 +105,9 @@ const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
              AS ignore_sync_until_ms, \
         COALESCE(f.comment_thread_seqn, 0)::bigint AS comment_thread_seqn, \
         f.features, \
+        COALESCE((SELECT array_agg(fm.name ORDER BY fm.created_at) \
+                    FROM file_migration AS fm \
+                   WHERE fm.file_id = f.id), '{}'::text[]) AS migrations, \
         t.features AS team_features, \
         COALESCE(fd.backend, 'legacy-db') AS backend, \
         fd.metadata->>'storage-ref-id' AS storage_ref_id, \
@@ -848,6 +851,7 @@ impl FileStore for PgFileStore {
         };
         let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
         let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        let migrations: Option<Vec<String>> = row.try_get("migrations").map_err(db::map_sqlx)?;
         let team_features: Option<Vec<String>> =
             row.try_get("team_features").map_err(db::map_sqlx)?;
         Ok(Some(FileBundleRow {
@@ -866,6 +870,7 @@ impl FileStore for PgFileStore {
             ignore_sync_until_ms: row.try_get("ignore_sync_until_ms").map_err(db::map_sqlx)?,
             comment_thread_seqn: row.try_get("comment_thread_seqn").map_err(db::map_sqlx)?,
             features: features.unwrap_or_default(),
+            migrations: migrations.unwrap_or_default(),
             team_features: team_features.unwrap_or_default(),
             backend: FileDataBackend::parse(&backend)?,
             data: row.try_get("data").map_err(db::map_sqlx)?,

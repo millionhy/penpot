@@ -188,6 +188,7 @@ fn bundle_row(id: Uuid, name: &str, version: Option<i32>, data: &Value) -> FileB
         ignore_sync_until_ms: None,
         comment_thread_seqn: 0,
         features: vec!["components/v2".to_owned()],
+        migrations: Vec::new(),
         team_features: vec!["components/v2".to_owned()],
         backend: FileDataBackend::Db,
         data: Some(blob_v1(data)),

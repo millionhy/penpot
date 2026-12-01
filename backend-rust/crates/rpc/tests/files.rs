@@ -2970,6 +2970,7 @@ fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow 
         ignore_sync_until_ms: None,
         comment_thread_seqn: 2,
         features: vec!["components/v2".to_owned(), "components/v2".to_owned()],
+        migrations: Vec::new(),
         team_features: vec!["components/v2".to_owned()],
         backend,
         data,
@@ -3354,10 +3355,13 @@ async fn get_file_summary_requires_a_session_and_hides_a_foreign_file() {
 #[tokio::test]
 async fn get_file_decodes_the_blob_and_reports_permissions() {
     let mut files = Files::editor();
-    files.bundle = Some(bundle_row(
+    let mut bundle = bundle_row(
         FileDataBackend::Db,
         Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
-    ));
+    );
+    bundle.version = Some(67);
+    bundle.migrations = vec!["0030-remove-stroke-per-side-attr".to_owned()];
+    files.bundle = Some(bundle);
     let router = app(files, Projects::same_team());
     let cookie = login_cookie(&router).await;
     let response = send(
@@ -3376,6 +3380,16 @@ async fn get_file_decodes_the_blob_and_reports_permissions() {
     assert_eq!(file.get_kw("name").and_then(Value::as_str), Some("Landing"));
     assert_eq!(file.get_kw("revn").and_then(Value::as_i64), Some(7));
     assert_eq!(file.get_kw("vern").and_then(Value::as_i64), Some(3));
+    assert_eq!(file.get_kw("version").and_then(Value::as_i64), Some(67));
+    let migrations = file
+        .get_kw("migrations")
+        .and_then(Value::items)
+        .expect("migrations");
+    assert_eq!(migrations.len(), 1);
+    assert_eq!(
+        migrations[0].as_str(),
+        Some("0030-remove-stroke-per-side-attr")
+    );
     assert_eq!(
         file.get_kw("comment-thread-seqn").and_then(Value::as_i64),
         Some(2)

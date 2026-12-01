@@ -1790,6 +1790,12 @@ M183 补新建文件的迁移登记：`AVAILABLE_MIGRATIONS` 抄录 v67 的
 82 ignored。已知偏差：迁移变换本身仍未移植、快照应答仍为空集、
 插入未跑真实 PG。下一步补迁移变换、完整校验与
 审计/webhook/climit。
+M184 补文件迁移读取：`FileBundleRow` 从 `file_migration` 聚合
+迁移名，`get-file` 返回 `version` 与 `migrations`，查看器信封
+也带迁移集合。`get-file` 用例断言 v67 与最后一项迁移；
+workspace 1520 passed + 82 ignored。已知偏差：摘要/统计不返回
+迁移、ETag 仍用固定标记、聚合未跑真实 PG。下一步补快照迁移、
+迁移变换、完整校验与审计/webhook/climit。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.279 为 M183（迁移登记）；§7.278 为 M182（订阅保留期） |
+| 最新记录 | §7.280 为 M184（文件迁移读取）；§7.279 为 M183（迁移登记） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -266,6 +266,8 @@
 | 阶段 B（M182） | **M182 ✅（2026-12-02）**：自动快照的团队订阅保留期。锁文件时按团队 owner 的 `profile.props['~:subscription']` 取 `type`/`status`；`unlimited` 写 30 天，`enterprise`/`nitrate` 写 90 天，`canceled`/`unpaid` 或未知类型回全局 `deletion-delay`。pg `file_update` 8 条测试；workspace 1519 passed + 82 ignored；记录见 `rewrite.md` §7.278。已知偏差：相关子查询未跑真实 PG，缺 owner 时回全局值 |
 
 | 阶段 B（M183） | **M183 ✅（2026-12-02）**：新建文件的迁移登记。`AVAILABLE_MIGRATIONS` 抄录 v67 的 86 个名字，`NewFile` 与 create-file 应答共用；PG 在插文件行后批量写 `file_migration` 并忽略冲突。新增 CLJC 源码对齐测试；workspace 1520 passed + 82 ignored；记录见 `rewrite.md` §7.279。已知偏差：迁移变换本身仍未移植、快照应答的 `migrations` 仍为空集、插入未跑真实 PG |
+
+| 阶段 B（M184） | **M184 ✅（2026-12-02）**：文件迁移读取。`FileBundleRow` 从 `file_migration` 聚合迁移名；`get-file` 返回 `version` 与 `migrations`，查看器信封也带迁移集合。`get-file` 用例断言 v67 与最后一项迁移；workspace 1520 passed + 82 ignored；记录见 `rewrite.md` §7.280。已知偏差：摘要/统计不返回迁移、ETag 仍用固定标记、聚合未跑真实 PG |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

@@ -691,6 +691,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   批量写 `file_migration`，冲突忽略。新增 CLJC 源码对齐测试；
   workspace 1520 passed + 82 ignored。已知偏差：迁移变换本身仍未
   移植，快照应答的 `migrations` 仍为空集，插入未跑真实 PG。
+- M184 已有：文件迁移读取。`FileBundleRow` 从 `file_migration`
+  聚合 `migrations`；`get-file` 应答补 `version` 与迁移集合，
+  查看器信封也带迁移。`get-file` 用例断言 v67 与最后一项迁移；
+  workspace 1520 passed + 82 ignored。已知偏差：摘要/统计不返回
+  迁移、ETag 仍用固定标记、聚合未跑真实 PG。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

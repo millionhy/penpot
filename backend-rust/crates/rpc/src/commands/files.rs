@@ -153,6 +153,7 @@ pub struct FileBundleRow {
     pub ignore_sync_until_ms: Option<i64>,
     pub comment_thread_seqn: i64,
     pub features: Vec<String>,
+    pub migrations: Vec<String>,
     pub team_features: Vec<String>,
     pub backend: FileDataBackend,
     /// The raw blob for `db` (from `file_data.data`) or `legacy-db` (from
@@ -1742,6 +1743,15 @@ fn get_file(
             (Value::kw("name"), Value::str(row.name)),
             (Value::kw("revn"), Value::Integer(row.revn)),
             (Value::kw("vern"), Value::Integer(i64::from(row.vern))),
+            (
+                Value::kw("version"),
+                row.version
+                    .map_or(Value::Nil, |value| Value::Integer(i64::from(value))),
+            ),
+            (
+                Value::kw("migrations"),
+                Value::Set(row.migrations.into_iter().map(Value::str).collect()),
+            ),
             (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
             (Value::kw("is-shared"), Value::Bool(row.is_shared)),
             (Value::kw("project-id"), Value::Uuid(row.project_id)),

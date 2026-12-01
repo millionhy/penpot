@@ -445,6 +445,10 @@ fn file_value(row: &FileBundleRow, data: Value) -> Value {
             Value::kw("features"),
             Value::Set(row.features.iter().cloned().map(Value::str).collect()),
         ),
+        (
+            Value::kw("migrations"),
+            Value::Set(row.migrations.iter().cloned().map(Value::str).collect()),
+        ),
         (Value::kw("data"), data),
     ])
 }
