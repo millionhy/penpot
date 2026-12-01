@@ -1645,6 +1645,9 @@ M142 补了 `create-team-access-request`：`team-id` 或 `file-id` 至少给
 一个，检查请求人 muted、owner 邮箱报告与 24 小时去重，按团队/文件
 与 Personal Projects 只读条件选模板，请求与邮件同事务写入。下一步接
 binfile 导入导出、`update-file` 与字体变体创建。
+M143 补了 `create-font-variant`：逐个组装 `uploads` 里的上传会话，
+限四种字体 mtype 与默认 30 MiB，写入 `team-font-variant` 桶后插行。
+缺格式转换、配额与审计未接。下一步接 binfile 导入导出与 `update-file`。
 
 ## 10. 换机器 / devenv 起来之后的采集清单
 

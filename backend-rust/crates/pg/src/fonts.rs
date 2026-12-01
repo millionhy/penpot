@@ -8,7 +8,9 @@
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
+use rpc::commands::files::{FileStore, UploadSessionChunks};
 use rpc::commands::fonts::FontStore;
+use rpc::commands::fonts::NewFontVariant;
 use rpc::commands::projects::RoleFlags;
 use uuid::Uuid;
 
@@ -178,6 +180,60 @@ impl FontStore for PgFontStore {
             .await
             .map_err(db::map_sqlx)?;
         rows.iter().map(font_variant_row).collect()
+    }
+
+    async fn upload_session_chunks(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<UploadSessionChunks, Cause> {
+        let files = crate::files::PgFileStore::new(self.database.clone());
+        files.upload_session_chunks(session_id, profile_id).await
+    }
+
+    async fn font_variant_team(&self, font_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        let row = sqlx::query("SELECT team_id FROM team_font_variant WHERE font_id = $1 LIMIT 1")
+            .bind(font_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| row.try_get("team_id").map_err(db::map_sqlx))
+            .transpose()
+    }
+
+    async fn insert_font_variant(&self, variant: NewFontVariant) -> Result<FontVariantRow, Cause> {
+        let row = sqlx::query(
+            "INSERT INTO team_font_variant \
+                (id, team_id, font_id, font_family, font_weight, font_style, \
+                 variant_name, otf_file_id, ttf_file_id, woff1_file_id, \
+                 woff2_file_id, created_at, modified_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
+                     to_timestamp($12::bigint / 1000.0), \
+                     to_timestamp($12::bigint / 1000.0)) \
+          RETURNING id, team_id, profile_id, font_id, font_family, \
+                    font_weight, font_style, variant_name, otf_file_id, \
+                    ttf_file_id, woff1_file_id, woff2_file_id, \
+                    (extract(epoch FROM created_at) * 1000)::bigint \
+                        AS created_at_ms, \
+                    (extract(epoch FROM modified_at) * 1000)::bigint \
+                        AS modified_at_ms",
+        )
+        .bind(variant.id)
+        .bind(variant.team_id)
+        .bind(variant.font_id)
+        .bind(variant.font_family)
+        .bind(variant.font_weight)
+        .bind(variant.font_style)
+        .bind(variant.variant_name)
+        .bind(variant.otf_file_id)
+        .bind(variant.ttf_file_id)
+        .bind(variant.woff1_file_id)
+        .bind(variant.woff2_file_id)
+        .bind(variant.created_at_ms)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)?;
+        font_variant_row(&row)
     }
 }
 

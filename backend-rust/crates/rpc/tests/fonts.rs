@@ -11,7 +11,8 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD,
 };
 use rpc::commands::dashboard::FontVariantRow;
-use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore};
+use rpc::commands::files::UploadSessionChunks;
+use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore, NewFontVariant};
 use rpc::commands::projects::RoleFlags;
 use rpc::errors::Cause;
 use rpc::{
@@ -33,6 +34,9 @@ const VARIANT: Uuid = Uuid::from_u128(5);
 const TTF: Uuid = Uuid::from_u128(6);
 const OTF: Uuid = Uuid::from_u128(7);
 const ARCHIVE: Uuid = Uuid::from_u128(8);
+const UPLOAD: Uuid = Uuid::from_u128(9);
+const CHUNK1: Uuid = Uuid::from_u128(10);
+const CHUNK2: Uuid = Uuid::from_u128(11);
 
 const EDITOR: RoleFlags = RoleFlags {
     is_owner: false,
@@ -115,6 +119,7 @@ struct Calls {
     renames: Vec<(Uuid, Uuid, String)>,
     font_deletes: Vec<(Uuid, Uuid, i64)>,
     variant_deletes: Vec<(Uuid, Uuid, i64)>,
+    inserted: Vec<NewFontVariant>,
 }
 
 struct Fonts {
@@ -123,6 +128,8 @@ struct Fonts {
     live_variant: bool,
     variant: Option<FontVariantRow>,
     family: Vec<FontVariantRow>,
+    font_team: Option<Uuid>,
+    upload_ready: bool,
     calls: Mutex<Calls>,
 }
 
@@ -134,6 +141,8 @@ impl Fonts {
             live_variant: true,
             variant: Some(font_variant()),
             family: vec![font_variant()],
+            font_team: None,
+            upload_ready: true,
             calls: Mutex::new(Calls::default()),
         }
     }
@@ -166,6 +175,15 @@ struct Assets {
     types: Mutex<Vec<(Uuid, String)>>,
     data: Mutex<Vec<(Uuid, Vec<u8>)>>,
     archives: Mutex<Vec<(Vec<u8>, i64, Uuid)>>,
+    chunks: Mutex<Vec<(Uuid, Vec<u8>)>>,
+    readings: Mutex<Vec<FontAssetWrite>>,
+}
+
+struct FontAssetWrite {
+    id: Uuid,
+    data: Vec<u8>,
+    content_type: String,
+    profile_id: Uuid,
 }
 
 impl Assets {
@@ -180,11 +198,17 @@ impl Assets {
                 (OTF, b"otf-bytes".to_vec()),
             ]),
             archives: Mutex::new(Vec::new()),
+            chunks: Mutex::new(vec![(CHUNK1, b"abc".to_vec()), (CHUNK2, b"defg".to_vec())]),
+            readings: Mutex::new(Vec::new()),
         }
     }
 
     fn archives(&self) -> std::sync::MutexGuard<'_, Vec<(Vec<u8>, i64, Uuid)>> {
         self.archives.lock().expect("archives")
+    }
+
+    fn readings(&self) -> std::sync::MutexGuard<'_, Vec<FontAssetWrite>> {
+        self.readings.lock().expect("readings")
     }
 }
 
@@ -221,6 +245,39 @@ impl FontAssetStore for Assets {
             .expect("archives")
             .push((data, touched_at_ms, profile_id));
         Ok(ARCHIVE)
+    }
+
+    async fn put_font_asset(
+        &self,
+        data: Vec<u8>,
+        content_type: &str,
+        profile_id: Uuid,
+    ) -> Result<Uuid, String> {
+        let id = match content_type {
+            "font/otf" => OTF,
+            "font/ttf" => TTF,
+            _ => Uuid::from_u128(100 + data.len() as u128),
+        };
+        self.readings
+            .lock()
+            .expect("readings")
+            .push(FontAssetWrite {
+                id,
+                data,
+                content_type: content_type.to_owned(),
+                profile_id,
+            });
+        Ok(id)
+    }
+
+    async fn read_upload_chunk(&self, id: Uuid) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .chunks
+            .lock()
+            .expect("chunks")
+            .iter()
+            .find(|(candidate, _)| *candidate == id)
+            .map(|(_, bytes)| bytes.clone()))
     }
 }
 
@@ -283,6 +340,51 @@ impl FontStore for Fonts {
     async fn font_family(&self, _font_id: Uuid) -> Result<Vec<FontVariantRow>, Cause> {
         Ok(self.family.clone())
     }
+
+    async fn upload_session_chunks(
+        &self,
+        session_id: Uuid,
+        _profile_id: Uuid,
+    ) -> Result<UploadSessionChunks, Cause> {
+        if session_id != UPLOAD {
+            return Ok(UploadSessionChunks::NotFound);
+        }
+        if !self.upload_ready {
+            return Ok(UploadSessionChunks::MissingChunks {
+                expected: 2,
+                found: 1,
+            });
+        }
+        Ok(UploadSessionChunks::Ready {
+            total_chunks: 2,
+            chunks: vec![(CHUNK1, 3), (CHUNK2, 4)],
+        })
+    }
+
+    async fn font_variant_team(&self, _font_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        Ok(self.font_team)
+    }
+
+    async fn insert_font_variant(&self, variant: NewFontVariant) -> Result<FontVariantRow, Cause> {
+        let row = FontVariantRow {
+            id: variant.id,
+            team_id: variant.team_id,
+            profile_id: None,
+            font_id: variant.font_id,
+            font_family: variant.font_family.clone(),
+            font_weight: variant.font_weight,
+            font_style: variant.font_style.clone(),
+            variant_name: variant.variant_name.clone(),
+            otf_file_id: variant.otf_file_id,
+            ttf_file_id: variant.ttf_file_id,
+            woff1_file_id: variant.woff1_file_id,
+            woff2_file_id: variant.woff2_file_id,
+            created_at_ms: variant.created_at_ms,
+            modified_at_ms: variant.created_at_ms,
+        };
+        self.calls.lock().expect("calls").inserted.push(variant);
+        Ok(row)
+    }
 }
 
 fn app(fonts: Fonts) -> (Router, Arc<Fonts>) {
@@ -290,6 +392,14 @@ fn app(fonts: Fonts) -> (Router, Arc<Fonts>) {
 }
 
 fn app_with_assets(fonts: Fonts, assets: Option<Arc<Assets>>) -> (Router, Arc<Fonts>) {
+    app_with_limit(fonts, assets, 30 * 1024 * 1024)
+}
+
+fn app_with_limit(
+    fonts: Fonts,
+    assets: Option<Arc<Assets>>,
+    font_max_file_size: usize,
+) -> (Router, Arc<Fonts>) {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -308,7 +418,8 @@ fn app_with_assets(fonts: Fonts, assets: Option<Arc<Assets>>) -> (Router, Arc<Fo
         std::time::Duration::from_millis(DELAY as u64),
     )
     .with_clock(Arc::new(|| NOW))
-    .with_public_uri("http://localhost:3449/");
+    .with_public_uri("http://localhost:3449/")
+    .with_font_max_file_size(font_max_file_size);
     if let Some(assets) = assets {
         commands = commands.with_assets(assets);
     }
@@ -685,6 +796,8 @@ async fn download_font_is_not_found_when_the_object_is_gone() {
         types: Mutex::new(Vec::new()),
         data: Mutex::new(Vec::new()),
         archives: Mutex::new(Vec::new()),
+        chunks: Mutex::new(Vec::new()),
+        readings: Mutex::new(Vec::new()),
     };
     let (router, _) = app_with_assets(Fonts::editor(), Some(Arc::new(assets)));
     let response = send(
@@ -810,4 +923,148 @@ async fn download_font_family_is_not_found_when_a_variant_has_no_file() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+fn create_font_params() -> Value {
+    Value::map([
+        (Value::kw("team-id"), Value::Uuid(TEAM)),
+        (Value::kw("font-id"), Value::Uuid(FONT)),
+        (Value::kw("font-family"), Value::str("Source Sans 3")),
+        (Value::kw("font-weight"), Value::Integer(400)),
+        (Value::kw("font-style"), Value::str("normal")),
+        (
+            Value::kw("uploads"),
+            Value::map([(Value::str("font/ttf"), Value::Uuid(UPLOAD))]),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn create_font_variant_assembles_chunks_and_inserts_the_row() {
+    let assets = Arc::new(Assets::new());
+    let (router, fonts) = app_with_assets(Fonts::editor(), Some(Arc::clone(&assets)));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            create_font_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("font-family").and_then(Value::as_str),
+        Some("Source Sans 3")
+    );
+    assert_eq!(
+        body.get_kw("ttf-file-id").and_then(Value::as_uuid),
+        Some(TTF)
+    );
+    let calls = fonts.calls();
+    assert_eq!(calls.inserted.len(), 1);
+    assert_eq!(calls.inserted[0].created_at_ms, NOW);
+    assert_eq!(calls.inserted[0].font_weight, 400);
+    assert_eq!(calls.inserted[0].ttf_file_id, Some(TTF));
+    let readings = assets.readings();
+    assert_eq!(readings.len(), 1);
+    assert_eq!(readings[0].id, TTF);
+    assert_eq!(readings[0].profile_id, PROFILE);
+    assert_eq!(readings[0].data, b"abcdefg".to_vec());
+    assert_eq!(readings[0].content_type, "font/ttf");
+}
+
+#[tokio::test]
+async fn create_font_variant_rejects_bad_params_and_foreign_fonts() {
+    let mut fonts = Fonts::editor();
+    fonts.font_team = Some(Uuid::from_u128(99));
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            create_font_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A weight outside the allowed set fails schema validation first.
+    let (router, fonts) = app_with_assets(Fonts::editor(), Some(Arc::new(Assets::new())));
+    let mut params = create_font_params();
+    let Value::Map(map) = &mut params else {
+        panic!("map");
+    };
+    map.insert(Value::kw("font-weight"), Value::Integer(450));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            params,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("params-validation"));
+
+    // A non-font media type is rejected after the permission check.
+    let mut params = create_font_params();
+    let Value::Map(map) = &mut params else {
+        panic!("map");
+    };
+    map.insert(
+        Value::kw("uploads"),
+        Value::map([(Value::str("image/png"), Value::Uuid(UPLOAD))]),
+    );
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            params,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("media-type-not-allowed"));
+    assert!(fonts.calls().inserted.is_empty());
+}
+
+#[tokio::test]
+async fn create_font_variant_rejects_oversized_fonts_and_missing_chunks() {
+    let (router, _) = app_with_limit(Fonts::editor(), Some(Arc::new(Assets::new())), 1);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            create_font_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        code(&body(response).await),
+        Some("font-max-file-size-reached")
+    );
+
+    let mut fonts = Fonts::editor();
+    fonts.upload_ready = false;
+    let (router, _) = app_with_assets(fonts, Some(Arc::new(Assets::new())));
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            create_font_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("missing-chunks"));
 }

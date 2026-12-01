@@ -6031,6 +6031,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.241 本轮（2026-12-01，第二百四十批：backend-rust M143 字体变体创建）
+
+- 目标：补 `create-font-variant`。
+- 行为：需团队编辑权限；`font-id` 已有别队变体时回
+  `object-not-found`。校验 `font-family`、`font-weight`
+  （100–950 的十档）与 `font-style`（normal/italic），`uploads` 为
+  `{mtype: session-id}` 映射。
+- 上传：逐个复用 chunked-upload 的会话列表与对象读取，mtype 限
+  `font/otf`、`font/ttf`、`font/woff`、`font/woff2`，默认上限
+  30 MiB；超过回 `font-max-file-size-reached`。
+- 存储：每个字体文件写入 `team-font-variant` 桶（去重），再插入
+  `team_font_variant` 行并回整行。
+- 测试：rpc fonts 21 条（新增组装、越权/错参数、超限/缺块）；
+  workspace 1306 passed + 81 ignored；fmt 与 clippy（all targets，
+  `-D warnings`）通过。RPC 清单 184/189。
+- 已知偏差：媒体服务的缺格式转换未移植（只存客户端上传的格式）；
+  字体变体配额、审计与 webhook 未接；`font-max-file-size` 仍走
+  默认值。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.240 本轮（2026-12-01，第二百三十九批：backend-rust M142 团队访问请求）
 
 - 目标：补 `create-team-access-request`。

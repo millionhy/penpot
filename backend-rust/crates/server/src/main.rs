@@ -920,6 +920,12 @@ fn register_file_commands(
     FontCommands::new(font_store, deletion_delay)
         .with_assets(font_assets)
         .with_public_uri(config.public_uri())
+        .with_font_max_file_size(
+            config
+                .i64("font-max-file-size")
+                .and_then(|size| usize::try_from(size).ok())
+                .unwrap_or(30 * 1024 * 1024),
+        )
         .register(registry);
     let share_store: Arc<dyn rpc::commands::shares::ShareStore> = store;
     ShareCommands::new(share_store).register(registry);
@@ -1047,6 +1053,33 @@ impl FontAssetStore for StorageFileBlobs {
             .await
             .map_err(|error| error.to_string())?;
         Ok(result.object.id)
+    }
+
+    async fn put_font_asset(
+        &self,
+        data: Vec<u8>,
+        content_type: &str,
+        profile_id: Uuid,
+    ) -> Result<Uuid, String> {
+        let content = Content::bytes(data);
+        let hash = content.hash().map_err(|error| error.to_string())?;
+        let content = content.with_hash(hash.clone());
+        let metadata = StorageMetadata::new(Bucket::TeamFontVariant, content_type)
+            .with_hash(hash)
+            .with_profile_id(profile_id);
+        let params = PutParams::new(content, metadata)
+            .touch(true)
+            .deduplicate(true);
+        let result = self
+            .storage
+            .put(params)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(result.object.id)
+    }
+
+    async fn read_upload_chunk(&self, id: Uuid) -> Result<Option<Vec<u8>>, String> {
+        self.font_data(id).await
     }
 }
 

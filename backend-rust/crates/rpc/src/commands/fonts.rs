@@ -23,8 +23,14 @@
 //! stored-method ZIP, saves it in the `tempfile` bucket for 30 minutes and
 //! answers the same `{id, uri, name}` shape.
 //!
-//! Out of scope: `create-font-variant` (chunked upload plus media
-//! processing) and the audit/webhook events.
+//! `create-font-variant` assembles the chunked-upload sessions named in
+//! `uploads`, checks each media type and size, stores the assets in the
+//! `team-font-variant` bucket and inserts one row. The Clojure media
+//! worker that converts missing formats is not ported, so only the formats
+//! the client uploaded are stored; an upload without any font format is
+//! rejected with `invalid-font-upload`.
+//!
+//! Out of scope: the audit/webhook events and the font-variant quota.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -40,7 +46,8 @@ use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
-use super::dashboard::FontVariantRow;
+use super::dashboard::{font_variant_map, FontVariantRow};
+use super::files::UploadSessionChunks;
 use super::projects::RoleFlags;
 use super::zipfile::store_zip;
 use super::{authentication_required, cause, not_found, params_validation};
@@ -51,6 +58,29 @@ pub const FONT_ZIP_TTL_MS: i64 = 30 * 60 * 1000;
 /// `types.font/schema:font-family`: `::sm/text {:max 250}` plus the
 /// `[\p{L}\d _.-]+` full match.
 pub const FONT_FAMILY_MAX: usize = 250;
+
+/// `app.common.media/font-types`.
+pub const FONT_TYPES: [&str; 4] = ["font/otf", "font/ttf", "font/woff", "font/woff2"];
+
+/// `valid-weight` of `app.rpc.commands.fonts`.
+pub const FONT_WEIGHTS: [i16; 10] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
+
+/// One `team_font_variant` row to insert.
+#[derive(Debug, Clone)]
+pub struct NewFontVariant {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub font_id: Uuid,
+    pub font_family: String,
+    pub font_weight: i16,
+    pub font_style: String,
+    pub variant_name: Option<String>,
+    pub otf_file_id: Option<Uuid>,
+    pub ttf_file_id: Option<Uuid>,
+    pub woff1_file_id: Option<Uuid>,
+    pub woff2_file_id: Option<Uuid>,
+    pub created_at_ms: i64,
+}
 
 /// Persistence of the three font metadata writes. Each method owns its
 /// transaction.
@@ -98,6 +128,20 @@ pub trait FontStore: Send + Sync {
     /// Live variants of one font id across teams, like the Clojure
     /// `db/query :team-font-variant {:font-id font-id :deleted-at nil}`.
     async fn font_family(&self, font_id: Uuid) -> Result<Vec<FontVariantRow>, Cause>;
+
+    /// Chunk list of one upload session owned by the profile.
+    async fn upload_session_chunks(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<UploadSessionChunks, Cause>;
+
+    /// `db/get* :team-font-variant {:font-id font-id}`: the team of any row
+    /// of the font, soft-deleted rows included.
+    async fn font_variant_team(&self, font_id: Uuid) -> Result<Option<Uuid>, Cause>;
+
+    /// Insert one variant row and answer it.
+    async fn insert_font_variant(&self, variant: NewFontVariant) -> Result<FontVariantRow, Cause>;
 }
 
 /// Content-type lookups for stored font files. The server implements this
@@ -115,6 +159,17 @@ pub trait FontAssetStore: Send + Sync {
         touched_at_ms: i64,
         profile_id: Uuid,
     ) -> Result<Uuid, String>;
+
+    /// Store one font asset in the `team-font-variant` bucket.
+    async fn put_font_asset(
+        &self,
+        data: Vec<u8>,
+        content_type: &str,
+        profile_id: Uuid,
+    ) -> Result<Uuid, String>;
+
+    /// Read one chunked-upload chunk object.
+    async fn read_upload_chunk(&self, id: Uuid) -> Result<Option<Vec<u8>>, String>;
 }
 
 /// Registers the M100 writes and the M101 download.
@@ -124,6 +179,8 @@ pub struct FontCommands {
     public_uri: String,
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
+    /// `font-max-file-size` in bytes.
+    pub font_max_file_size: usize,
     clock: Clock,
 }
 
@@ -135,8 +192,16 @@ impl FontCommands {
             assets: None,
             public_uri: String::new(),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
+            font_max_file_size: 30 * 1024 * 1024,
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Override `font-max-file-size`.
+    #[must_use]
+    pub fn with_font_max_file_size(mut self, size: usize) -> Self {
+        self.font_max_file_size = size;
+        self
     }
 
     /// Wire the storage reader `download-font` needs.
@@ -243,6 +308,31 @@ impl FontCommands {
                 "font-id",
                 ParamKind::Uuid,
             )])),
+        );
+
+        let store = Arc::clone(&self.store);
+        let assets = self.assets.clone();
+        let clock = Arc::clone(&self.clock);
+        let font_max_file_size = self.font_max_file_size;
+        registry.register(
+            Command::new("create-font-variant", move |ctx| {
+                create_font_variant(
+                    Arc::clone(&store),
+                    assets.clone(),
+                    Arc::clone(&clock),
+                    font_max_file_size,
+                    ctx,
+                )
+            })
+            .params(ParamSchema::new([
+                ParamSpec::required("team-id", ParamKind::Uuid),
+                ParamSpec::required("font-id", ParamKind::Uuid),
+                ParamSpec::required("font-family", ParamKind::Str),
+                ParamSpec::required("font-weight", ParamKind::Int),
+                ParamSpec::required("font-style", ParamKind::Str),
+                ParamSpec::required("uploads", ParamKind::Any),
+                ParamSpec::optional("variant-name", ParamKind::Str),
+            ])),
         );
     }
 }
@@ -484,6 +574,228 @@ fn asset_error(hint: &str, error: &str) -> Cause {
         "media-storage-read-failed",
         Some(&format!("{hint}: {error}")),
     )
+}
+
+/// `::create-font-variant`: assemble the upload sessions, store the font
+/// assets and insert the variant row.
+fn create_font_variant(
+    store: Arc<dyn FontStore>,
+    assets: Option<Arc<dyn FontAssetStore>>,
+    clock: Clock,
+    font_max_file_size: usize,
+    ctx: CommandContext,
+) -> HandlerFuture {
+    Box::pin(async move {
+        let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
+        let params = FontVariantParams::parse(&ctx)?;
+
+        check_edition(store.as_ref(), profile_id, params.team_id).await?;
+        if let Some(owner) = store.font_variant_team(params.font_id).await? {
+            if owner != params.team_id {
+                return Err(not_found());
+            }
+        }
+        let Some(assets) = assets else {
+            return Err(cause(
+                "restriction",
+                "media-storage-unsupported",
+                Some("font storage is not configured"),
+            ));
+        };
+
+        let mut font_files = FontFiles::default();
+        for (mtype, session_id) in &params.uploads {
+            let mtype = mtype.as_str();
+            if !FONT_TYPES.contains(&mtype) {
+                return Err(cause(
+                    "validation",
+                    "media-type-not-allowed",
+                    Some("Seems like you are uploading an invalid media object"),
+                ));
+            }
+            let chunks = font_session_chunks(store.as_ref(), *session_id, profile_id).await?;
+            let bytes = read_font_chunks(assets.as_ref(), chunks).await?;
+            if bytes.len() > font_max_file_size {
+                return Err(cause(
+                    "restriction",
+                    "font-max-file-size-reached",
+                    Some(&format!(
+                        "the uploaded font size {} is greater than the maximum {}",
+                        bytes.len(),
+                        font_max_file_size
+                    )),
+                ));
+            }
+            let object_id = assets
+                .put_font_asset(bytes, mtype, profile_id)
+                .await
+                .map_err(|error| asset_error("the font asset could not be stored", &error))?;
+            font_files.set(mtype, object_id);
+        }
+        if font_files.is_empty() {
+            return Err(cause(
+                "validation",
+                "invalid-font-upload",
+                Some("invalid font upload, unable to generate missing font assets"),
+            ));
+        }
+
+        let row = store
+            .insert_font_variant(NewFontVariant {
+                id: Uuid::new_v4(),
+                team_id: params.team_id,
+                font_id: params.font_id,
+                font_family: params.font_family.clone(),
+                font_weight: params.font_weight,
+                font_style: params.font_style.clone(),
+                variant_name: params.variant_name.clone(),
+                otf_file_id: font_files.otf,
+                ttf_file_id: font_files.ttf,
+                woff1_file_id: font_files.woff1,
+                woff2_file_id: font_files.woff2,
+                created_at_ms: clock(),
+            })
+            .await?;
+        Ok(CommandResult::ok(font_variant_map(&row)))
+    })
+}
+
+/// Decoded and validated `create-font-variant` parameters.
+struct FontVariantParams {
+    team_id: Uuid,
+    font_id: Uuid,
+    font_family: String,
+    font_weight: i16,
+    font_style: String,
+    variant_name: Option<String>,
+    uploads: Vec<(String, Uuid)>,
+}
+
+impl FontVariantParams {
+    fn parse(ctx: &CommandContext) -> Result<Self, Cause> {
+        let team_id = required_uuid(ctx, "team-id")?;
+        let font_id = required_uuid(ctx, "font-id")?;
+        let Some(Value::Str(font_family)) = ctx.param("font-family") else {
+            return Err(params_validation());
+        };
+        if !valid_font_family(font_family) {
+            return Err(params_validation());
+        }
+        let Some(Value::Integer(weight)) = ctx.param("font-weight") else {
+            return Err(params_validation());
+        };
+        let Ok(font_weight) = i16::try_from(*weight) else {
+            return Err(params_validation());
+        };
+        if !FONT_WEIGHTS.contains(&font_weight) {
+            return Err(params_validation());
+        }
+        let Some(Value::Str(font_style)) = ctx.param("font-style") else {
+            return Err(params_validation());
+        };
+        if !matches!(font_style.as_str(), "normal" | "italic") {
+            return Err(params_validation());
+        }
+        let Some(Value::Map(map)) = ctx.param("uploads") else {
+            return Err(params_validation());
+        };
+        let mut uploads = Vec::with_capacity(map.len());
+        for (mtype, session) in map.iter() {
+            let mtype = mtype.as_str().ok_or_else(params_validation)?;
+            let session = session.as_uuid().ok_or_else(params_validation)?;
+            uploads.push((mtype.to_owned(), session));
+        }
+        uploads.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let variant_name = match ctx.param("variant-name") {
+            None => None,
+            Some(Value::Str(name)) => Some(name.clone()),
+            Some(_) => return Err(params_validation()),
+        };
+        Ok(Self {
+            team_id,
+            font_id,
+            font_family: font_family.clone(),
+            font_weight,
+            font_style: font_style.clone(),
+            variant_name,
+            uploads,
+        })
+    }
+}
+
+#[derive(Default)]
+struct FontFiles {
+    otf: Option<Uuid>,
+    ttf: Option<Uuid>,
+    woff1: Option<Uuid>,
+    woff2: Option<Uuid>,
+}
+
+impl FontFiles {
+    fn set(&mut self, mtype: &str, id: Uuid) {
+        match mtype {
+            "font/otf" => self.otf = Some(id),
+            "font/ttf" => self.ttf = Some(id),
+            "font/woff" => self.woff1 = Some(id),
+            "font/woff2" => self.woff2 = Some(id),
+            _ => {}
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.otf.is_none() && self.ttf.is_none() && self.woff1.is_none() && self.woff2.is_none()
+    }
+}
+
+async fn read_font_chunks(
+    assets: &dyn FontAssetStore,
+    chunks: Vec<(Uuid, i64)>,
+) -> Result<Vec<u8>, Cause> {
+    let mut bytes = Vec::new();
+    for (object_id, _size) in chunks {
+        let chunk = assets
+            .read_upload_chunk(object_id)
+            .await
+            .map_err(|error| asset_error("the chunk could not be read", &error))?;
+        let Some(chunk) = chunk else {
+            return Err(cause(
+                "internal",
+                "media-read-failed",
+                Some("the chunk could not be read"),
+            ));
+        };
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Same mapping as `assemble-file-media-object`: missing sessions are
+/// `not-found` and an incomplete chunk set is `validation/missing-chunks`.
+async fn font_session_chunks(
+    store: &dyn FontStore,
+    session_id: Uuid,
+    profile_id: Uuid,
+) -> Result<Vec<(Uuid, i64)>, Cause> {
+    match store.upload_session_chunks(session_id, profile_id).await? {
+        UploadSessionChunks::Ready { chunks, .. } => Ok(chunks),
+        UploadSessionChunks::NotFound => Err(cause(
+            "not-found",
+            "object-not-found",
+            Some("upload session not found"),
+        )),
+        UploadSessionChunks::Consumed => Err(cause(
+            "not-found",
+            "object-not-found",
+            Some("upload session already consumed"),
+        )),
+        UploadSessionChunks::MissingChunks { expected, found } => Err(cause(
+            "validation",
+            "missing-chunks",
+            Some(&format!(
+                "number of stored chunks does not match expected total: expected {expected}, found {found}"
+            )),
+        )),
+    }
 }
 
 /// `cm/mtype->extension`; unknown media types add nothing, like the `nil`

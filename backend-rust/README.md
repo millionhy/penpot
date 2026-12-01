@@ -481,6 +481,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   模板之一，请求与邮件任务同事务写入，请求有效 24 小时、自动加入
   有效 7 天。rpc invitations 27 条；workspace 1303 passed + 81
   ignored。
+- M143 已有：`create-font-variant`。需团队编辑权限；`font-id` 有
+  别队变体时回 not-found。`uploads` 为 `{mtype: session-id}`，逐段
+  组装并限 `font/otf`、`font/ttf`、`font/woff`、`font/woff2`，默认
+  30 MiB；文件写入 `team-font-variant` 桶后插行并回整行。缺格式
+  转换与配额未接。rpc fonts 21 条；workspace 1306 passed + 81
+  ignored。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

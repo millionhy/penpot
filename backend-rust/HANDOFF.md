@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.240 为 M142 团队访问请求；§7.239 为 M141 临时文件上传 |
+| 最新记录 | §7.241 为 M143 字体变体创建；§7.240 为 M142 团队访问请求 |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -202,6 +202,7 @@
 | 阶段 B（M140） | **M140 ✅（2026-12-01）**：`bulk-create-profiles`。公开命令；`password` 非空且不超 500 个 UTF-16 单位，`emails` 为地址向量。旗标 `admin-console-bulk-create-profiles` 关闭时回 400 `bulk-create-profiles-not-allowed`；开启后按顺序 `clean_email`，已有或本批先前刚建的地址记入 `skipped`，其余写为 active 账号并记入 `created`。密码只派生一次并共用；`fullname` 取 `@` 前本地部分；props 为 `{:onboarding-viewed true}` 合并 `create-profile` 默认值；不发验证邮件。新增 `NitrateBulkCreateStore`，由 `PgRegistrationStore` 复用注册事务实现，server 按旗标接线。rpc nitrate 118 条；workspace 1292 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.238。已知偏差：逐账号独立事务（Clojure 整个循环共用一个事务）；未跑真实 PG；`release-notes-viewed` 沿用 `0.0` |
 | 阶段 B（M141） | **M141 ✅（2026-12-01）**：`upload-tempfile`。管理端命令，需会话；`content` 类型须在五种图片加 PDF/ZIP 的集合内，否则回 `media-type-not-allowed`。新增 `TempfileStore`，server 用 `StorageFileBlobs` 写入 `tempfile` 桶：`touched-at` 为当前时间加 10 分钟、`deduplicate? false`、元数据带上传者；回 `{id, uri}`，`uri` 为 `public-uri` 拼 `/assets/by-id/<id>`。rpc management 30 条；workspace 1295 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.239。已知偏差：webhook 与审计未接；未跑真实 PG/S3 |
 | 阶段 B（M142） | **M142 ✅（2026-12-01）**：`create-team-access-request`。需会话，`team-id` 或 `file-id` 至少给一个；请求人 muted 回 `member-is-muted`，owner 邮箱 bounce/complaint 回 `restriction`，24 小时内有效请求回 `request-already-sent`。按 file/default/viewer 选四个模板之一（新增 `urlescape` 过滤器），请求与邮件任务同事务写入，请求有效 24 小时、自动加入有效 7 天。`PgInvitationStore` 实现 `TeamAccessStore`。rpc invitations 27 条 + mailer 63 条；workspace 1303 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.240。已知偏差：webhook 与审计未接；未跑真实 PG |
+| 阶段 B（M143） | **M143 ✅（2026-12-01）**：`create-font-variant`。需团队编辑权限，`font-id` 已有别队变体时回 not-found；校验字族、字重（十档）与字形，`uploads` 为 `{mtype: session-id}`。逐段复用 chunked-upload 的会话列表与对象读取，mtype 限四种字体格式、默认 30 MiB；资产写入 `team-font-variant` 桶后插 `team_font_variant` 行并回整行。rpc fonts 21 条；workspace 1306 passed + 81 ignored；fmt/clippy 全绿；记录见 `rewrite.md` §7.241。已知偏差：媒体服务的缺格式转换、配额、审计/webhook 未接；`font-max-file-size` 走默认值 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

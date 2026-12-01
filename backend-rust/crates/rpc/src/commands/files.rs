@@ -2559,7 +2559,7 @@ fn assemble_file_media_object(
     })
 }
 
-async fn upload_session_chunk_list(
+pub(crate) async fn upload_session_chunk_list(
     store: &dyn FileStore,
     session_id: Uuid,
     profile_id: Uuid,
@@ -2586,7 +2586,7 @@ async fn upload_session_chunk_list(
     }
 }
 
-async fn read_upload_chunks(
+pub(crate) async fn read_upload_chunks(
     blob_store: &dyn FileBlobStore,
     chunks: Vec<(Uuid, i64)>,
 ) -> Result<Vec<u8>, Cause> {
