@@ -1856,6 +1856,14 @@ changes 前调用 `need_migration`/`migrate_file`；`persist` 用迁移后
 与 `0024b` 七条变换。workspace 1563 passed + 82 ignored；fmt 与
 clippy（all targets）通过。已知偏差：其余 74 条变换未移植，迁移新增
 feature 与 `libs` 解析未接。下一步补剩余变换与完整校验。
+M193 补第三批文件迁移：再落 11 条，覆盖交互清理、形状标志改名、
+path/bool 几何、objects nil 键、空 content/shapes、bool-content
+并入、image 转 rect 与组件 path 缺省。新增 `filter_sequence`、
+`is_empty_sequence` 与 `update_container_maps` 助手；
+`file_migrations` 32 条测试通过；fmt 与 clippy（`-p rpc
+--all-targets`）通过。已知偏差：其余 63 条变换未移植，文本树/
+几何类变换与 feature 登记仍未接。下一步 M194：文本树遍历与几何
+钳制类变换（legacy-38/legacy-41/0028）。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

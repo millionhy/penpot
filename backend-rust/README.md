@@ -745,6 +745,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `0014-clear-components-nil-objects`、`0024b`；workspace 1563
   passed + 82 ignored。已知偏差：其余迁移未移植，新增 feature 与
   `libs` 解析未接。
+- M193 已有：第三批文件迁移。新增 11 条：`legacy-7`、
+  `legacy-27`、`legacy-31`、`legacy-34`、`legacy-36`、
+  `legacy-39`、`legacy-40`、`legacy-42`、
+  `0002-normalize-bool-content-v2`、
+  `0005-deprecate-image-type`、`0013-fix-component-path`；
+  `file_migrations` 32 条测试通过。已知偏差：其余 63 条变换未
+  移植，文本树/几何类变换与 feature 登记未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

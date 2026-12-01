@@ -29,11 +29,22 @@ use crate::commands::file_create::{AVAILABLE_MIGRATIONS, FILE_VERSION};
 pub const IMPLEMENTED: &[&str] = &[
     "legacy-2",
     "legacy-5",
+    "legacy-7",
     "legacy-10",
     "legacy-12",
     "legacy-13",
+    "legacy-27",
+    "legacy-31",
+    "legacy-34",
+    "legacy-36",
     "legacy-37",
+    "legacy-39",
+    "legacy-40",
+    "legacy-42",
     "legacy-52",
+    "0002-normalize-bool-content-v2",
+    "0005-deprecate-image-type",
+    "0013-fix-component-path",
     "0014-clear-components-nil-objects",
     "0017-fix-layout-flex-dir",
     "0024b-fix-stroke-cap-placement",
@@ -149,16 +160,48 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             };
             update_containers(data, move |shape| Ok(link_local_component(shape, file_id)))
         }
+        "legacy-7" => update_pages(data, |page| {
+            let Some(objects) = page.get_kw("objects") else {
+                return Ok(page.clone());
+            };
+            update_objects(page, move |shape| {
+                Ok(drop_dangling_interactions(shape, objects))
+            })
+        }),
         "legacy-10" => update_pages(data, |page| Ok(drop_page_root_rect(page))),
         "legacy-12" => update_pages(data, |page| Ok(fix_saved_grids(page))),
         "legacy-13" => update_containers(data, |shape| Ok(add_image_radius(shape))),
+        "legacy-27" => update_containers(data, |shape| Ok(rename_component_flags(shape))),
+        "legacy-31" => update_containers(data, |shape| Ok(rename_thumbnail_flag(shape))),
+        "legacy-34" => update_containers(data, |shape| Ok(drop_path_geometry(shape))),
+        "legacy-36" => update_container_maps(data, |container| Ok(drop_nil_object_key(container))),
         "legacy-37" => {
             *data = drop_nil_entries(data);
             Ok(())
         }
+        "legacy-39" => update_containers(data, |shape| Ok(add_empty_content(shape))),
+        "legacy-40" => update_containers(data, |shape| Ok(fix_frame_with_content(shape))),
+        "legacy-42" => update_containers(data, |shape| Ok(add_empty_children(shape))),
         "legacy-52" => update_pages(data, |page| {
             update_objects(page, |shape| Ok(rename_wrap_type(shape)))
         }),
+        "0002-normalize-bool-content-v2" => {
+            update_containers(data, |shape| Ok(normalize_bool_content(shape)))
+        }
+        "0005-deprecate-image-type" => {
+            update_containers(data, |shape| Ok(deprecate_image_type(shape)))
+        }
+        "0013-fix-component-path" => {
+            let Some(components) = data.get_kw("components").cloned() else {
+                return Ok(());
+            };
+            if !components.is_map() {
+                return Ok(());
+            }
+            let updated = map_values(&components, |component| Ok(fix_component_path(component)))?;
+            set_key(data, "components", updated);
+            Ok(())
+        }
         "0014-clear-components-nil-objects" => {
             let Some(components) = data.get_kw("components").cloned() else {
                 return Ok(());
@@ -185,6 +228,189 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             Err(cause("internal", "migration-not-implemented", Some(&hint)))
         }
     }
+}
+
+/// legacy-7: interactions that point at a missing shape are dropped.
+fn drop_dangling_interactions(shape: &Value, objects: &Value) -> Value {
+    let Some(interactions) = shape.get_kw("interactions") else {
+        return shape.clone();
+    };
+    let Some(updated) = filter_sequence(interactions, |item| {
+        item.get_kw("destination")
+            .is_some_and(|destination| objects.get(destination).is_some())
+    }) else {
+        return shape.clone();
+    };
+    let mut out = shape.clone();
+    set_key(&mut out, "interactions", updated);
+    out
+}
+
+/// legacy-27: the `?` suffix left five shape flags.
+fn rename_component_flags(shape: &Value) -> Value {
+    const RENAMES: [(&str, &str); 5] = [
+        ("main-instance?", "main-instance"),
+        ("component-root?", "component-root"),
+        ("remote-synced?", "remote-synced"),
+        ("masked-group?", "masked-group"),
+        ("saved-component-root?", "saved-component-root"),
+    ];
+    rename_pairs(shape, &RENAMES)
+}
+
+/// legacy-31: `:use-for-thumbnail?` lost its suffix.
+fn rename_thumbnail_flag(shape: &Value) -> Value {
+    rename_pairs(shape, &[("use-for-thumbnail?", "use-for-thumbnail")])
+}
+
+fn rename_pairs(shape: &Value, pairs: &[(&str, &str)]) -> Value {
+    let mut out = shape.clone();
+    for (old, new) in pairs {
+        if let Some(value) = out.get_kw(old).cloned() {
+            set_key(&mut out, new, value);
+            remove_key(&mut out, old);
+        }
+    }
+    out
+}
+
+/// legacy-34: path and bool shapes keep their geometry in the path data.
+fn drop_path_geometry(shape: &Value) -> Value {
+    let kind = shape.get_kw("type").and_then(Value::as_keyword);
+    if !matches!(kind, Some("path" | "bool")) {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    for attr in ["x", "y", "width", "height"] {
+        remove_key(&mut out, attr);
+    }
+    out
+}
+
+/// legacy-36: an old writer could leave a nil key in the objects map.
+fn drop_nil_object_key(container: &Value) -> Value {
+    let Some(objects) = container.get_kw("objects") else {
+        return container.clone();
+    };
+    let Some(map) = objects.as_map() else {
+        return container.clone();
+    };
+    let mut updated = map.clone();
+    updated.remove(&Value::Nil);
+    let mut out = container.clone();
+    set_key(&mut out, "objects", rebuild_like(objects, updated));
+    out
+}
+
+/// legacy-39: bool and path shapes need their content attribute.
+fn add_empty_content(shape: &Value) -> Value {
+    let kind = shape.get_kw("type").and_then(Value::as_keyword);
+    let mut out = shape.clone();
+    match kind {
+        Some("bool") if out.get_kw("bool-content").is_none() => {
+            set_key(&mut out, "bool-content", Value::Array(Vec::new()));
+        }
+        Some("path") if out.get_kw("content").is_none() => {
+            set_key(&mut out, "content", Value::Array(Vec::new()));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// legacy-40: a frame that actually holds path content becomes a path.
+fn fix_frame_with_content(shape: &Value) -> Value {
+    let is_frame = shape.get_kw("type").and_then(Value::as_keyword) == Some("frame");
+    if !is_frame {
+        return shape.clone();
+    }
+    if shape.get_kw("selrect").is_none() || is_empty_sequence(shape.get_kw("content")) {
+        return shape.clone();
+    }
+    if !is_empty_sequence(shape.get_kw("shapes")) {
+        return shape.clone();
+    }
+    let Some(first) = shape.get_kw("content").and_then(first_sequence_item) else {
+        return shape.clone();
+    };
+    if first.get_kw("command").is_none() {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    set_key(&mut out, "type", Value::kw("path"));
+    for attr in ["x", "y", "width", "height"] {
+        set_key(&mut out, attr, Value::Nil);
+    }
+    out
+}
+
+/// legacy-42: containers without children carry an empty vector.
+fn add_empty_children(shape: &Value) -> Value {
+    let kind = shape.get_kw("type").and_then(Value::as_keyword);
+    if !matches!(kind, Some("frame" | "group" | "bool")) {
+        return shape.clone();
+    }
+    if !is_empty_sequence(shape.get_kw("shapes")) {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    set_key(&mut out, "shapes", Value::Array(Vec::new()));
+    out
+}
+
+/// 0002: bool content moved from `:bool-content` to `:content`.
+fn normalize_bool_content(shape: &Value) -> Value {
+    let is_bool = shape.get_kw("type").and_then(Value::as_keyword) == Some("bool");
+    let mut out = shape.clone();
+    if is_bool {
+        if out.get_kw("content").is_some() {
+            remove_key(&mut out, "bool-content");
+        } else {
+            let content = out.get_kw("bool-content").cloned().unwrap_or(Value::Nil);
+            set_key(&mut out, "content", content);
+            remove_key(&mut out, "bool-content");
+        }
+    } else {
+        remove_key(&mut out, "bool-content");
+        remove_key(&mut out, "bool-type");
+    }
+    out
+}
+
+/// 0005: image shapes became rects with a `fill-image`.
+fn deprecate_image_type(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("image") {
+        return shape.clone();
+    }
+    let mut image = shape
+        .get_kw("metadata")
+        .and_then(Value::as_map)
+        .cloned()
+        .unwrap_or_default();
+    image.insert(Value::kw("keep-aspect-ratio"), Value::Bool(false));
+    let fill = Value::map([
+        (Value::kw("fill-image"), Value::Map(image)),
+        (Value::kw("opacity"), Value::Integer(1)),
+    ]);
+    let mut fills = vec![fill];
+    if let Some(existing) = shape.get_kw("fills").and_then(Value::items) {
+        fills.extend(existing.into_iter().cloned());
+    }
+    let mut out = shape.clone();
+    set_key(&mut out, "fills", Value::Array(fills));
+    remove_key(&mut out, "metadata");
+    set_key(&mut out, "type", Value::kw("rect"));
+    out
+}
+
+/// 0013: component paths default to an empty string.
+fn fix_component_path(component: &Value) -> Value {
+    let mut out = component.clone();
+    let path = out.get_kw("path").cloned();
+    if matches!(path, None | Some(Value::Nil)) {
+        set_key(&mut out, "path", Value::str(""));
+    }
+    out
 }
 
 /// legacy-10: the page root does not keep a geometric rect.
@@ -397,6 +623,14 @@ fn update_containers(
     data: &mut Value,
     f: impl Fn(&Value) -> Result<Value, Cause> + Copy,
 ) -> Result<(), Cause> {
+    update_container_maps(data, move |container| update_objects(container, f))
+}
+
+/// Apply `f` to every container under `:pages-index` and `:components`.
+fn update_container_maps(
+    data: &mut Value,
+    f: impl Fn(&Value) -> Result<Value, Cause> + Copy,
+) -> Result<(), Cause> {
     for key in ["pages-index", "components"] {
         let Some(containers) = data.get_kw(key).cloned() else {
             continue;
@@ -404,7 +638,7 @@ fn update_containers(
         if !containers.is_map() {
             continue;
         }
-        let updated = map_values(&containers, |container| update_objects(container, f))?;
+        let updated = map_values(&containers, f)?;
         set_key(data, key, updated);
     }
     Ok(())
@@ -481,6 +715,36 @@ fn map_sequence(value: &Value, mut f: impl FnMut(&Value) -> Value) -> Option<Val
     match value {
         Value::List(items) => Some(Value::List(items.iter().map(&mut f).collect())),
         Value::Array(items) => Some(Value::Array(items.iter().map(&mut f).collect())),
+        _ => None,
+    }
+}
+
+fn filter_sequence(value: &Value, mut keep: impl FnMut(&Value) -> bool) -> Option<Value> {
+    match value {
+        Value::List(items) => Some(Value::List(
+            items.iter().filter(|item| keep(item)).cloned().collect(),
+        )),
+        Value::Array(items) => Some(Value::Array(
+            items.iter().filter(|item| keep(item)).cloned().collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// `(not (seq x))`: nil, an absent key, or an empty sequence.
+fn is_empty_sequence(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Nil) => true,
+        Some(value) => match value.items() {
+            Some(items) => items.is_empty(),
+            None => false,
+        },
+    }
+}
+
+fn first_sequence_item(value: &Value) -> Option<&Value> {
+    match value {
+        Value::List(items) | Value::Array(items) => items.first(),
         _ => None,
     }
 }
@@ -1011,6 +1275,292 @@ mod tests {
         assert!(empty.get_kw("stroke-cap-start").is_none());
         assert!(empty.get_kw("stroke-cap-end").is_none());
         assert_eq!(empty.get_kw("strokes"), Some(&Value::List(Vec::new())));
+    }
+
+    #[test]
+    fn legacy_7_drops_interactions_to_missing_shapes() {
+        let target = Uuid::from_u128(21);
+        let missing = Uuid::from_u128(22);
+        let mut objects = Map::new();
+        objects.insert(
+            Value::Uuid(Uuid::from_u128(20)),
+            Value::map([(
+                Value::kw("interactions"),
+                Value::List(vec![
+                    Value::map([(Value::kw("destination"), Value::Uuid(target))]),
+                    Value::map([(Value::kw("destination"), Value::Uuid(missing))]),
+                    Value::map([(Value::kw("action-type"), Value::kw("navigate"))]),
+                ]),
+            )]),
+        );
+        objects.insert(Value::Uuid(target), Value::map([]));
+        let mut data = page_with(objects);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-7"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        let shape = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(Uuid::from_u128(20))))
+            .expect("shape");
+        let Some(Value::List(items)) = shape.get_kw("interactions") else {
+            panic!("interactions")
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].get_kw("destination").and_then(Value::as_uuid),
+            Some(target)
+        );
+    }
+
+    #[test]
+    fn legacy_27_and_31_rename_shape_flags() {
+        let shape = Value::map([
+            (Value::kw("main-instance?"), Value::Bool(true)),
+            (Value::kw("component-root?"), Value::Bool(false)),
+            (Value::kw("remote-synced?"), Value::Bool(true)),
+            (Value::kw("masked-group?"), Value::Bool(true)),
+            (Value::kw("saved-component-root?"), Value::Bool(false)),
+            (Value::kw("use-for-thumbnail?"), Value::Bool(true)),
+        ]);
+        let renamed = rename_component_flags(&shape);
+        for old in [
+            "main-instance?",
+            "component-root?",
+            "remote-synced?",
+            "masked-group?",
+            "saved-component-root?",
+        ] {
+            assert!(renamed.get_kw(old).is_none(), "{old} should be gone");
+        }
+        assert_eq!(
+            renamed.get_kw("main-instance").and_then(|v| match v {
+                Value::Bool(value) => Some(*value),
+                _ => None,
+            }),
+            Some(true)
+        );
+        let renamed = rename_thumbnail_flag(&renamed);
+        assert!(renamed.get_kw("use-for-thumbnail?").is_none());
+        assert!(renamed.get_kw("use-for-thumbnail").is_some());
+    }
+
+    #[test]
+    fn legacy_34_drops_path_and_bool_geometry() {
+        let path = Value::map([
+            (Value::kw("type"), Value::kw("path")),
+            (Value::kw("x"), Value::Integer(1)),
+            (Value::kw("y"), Value::Integer(2)),
+            (Value::kw("width"), Value::Integer(3)),
+            (Value::kw("height"), Value::Integer(4)),
+        ]);
+        let path = drop_path_geometry(&path);
+        for attr in ["x", "y", "width", "height"] {
+            assert!(path.get_kw(attr).is_none(), "{attr} should be gone");
+        }
+
+        let rect = Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("x"), Value::Integer(1)),
+        ]);
+        assert_eq!(drop_path_geometry(&rect), rect);
+    }
+
+    #[test]
+    fn legacy_36_drops_the_nil_object_key() {
+        let mut objects = Map::new();
+        objects.insert(Value::Nil, Value::map([]));
+        objects.insert(Value::Uuid(Uuid::from_u128(30)), Value::map([]));
+        let mut data = page_with(objects);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-36"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+        let page = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .expect("page");
+        let objects = page.get_kw("objects").expect("objects");
+        assert!(objects.get(&Value::Nil).is_none());
+        assert!(objects.get(&Value::Uuid(Uuid::from_u128(30))).is_some());
+    }
+
+    #[test]
+    fn legacy_39_adds_empty_content_only_once() {
+        let bool_shape = Value::map([(Value::kw("type"), Value::kw("bool"))]);
+        let bool_shape = add_empty_content(&bool_shape);
+        assert_eq!(
+            bool_shape.get_kw("bool-content"),
+            Some(&Value::Array(Vec::new()))
+        );
+        let again = add_empty_content(&bool_shape);
+        assert_eq!(again, bool_shape);
+
+        let path = Value::map([(Value::kw("type"), Value::kw("path"))]);
+        let path = add_empty_content(&path);
+        assert_eq!(path.get_kw("content"), Some(&Value::Array(Vec::new())));
+
+        let rect = Value::map([(Value::kw("type"), Value::kw("rect"))]);
+        assert_eq!(add_empty_content(&rect), rect);
+    }
+
+    #[test]
+    fn legacy_40_recovers_a_path_hidden_in_a_frame() {
+        let frame = Value::map([
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("selrect"), Value::map([])),
+            (
+                Value::kw("content"),
+                Value::Array(vec![Value::map([(
+                    Value::kw("command"),
+                    Value::kw("move-to"),
+                )])]),
+            ),
+            (Value::kw("shapes"), Value::Array(Vec::new())),
+            (Value::kw("x"), Value::Integer(1)),
+        ]);
+        let fixed = fix_frame_with_content(&frame);
+        assert_eq!(
+            fixed.get_kw("type").and_then(Value::as_keyword),
+            Some("path")
+        );
+        assert_eq!(fixed.get_kw("x"), Some(&Value::Nil));
+
+        let with_children = Value::map([
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("selrect"), Value::map([])),
+            (
+                Value::kw("content"),
+                Value::Array(vec![Value::map([(
+                    Value::kw("command"),
+                    Value::kw("move-to"),
+                )])]),
+            ),
+            (
+                Value::kw("shapes"),
+                Value::Array(vec![Value::Uuid(Uuid::from_u128(31))]),
+            ),
+        ]);
+        assert_eq!(fix_frame_with_content(&with_children), with_children);
+    }
+
+    #[test]
+    fn legacy_42_gives_empty_containers_a_children_vector() {
+        let group = Value::map([(Value::kw("type"), Value::kw("group"))]);
+        let group = add_empty_children(&group);
+        assert_eq!(group.get_kw("shapes"), Some(&Value::Array(Vec::new())));
+
+        let frame = Value::map([
+            (Value::kw("type"), Value::kw("frame")),
+            (
+                Value::kw("shapes"),
+                Value::Array(vec![Value::Uuid(Uuid::from_u128(32))]),
+            ),
+        ]);
+        assert_eq!(add_empty_children(&frame), frame);
+
+        let rect = Value::map([(Value::kw("type"), Value::kw("rect"))]);
+        assert_eq!(add_empty_children(&rect), rect);
+    }
+
+    #[test]
+    fn bool_content_moves_to_content() {
+        let bool_shape = Value::map([
+            (Value::kw("type"), Value::kw("bool")),
+            (
+                Value::kw("bool-content"),
+                Value::Array(vec![Value::str("child")]),
+            ),
+        ]);
+        let fixed = normalize_bool_content(&bool_shape);
+        assert!(fixed.get_kw("bool-content").is_none());
+        assert_eq!(
+            fixed.get_kw("content"),
+            Some(&Value::Array(vec![Value::str("child")]))
+        );
+
+        let already = Value::map([
+            (Value::kw("type"), Value::kw("bool")),
+            (Value::kw("content"), Value::Array(Vec::new())),
+            (Value::kw("bool-content"), Value::Array(Vec::new())),
+        ]);
+        let fixed = normalize_bool_content(&already);
+        assert!(fixed.get_kw("bool-content").is_none());
+        assert_eq!(fixed.get_kw("content"), Some(&Value::Array(Vec::new())));
+
+        let rect = Value::map([
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("bool-type"), Value::kw("union")),
+        ]);
+        let fixed = normalize_bool_content(&rect);
+        assert!(fixed.get_kw("bool-type").is_none());
+    }
+
+    #[test]
+    fn image_shapes_become_rects_with_a_fill_image() {
+        let image = Value::map([
+            (Value::kw("type"), Value::kw("image")),
+            (
+                Value::kw("metadata"),
+                Value::map([(Value::kw("id"), Value::Uuid(Uuid::from_u128(40)))]),
+            ),
+            (
+                Value::kw("fills"),
+                Value::Array(vec![Value::map([(
+                    Value::kw("fill-color"),
+                    Value::str("#000000"),
+                )])]),
+            ),
+        ]);
+        let fixed = deprecate_image_type(&image);
+        assert_eq!(
+            fixed.get_kw("type").and_then(Value::as_keyword),
+            Some("rect")
+        );
+        assert!(fixed.get_kw("metadata").is_none());
+        let Some(Value::Array(fills)) = fixed.get_kw("fills") else {
+            panic!("fills")
+        };
+        assert_eq!(fills.len(), 2);
+        let fill_image = fills[0].get_kw("fill-image").expect("fill-image");
+        assert_eq!(
+            fill_image
+                .get_kw("keep-aspect-ratio")
+                .and_then(|v| match v {
+                    Value::Bool(value) => Some(*value),
+                    _ => None,
+                }),
+            Some(false)
+        );
+        assert_eq!(fills[0].get_kw("opacity").and_then(Value::as_i64), Some(1));
+    }
+
+    #[test]
+    fn component_path_defaults_to_empty_string() {
+        let missing = Value::map([(Value::kw("id"), Value::Uuid(Uuid::nil()))]);
+        assert_eq!(
+            fix_component_path(&missing)
+                .get_kw("path")
+                .and_then(Value::as_str),
+            Some("")
+        );
+        let nil = Value::map([(Value::kw("path"), Value::Nil)]);
+        assert_eq!(
+            fix_component_path(&nil)
+                .get_kw("path")
+                .and_then(Value::as_str),
+            Some("")
+        );
+        let set = Value::map([(Value::kw("path"), Value::str("Frame"))]);
+        assert_eq!(fix_component_path(&set), set);
     }
 
     #[test]
