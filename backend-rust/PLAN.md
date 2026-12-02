@@ -2529,6 +2529,11 @@ M302 补 rlimit 桶补令牌时钟：`bucket.lua` 在每次放行时写 `timesta
 未放行时保持旧时间戳，让不足一个令牌的余量继续累积。rlimit lib 20 条、
 rpc 全量 1091 条通过。
 
+M303 补 rlimit 刷新间隔自适应：watcher 原先用启动时的 `:refresh` 建固定
+ticker，改了文件里的间隔要重启才生效。现在每轮 sleep 前重读当前表的
+`refresh`，reload 换表后下一轮自然按新值等待；低于 100ms 抬到 100ms。
+server 20 条 + 2 条 live 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

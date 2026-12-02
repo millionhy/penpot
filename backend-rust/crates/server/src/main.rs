@@ -512,14 +512,17 @@ async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<A
 
 /// `app.rpc.rlimit/refresh-config`: reread the file on the interval declared
 /// by `^{:refresh "5s"}`. Parse errors keep the previous table.
+fn refresh_interval(refresh: Duration) -> Duration {
+    refresh.max(Duration::from_millis(100))
+}
+
 fn spawn_rlimit_watcher(limiter: Arc<RateLimiter>, path: PathBuf) {
     tokio::spawn(async move {
-        let refresh = limiter.table().refresh().max(Duration::from_millis(100));
-        let mut ticker = tokio::time::interval(refresh);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        ticker.tick().await;
         loop {
-            ticker.tick().await;
+            // Re-read the interval every round: the new file may change its
+            // own `^{:refresh ...}` metadata, and Clojure re-arms from the
+            // freshly loaded state.
+            tokio::time::sleep(refresh_interval(limiter.table().refresh())).await;
             if let Err(error) = limiter.reload(&path.to_string_lossy()) {
                 tracing::warn!(
                     %error,
@@ -1926,4 +1929,18 @@ fn cookie_policy(config: &Config) -> CookiePolicy {
 
 fn missing(name: &'static str) -> IoError {
     IoError::new(ErrorKind::InvalidInput, format!("{name} is required"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_interval_never_busy_loops() {
+        assert_eq!(refresh_interval(Duration::ZERO), Duration::from_millis(100));
+        assert_eq!(
+            refresh_interval(Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
+    }
 }
