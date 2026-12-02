@@ -1093,6 +1093,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   每项校验 color 与 opacity，square 的 size >= 0.01，row/column 的
   type 取对齐闭集且 size >= 1。`file_schema` 41 条、rpc 全量 354 条、
   fmt 与 clippy 通过。已知偏差：未做跨字段一致性检查。
+- M250 已有：shape 引用与 touched。`page-id`、`component-id`、
+  `component-file`、`shape-ref` 按 UUID 校验（前三个可 nil），
+  `touched` 允许 nil 或 keyword 集合。`file_schema` 42 条、rpc 全量
+  355 条、fmt 与 clippy 通过。已知偏差：touched 未做关键字闭集。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

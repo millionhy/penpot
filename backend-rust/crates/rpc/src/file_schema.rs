@@ -179,13 +179,8 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
         },
         None => errors.push(format!("shape {id} has no :type")),
     }
-    for key in ["component-id", "component-file", "shape-ref"] {
-        if let Some(value) = shape.get_kw(key) {
-            if !value.is_nil() && value.as_uuid().is_none() {
-                errors.push(format!("shape {id} :{key} is not a uuid"));
-            }
-        }
-    }
+    check_shape_refs(id, shape, errors);
+    check_shape_touched(id, shape, errors);
     for key in ["parent-id", "frame-id"] {
         match shape.get_kw(key) {
             Some(value) if value.as_uuid().is_some() => {}
@@ -325,6 +320,36 @@ fn check_shape_specific(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>
         Some("image") => check_image_metadata(id, shape, errors),
         Some("svg-raw") => check_svg_raw(id, shape, errors),
         _ => {}
+    }
+}
+
+fn check_shape_refs(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    for key in ["component-id", "component-file", "shape-ref"] {
+        if let Some(value) = shape.get_kw(key) {
+            if !value.is_nil() && value.as_uuid().is_none() {
+                errors.push(format!("shape {id} :{key} is not a uuid"));
+            }
+        }
+    }
+    if let Some(value) = shape.get_kw("page-id") {
+        if value.as_uuid().is_none() {
+            errors.push(format!("shape {id} :page-id is not a uuid"));
+        }
+    }
+}
+
+fn check_shape_touched(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    if let Some(value) = shape.get_kw("touched") {
+        if !value.is_nil() {
+            match value.items() {
+                Some(items) => {
+                    if items.iter().any(|item| item.as_keyword().is_none()) {
+                        errors.push(format!("shape {id} :touched has a non-keyword entry"));
+                    }
+                }
+                None => errors.push(format!("shape {id} :touched is not a collection")),
+            }
+        }
     }
 }
 
@@ -4362,6 +4387,56 @@ mod tests {
             ":default-grids :column :size is below 1",
             ":default-grids :column :gutter is not a number",
         ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shape_page_id_and_touched_are_checked() {
+        let shape = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("page-id"), Value::Uuid(Uuid::from_u128(1))),
+            (
+                Value::kw("touched"),
+                Value::Set(
+                    [Value::kw("fill-group"), Value::kw("geometry")]
+                        .into_iter()
+                        .collect(),
+                ),
+            ),
+        ]);
+        let data = file_with_shape(shape);
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains("shape ")),
+            "{errors:?}"
+        );
+
+        let nil_touched = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("touched"), Value::Nil),
+        ]);
+        let data = file_with_shape(nil_touched);
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains(":touched")),
+            "{errors:?}"
+        );
+
+        let bad = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("page-id"), Value::str("nope")),
+            (Value::kw("touched"), Value::vector([Value::Integer(1)])),
+        ]);
+        let data = file_with_shape(bad);
+        let errors = validate_file_data(&data);
+        for needle in [":page-id is not a uuid", ":touched has a non-keyword entry"] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
                 "missing {needle}: {errors:?}"
