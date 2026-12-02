@@ -421,8 +421,14 @@ fn check_operation(operation: &Value, index: usize, errors: &mut Vec<String>) {
     match kind {
         "assign" => {
             match operation.get_kw("value") {
-                Some(value) if value.as_map().is_some() => {}
-                Some(_) => errors.push(format!("{label} :value is not a map")),
+                Some(value) => match value.as_map() {
+                    Some(attributes) => {
+                        if attributes.iter().any(|(key, _)| key.as_keyword().is_none()) {
+                            errors.push(format!("{label} :value has a non-keyword key"));
+                        }
+                    }
+                    None => errors.push(format!("{label} :value is not a map")),
+                },
                 None => errors.push(format!("{label} has no :value")),
             }
             check_optional_bool(operation, "ignore-touched", &label, errors);
@@ -4643,6 +4649,23 @@ mod tests {
                     ),
                 ]),
                 ":operations[0] :value is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (
+                        kw("operations"),
+                        Value::Array(vec![Value::map([
+                            (kw("type"), kw("assign")),
+                            (
+                                kw("value"),
+                                Value::map([(Value::str("name"), Value::str("Renamed"))]),
+                            ),
+                        ])]),
+                    ),
+                ]),
+                ":operations[0] :value has a non-keyword key",
             ),
             (
                 Value::map([

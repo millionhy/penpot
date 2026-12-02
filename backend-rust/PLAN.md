@@ -2699,6 +2699,12 @@ M330 让 set-token-set 的 :tokens 对齐有序 map：check_token_set_attrs 只
 下钻；合法夹具改用 ordered map。changes 81 条（新增普通 map 拒绝）、
 pg 76 条、rpc lib 347 条、rpc 文件集成 159 条通过；fmt 与 clippy 通过。
 
+M331 让 assign 操作对齐键口径：schema:operation 的 :assign 声明
+:value 为 [:map-of :keyword ::sm/any]。check_operation 现在逐个检查键都是
+关键字，字符串键报 has a non-keyword key；值仍按 ::sm/any。changes 81
+条（新增字符串键拒绝）、pg 76 条、rpc lib 347 条、rpc 文件集成 159 条
+通过；fmt 与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M330 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M331 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M331 已有：assign 操作键口径。`mod-obj` 的 assign `:value` 每个键都必须是
+  关键字，字符串键报「has a non-keyword key」。changes 81 条、pg 76 条、
+  rpc lib 347 条、rpc 文件集成 159 条通过。
 - M330 已有：`set-token-set` 的 `:tokens` 只接受有序 map。普通 map 与
   标量都报「is not an ordered map」，与参考的 `[:fn d/ordered-map?]`
   一致。changes 81 条、pg 76 条、rpc lib 347 条、rpc 文件集成 159 条
