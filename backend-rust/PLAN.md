@@ -2610,6 +2610,13 @@ del-obj、mov-objects、reorder-children、reg-objects 与 fix-obj。add-obj
 错误分支；changes 69 条、rpc lib 405 条通过；fmt 与 clippy 通过。已知
 偏差：obj 的深层 shape 仍由 rpc 的 file_schema 校验，尚未接 RPC 入口。
 
+M317 补颜色与媒体变更 schema：`changes::validate_change` 增加 add/mod/
+del-color 与 add/mod/del-media。库颜色要求 id/name，且 color/gradient/
+image 恰有其一，并检查渐变 stop 与图片颜色字段；媒体要求 id/name/宽高/
+mtype/media-id 与可选时间、布尔和 UUID 字段。新增合法表与 18 个错误
+分支；changes 71 条、rpc lib 405 条通过；fmt 与 clippy 通过。已知偏差：
+库颜色未做 closed-map 键白名单，尚未接 RPC 入口。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

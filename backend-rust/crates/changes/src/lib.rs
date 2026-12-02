@@ -151,6 +151,12 @@ pub fn validate_change(change: &Value) -> Vec<String> {
         "reorder-children" => check_reorder_children(map, &mut errors),
         "reg-objects" => check_reg_objects(map, &mut errors),
         "fix-obj" => check_fix_obj(map, &mut errors),
+        "add-color" => check_library_color_change(map, "add-color", &mut errors),
+        "mod-color" => check_library_color_change(map, "mod-color", &mut errors),
+        "del-color" => check_required_uuid(map, "id", "del-color", &mut errors),
+        "add-media" => check_media_change(map, "add-media", &mut errors),
+        "mod-media" => check_media_change(map, "mod-media", &mut errors),
+        "del-media" => check_required_uuid(map, "id", "del-media", &mut errors),
         _ => {}
     }
     errors
@@ -457,6 +463,140 @@ fn check_fix_obj(change: &Map, errors: &mut Vec<String>) {
     }
 }
 
+fn check_library_color_change(change: &Map, label: &str, errors: &mut Vec<String>) {
+    match change.get_kw("color") {
+        None => errors.push(format!("{label} has no :color")),
+        Some(color) => check_library_color(color, label, errors),
+    }
+}
+
+fn check_library_color(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let Some(color) = value.as_map() else {
+        errors.push(format!("{label} :color is not a map"));
+        return;
+    };
+    let label = format!("{label} :color");
+    check_required_uuid(color, "id", &label, errors);
+    check_required_text(color, "name", &label, errors);
+    check_optional_string(color, "path", &label, errors);
+    check_optional_unit(color, "opacity", &label, errors);
+    check_optional_instant(color, "modified-at", &label, errors);
+    if let Some(value) = color.get_kw("plugin-data") {
+        if !value.is_nil() && value.as_map().is_none() {
+            errors.push(format!("{label} :plugin-data is not a map or nil"));
+        }
+    }
+    let present = ["color", "gradient", "image"]
+        .iter()
+        .filter(|key| color.get_kw(key).is_some())
+        .count();
+    if present != 1 {
+        errors.push(format!(
+            "{label} needs exactly one of :color, :gradient or :image"
+        ));
+    }
+    if let Some(value) = color.get_kw("color") {
+        if !value.as_str().is_some_and(hex_color) {
+            errors.push(format!("{label} has a non-hex :color"));
+        }
+    }
+    if let Some(value) = color.get_kw("gradient") {
+        check_library_gradient(value, &label, errors);
+    }
+    if let Some(value) = color.get_kw("image") {
+        check_library_image(value, &label, errors);
+    }
+}
+
+fn check_library_gradient(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let label = format!("{label} :gradient");
+    let Some(gradient) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_keyword_one_of(gradient, "type", &["linear", "radial"], &label, errors);
+    for key in ["start-x", "start-y", "end-x", "end-y", "width"] {
+        check_required_safe_number(gradient, key, &label, errors);
+    }
+    match gradient.get_kw("stops") {
+        None => errors.push(format!("{label} has no :stops")),
+        Some(value) => {
+            let Some(stops) = value.items() else {
+                errors.push(format!("{label} :stops is not a vector"));
+                return;
+            };
+            if stops.is_empty() {
+                errors.push(format!("{label} :stops is empty"));
+            }
+            for (index, stop) in stops.iter().enumerate() {
+                let stop_label = format!("{label} :stops[{index}]");
+                let Some(stop) = stop.as_map() else {
+                    errors.push(format!("{stop_label} is not a map"));
+                    continue;
+                };
+                match stop.get_kw("color") {
+                    Some(value) if value.as_str().is_some_and(hex_color) => {}
+                    Some(_) => errors.push(format!("{stop_label} :color is not a hex color")),
+                    None => errors.push(format!("{stop_label} has no :color")),
+                }
+                check_optional_unit(stop, "opacity", &stop_label, errors);
+                check_required_unit(stop, "offset", &stop_label, errors);
+            }
+        }
+    }
+}
+
+fn check_library_image(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let label = format!("{label} :image");
+    let Some(image) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_required_non_negative_integer(image, "width", &label, errors);
+    check_required_non_negative_integer(image, "height", &label, errors);
+    check_required_text(image, "mtype", &label, errors);
+    check_required_uuid(image, "id", &label, errors);
+    check_optional_text(image, "name", &label, errors);
+    check_optional_bool(image, "keep-aspect-ratio", &label, errors);
+    if let Some(value) = image.get_kw("transform") {
+        let Some(transform) = value.as_map() else {
+            errors.push(format!("{label} :transform is not a map"));
+            return;
+        };
+        let transform_label = format!("{label} :transform");
+        for key in ["x", "y", "width", "height"] {
+            if let Some(value) = transform.get_kw(key) {
+                if !safe_number(value) {
+                    errors.push(format!("{transform_label} :{key} is not a safe number"));
+                }
+            }
+        }
+    }
+}
+
+fn check_media_change(change: &Map, label: &str, errors: &mut Vec<String>) {
+    let Some(object) = change.get_kw("object") else {
+        errors.push(format!("{label} has no :object"));
+        return;
+    };
+    let Some(media) = object.as_map() else {
+        errors.push(format!("{label} :object is not a map"));
+        return;
+    };
+    let label = format!("{label} :object");
+    check_required_uuid(media, "id", &label, errors);
+    check_required_string(media, "name", &label, errors);
+    check_required_safe_integer(media, "width", &label, errors);
+    check_required_safe_integer(media, "height", &label, errors);
+    check_required_string(media, "mtype", &label, errors);
+    check_required_uuid(media, "media-id", &label, errors);
+    check_optional_uuid(media, "file-id", &label, errors);
+    check_optional_uuid(media, "thumbnail-id", &label, errors);
+    check_optional_bool(media, "is-local", &label, errors);
+    check_optional_instant(media, "created-at", &label, errors);
+    check_optional_instant(media, "deleted-at", &label, errors);
+}
+
 fn check_required_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
     match map.get_kw(key) {
         Some(value) if value.as_uuid().is_some() => {}
@@ -505,11 +645,78 @@ fn check_required_string(map: &Map, key: &str, label: &str, errors: &mut Vec<Str
     }
 }
 
+fn check_required_text(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.as_str().is_some_and(|text| !text.trim().is_empty()) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a non-empty string")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_optional_text(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if value.as_str().is_none_or(|text| text.trim().is_empty()) {
+            errors.push(format!("{label} :{key} is not a non-empty string"));
+        }
+    }
+}
+
 fn check_required_integer(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
     match map.get_kw(key) {
         Some(Value::Integer(_)) => {}
         Some(_) => errors.push(format!("{label} :{key} is not an integer")),
         None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_required_safe_integer(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(Value::Integer(number)) if (-2_147_483_648..=2_147_483_647).contains(number) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a safe integer")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_required_non_negative_integer(
+    map: &Map,
+    key: &str,
+    label: &str,
+    errors: &mut Vec<String>,
+) {
+    match map.get_kw(key) {
+        Some(Value::Integer(number)) if (0..=2_147_483_647).contains(number) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a non-negative integer")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_required_unit(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value)
+            if value
+                .as_f64()
+                .is_some_and(|number| (0.0..=1.0).contains(&number)) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not between 0 and 1")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_optional_unit(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value
+            .as_f64()
+            .is_some_and(|number| (0.0..=1.0).contains(&number))
+        {
+            errors.push(format!("{label} :{key} is not between 0 and 1"));
+        }
+    }
+}
+
+fn check_optional_instant(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !matches!(value, Value::Instant(_)) {
+            errors.push(format!("{label} :{key} is not an instant"));
+        }
     }
 }
 
@@ -4051,6 +4258,438 @@ mod tests {
                     (kw("fix"), Value::str("children")),
                 ]),
                 "fix-obj :fix is not a keyword",
+            ),
+        ];
+
+        for (change, expected) in cases {
+            let errors = validate_change(&change);
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_change_accepts_the_color_and_media_change_schemas() {
+        let gradient = Value::map([
+            (kw("type"), kw("linear")),
+            (kw("start-x"), Value::Integer(0)),
+            (kw("start-y"), Value::Integer(0)),
+            (kw("end-x"), Value::Integer(10)),
+            (kw("end-y"), Value::Integer(10)),
+            (kw("width"), Value::Integer(1)),
+            (
+                kw("stops"),
+                Value::Array(vec![Value::map([
+                    (kw("color"), Value::str("#fff")),
+                    (kw("offset"), Value::Double(0.0)),
+                ])]),
+            ),
+        ]);
+        let image = Value::map([
+            (kw("width"), Value::Integer(16)),
+            (kw("height"), Value::Integer(16)),
+            (kw("mtype"), Value::str("image/png")),
+            (kw("id"), Value::Uuid(OTHER)),
+            (kw("transform"), Value::map([(kw("x"), Value::Integer(0))])),
+        ]);
+        let changes = [
+            Value::map([
+                (kw("type"), kw("add-color")),
+                (
+                    kw("color"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(COLOR)),
+                        (kw("name"), Value::str("Primary")),
+                        (kw("color"), Value::str("#3366ff")),
+                        (kw("opacity"), Value::Double(0.5)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("mod-color")),
+                (
+                    kw("color"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(COLOR)),
+                        (kw("name"), Value::str("Fade")),
+                        (kw("gradient"), gradient),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("add-color")),
+                (
+                    kw("color"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(COLOR)),
+                        (kw("name"), Value::str("Photo")),
+                        (kw("image"), image),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("del-color")),
+                (kw("id"), Value::Uuid(COLOR)),
+            ]),
+            Value::map([
+                (kw("type"), kw("add-media")),
+                (
+                    kw("object"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(OTHER)),
+                        (kw("name"), Value::str("pic.png")),
+                        (kw("width"), Value::Integer(100)),
+                        (kw("height"), Value::Integer(50)),
+                        (kw("mtype"), Value::str("image/png")),
+                        (kw("media-id"), Value::Uuid(OTHER)),
+                        (kw("file-id"), Value::Uuid(FILE)),
+                        (kw("created-at"), Value::Instant(0)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("mod-media")),
+                (
+                    kw("object"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(OTHER)),
+                        (kw("name"), Value::str("pic.png")),
+                        (kw("width"), Value::Integer(100)),
+                        (kw("height"), Value::Integer(50)),
+                        (kw("mtype"), Value::str("image/png")),
+                        (kw("media-id"), Value::Uuid(OTHER)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("del-media")),
+                (kw("id"), Value::Uuid(OTHER)),
+            ]),
+        ];
+
+        for change in changes {
+            assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of malformed change cases")]
+    fn validate_change_reports_malformed_color_and_media_shapes() {
+        let cases = [
+            (
+                Value::map([(kw("type"), kw("add-color"))]),
+                "add-color has no :color",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (kw("color"), Value::str("nope")),
+                ]),
+                "add-color :color is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("name"), Value::str("Primary")),
+                            (kw("color"), Value::str("#3366ff")),
+                        ]),
+                    ),
+                ]),
+                "add-color :color has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("   ")),
+                            (kw("color"), Value::str("#3366ff")),
+                        ]),
+                    ),
+                ]),
+                "mod-color :color :name is not a non-empty string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Primary")),
+                            (kw("color"), Value::str("#3366ff")),
+                            (kw("opacity"), Value::Double(1.5)),
+                        ]),
+                    ),
+                ]),
+                "add-color :color :opacity is not between 0 and 1",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Primary")),
+                            (kw("color"), Value::str("#3366ff")),
+                            (kw("gradient"), Value::map([])),
+                        ]),
+                    ),
+                ]),
+                "add-color :color needs exactly one of :color, :gradient or :image",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Primary")),
+                            (kw("color"), Value::str("#zzzzzz")),
+                        ]),
+                    ),
+                ]),
+                "add-color :color has a non-hex :color",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Fade")),
+                            (
+                                kw("gradient"),
+                                Value::map([
+                                    (kw("type"), kw("diagonal")),
+                                    (kw("start-x"), Value::Integer(0)),
+                                    (kw("start-y"), Value::Integer(0)),
+                                    (kw("end-x"), Value::Integer(1)),
+                                    (kw("end-y"), Value::Integer(1)),
+                                    (kw("width"), Value::Integer(1)),
+                                    (
+                                        kw("stops"),
+                                        Value::Array(vec![Value::map([
+                                            (kw("color"), Value::str("#fff")),
+                                            (kw("offset"), Value::Double(0.0)),
+                                        ])]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "add-color :color :gradient :type is not an allowed value",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Fade")),
+                            (
+                                kw("gradient"),
+                                Value::map([
+                                    (kw("type"), kw("linear")),
+                                    (kw("start-x"), Value::Integer(0)),
+                                    (kw("start-y"), Value::Integer(0)),
+                                    (kw("end-x"), Value::Integer(1)),
+                                    (kw("end-y"), Value::Integer(1)),
+                                    (kw("width"), Value::Integer(1)),
+                                    (kw("stops"), Value::Array(vec![])),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "add-color :color :gradient :stops is empty",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Fade")),
+                            (
+                                kw("gradient"),
+                                Value::map([
+                                    (kw("type"), kw("linear")),
+                                    (kw("start-x"), Value::Integer(0)),
+                                    (kw("start-y"), Value::Integer(0)),
+                                    (kw("end-x"), Value::Integer(1)),
+                                    (kw("end-y"), Value::Integer(1)),
+                                    (kw("width"), Value::Integer(1)),
+                                    (
+                                        kw("stops"),
+                                        Value::Array(vec![Value::map([(
+                                            kw("offset"),
+                                            Value::Double(0.0),
+                                        )])]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                ":stops[0] has no :color",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Fade")),
+                            (
+                                kw("gradient"),
+                                Value::map([
+                                    (kw("type"), kw("linear")),
+                                    (kw("start-x"), Value::Integer(0)),
+                                    (kw("start-y"), Value::Integer(0)),
+                                    (kw("end-x"), Value::Integer(1)),
+                                    (kw("end-y"), Value::Integer(1)),
+                                    (kw("width"), Value::Integer(1)),
+                                    (
+                                        kw("stops"),
+                                        Value::Array(vec![Value::map([
+                                            (kw("color"), Value::str("#fff")),
+                                            (kw("offset"), Value::Double(2.0)),
+                                        ])]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                ":stops[0] :offset is not between 0 and 1",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Photo")),
+                            (
+                                kw("image"),
+                                Value::map([
+                                    (kw("width"), Value::Integer(-1)),
+                                    (kw("height"), Value::Integer(16)),
+                                    (kw("mtype"), Value::str("image/png")),
+                                    (kw("id"), Value::Uuid(OTHER)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "add-color :color :image :width is not a non-negative integer",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Photo")),
+                            (
+                                kw("image"),
+                                Value::map([
+                                    (kw("width"), Value::Integer(16)),
+                                    (kw("height"), Value::Integer(16)),
+                                    (kw("id"), Value::Uuid(OTHER)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "add-color :color :image has no :mtype",
+            ),
+            (
+                Value::map([(kw("type"), kw("add-media"))]),
+                "add-media has no :object",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-media")),
+                    (kw("object"), Value::str("nope")),
+                ]),
+                "add-media :object is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-media")),
+                    (
+                        kw("object"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(OTHER)),
+                            (kw("name"), Value::str("pic.png")),
+                            (kw("width"), Value::Double(100.5)),
+                            (kw("height"), Value::Integer(50)),
+                            (kw("mtype"), Value::str("image/png")),
+                            (kw("media-id"), Value::Uuid(OTHER)),
+                        ]),
+                    ),
+                ]),
+                "mod-media :object :width is not a safe integer",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-media")),
+                    (
+                        kw("object"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(OTHER)),
+                            (kw("name"), Value::str("pic.png")),
+                            (kw("width"), Value::Integer(100)),
+                            (kw("height"), Value::Integer(50)),
+                            (kw("mtype"), Value::str("image/png")),
+                        ]),
+                    ),
+                ]),
+                "add-media :object has no :media-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-media")),
+                    (
+                        kw("object"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(OTHER)),
+                            (kw("name"), Value::str("pic.png")),
+                            (kw("width"), Value::Integer(100)),
+                            (kw("height"), Value::Integer(50)),
+                            (kw("mtype"), Value::str("image/png")),
+                            (kw("media-id"), Value::Uuid(OTHER)),
+                            (kw("created-at"), Value::str("yesterday")),
+                        ]),
+                    ),
+                ]),
+                "add-media :object :created-at is not an instant",
+            ),
+            (
+                Value::map([(kw("type"), kw("del-media"))]),
+                "del-media has no :id",
+            ),
+            (
+                Value::map([(kw("type"), kw("del-color"))]),
+                "del-color has no :id",
             ),
         ];
 
