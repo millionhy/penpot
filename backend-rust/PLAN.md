@@ -2163,6 +2163,14 @@ M238 补图形专属属性 schema：group/frame/bool 必须带 `:shapes`，bool 
 fmt 与 clippy 通过。已知偏差：基础字段仍按「存在才校验」，shape `:type`
 未做闭集检查。
 
+M239 补枚举取值与可空字段：shape `:type` 按 `shape-types` 闭集校验；
+`blend-mode`、`constraints-h`/`constraints-v`、`layout-item-h-sizing`/
+`layout-item-v-sizing`、`layout-item-align-self` 与 bool `:bool-type` 改用
+`check_one_of`；`rotation`、`flip-x`、`flip-y` 接受 nil。`file_schema`
+28 条、rpc 全量 341 条、fmt 与 clippy 通过。已知偏差：基础几何与
+`selrect`/`points`/`transform` 仍按存在才校验，interaction 的 action
+闭集未收紧。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

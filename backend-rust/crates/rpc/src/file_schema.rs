@@ -147,12 +147,18 @@ fn check_shape(kind: &str, container: Uuid, key: &Value, shape: &Value, errors: 
 }
 
 fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
-    for key in ["x", "y", "width", "height", "rotation"] {
+    for key in ["x", "y", "width", "height"] {
         if let Some(value) = shape.get_kw(key) {
             if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
                 errors.push(format!("shape {id} :{key} is not a number"));
             }
         }
+    }
+    match shape.get_kw("rotation") {
+        Some(value) if value.is_nil() => {}
+        Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+        Some(_) => errors.push(format!("shape {id} :rotation is not a number")),
+        None => {}
     }
     if let Some(name) = shape.get_kw("name") {
         if name.as_str().is_none() {
@@ -160,8 +166,11 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
         }
     }
     match shape.get_kw("type") {
-        Some(value) if value.as_keyword().is_some() => {}
-        Some(_) => errors.push(format!("shape {id} :type is not a keyword")),
+        Some(value) => match value.as_keyword() {
+            Some(name) if SHAPE_TYPES.contains(&name) => {}
+            Some(name) => errors.push(format!("shape {id} has unknown :type {name}")),
+            None => errors.push(format!("shape {id} :type is not a keyword")),
+        },
         None => errors.push(format!("shape {id} has no :type")),
     }
     for key in ["component-id", "component-file", "shape-ref"] {
@@ -221,35 +230,43 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
 }
 
 fn check_shape_scalars(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    let label = format!("shape {id}");
     for key in [
         "hidden",
         "blocked",
         "locked",
         "masked-group",
         "proportion-lock",
-        "flip-x",
-        "flip-y",
     ] {
-        if let Some(value) = shape.get_kw(key) {
-            if !matches!(value, Value::Bool(_)) {
-                errors.push(format!("shape {id} :{key} is not a boolean"));
-            }
-        }
+        check_bool(&label, shape, key, errors);
     }
-    for key in [
-        "blend-mode",
+    for key in ["flip-x", "flip-y"] {
+        check_optional_bool(&label, shape, key, errors);
+    }
+    check_one_of(&label, shape, "blend-mode", &BLEND_MODES, errors);
+    check_one_of(
+        &label,
+        shape,
         "constraints-h",
+        &HORIZONTAL_CONSTRAINTS,
+        errors,
+    );
+    check_one_of(
+        &label,
+        shape,
         "constraints-v",
-        "layout-item-h-sizing",
-        "layout-item-v-sizing",
+        &VERTICAL_CONSTRAINTS,
+        errors,
+    );
+    check_one_of(&label, shape, "layout-item-h-sizing", &ITEM_SIZINGS, errors);
+    check_one_of(&label, shape, "layout-item-v-sizing", &ITEM_SIZINGS, errors);
+    check_one_of(
+        &label,
+        shape,
         "layout-item-align-self",
-    ] {
-        if let Some(value) = shape.get_kw(key) {
-            if !value.is_nil() && value.as_keyword().is_none() {
-                errors.push(format!("shape {id} :{key} is not a keyword"));
-            }
-        }
-    }
+        &ITEM_ALIGN_SELF,
+        errors,
+    );
     for key in ["opacity", "r1", "r2", "r3", "r4", "stroke-width"] {
         if let Some(value) = shape.get_kw(key) {
             if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
@@ -268,13 +285,11 @@ fn check_shape_specific(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>
         Some("path") => check_path(id, "path", shape, errors),
         Some("bool") => {
             require_shapes(id, "bool", shape, errors);
-            if shape
-                .get_kw("bool-type")
-                .and_then(Value::as_keyword)
-                .is_none()
-            {
-                errors.push(format!("bool shape {id} has no keyword :bool-type"));
+            let label = format!("bool shape {id}");
+            if shape.get_kw("bool-type").is_none() {
+                errors.push(format!("{label} has no :bool-type"));
             }
+            check_one_of(&label, shape, "bool-type", &BOOL_TYPES, errors);
             check_path(id, "bool", shape, errors);
         }
         Some("group") => require_shapes(id, "group", shape, errors),
@@ -711,6 +726,14 @@ fn check_bool(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<Strin
     }
 }
 
+fn check_optional_bool(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && !matches!(value, Value::Bool(_)) {
+            errors.push(format!("{label} :{key} is not a boolean"));
+        }
+    }
+}
+
 fn check_one_of(
     label: &str,
     map: &transit::Map,
@@ -782,6 +805,32 @@ const EASING_TYPES: [&str; 5] = ["linear", "ease", "ease-in", "ease-out", "ease-
 const DIRECTION_TYPES: [&str; 4] = ["right", "left", "up", "down"];
 const WAY_TYPES: [&str; 2] = ["in", "out"];
 const GROW_TYPES: [&str; 3] = ["auto-width", "auto-height", "fixed"];
+const SHAPE_TYPES: [&str; 9] = [
+    "frame", "group", "bool", "rect", "path", "text", "circle", "svg-raw", "image",
+];
+const BLEND_MODES: [&str; 16] = [
+    "normal",
+    "darken",
+    "multiply",
+    "color-burn",
+    "lighten",
+    "screen",
+    "color-dodge",
+    "overlay",
+    "soft-light",
+    "hard-light",
+    "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity",
+];
+const HORIZONTAL_CONSTRAINTS: [&str; 5] = ["left", "right", "leftright", "center", "scale"];
+const VERTICAL_CONSTRAINTS: [&str; 5] = ["top", "bottom", "topbottom", "center", "scale"];
+const ITEM_SIZINGS: [&str; 3] = ["fill", "fix", "auto"];
+const ITEM_ALIGN_SELF: [&str; 4] = ["start", "end", "center", "stretch"];
+const BOOL_TYPES: [&str; 4] = ["union", "difference", "exclude", "intersection"];
 
 /// The remaining generic shape attrs: booleans, grids, exports,
 /// interactions, background blur and applied tokens.
@@ -2658,7 +2707,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains("has no keyword :bool-type")),
+                .any(|error| error.contains("has no :bool-type")),
             "{dump}"
         );
         assert!(
@@ -2749,5 +2798,72 @@ mod tests {
                 .any(|error| error.contains(":ry is not a number")),
             "{dump}"
         );
+    }
+
+    #[test]
+    fn shape_type_and_enum_values_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("line")),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("has unknown :type line")),
+            "{errors:?}"
+        );
+
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("blend-mode"), Value::kw("glow")),
+            (Value::kw("constraints-h"), Value::kw("leftish")),
+            (Value::kw("constraints-v"), Value::kw("topish")),
+            (Value::kw("layout-item-h-sizing"), Value::kw("hug")),
+            (Value::kw("layout-item-align-self"), Value::kw("middle")),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        for fragment in [
+            ":blend-mode has unknown value :glow",
+            ":constraints-h has unknown value :leftish",
+            ":constraints-v has unknown value :topish",
+            ":layout-item-h-sizing has unknown value :hug",
+            ":layout-item-align-self has unknown value :middle",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(fragment)),
+                "{dump}"
+            );
+        }
+
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("bool")),
+            (Value::kw("shapes"), Value::vector(Vec::new())),
+            (Value::kw("bool-type"), Value::kw("merge")),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":bool-type has unknown value :merge")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn nilable_shape_flags_are_accepted() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("rotation"), Value::Nil),
+            (Value::kw("flip-x"), Value::Nil),
+            (Value::kw("flip-y"), Value::Nil),
+        ]));
+        assert!(validate_file_data(&data).is_empty());
     }
 }

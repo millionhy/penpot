@@ -1034,6 +1034,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `rx`/`ry`、image 的 `metadata`（整数宽高、UUID id、可选 mtype）、
   svg-raw 的 map/string `content` 均校验；`file_schema` 26 条、rpc 全量
   339 条、fmt 与 clippy 通过。已知偏差：基础字段仍按存在才校验。
+- M239 已有：枚举取值与可空字段。shape `:type` 按九种 `shape-types`
+  闭集校验；`blend-mode`、`constraints-h`/`constraints-v`、
+  `layout-item-h-sizing`/`layout-item-v-sizing`、
+  `layout-item-align-self` 与 bool `:bool-type` 校验取值集合；
+  `rotation`、`flip-x`、`flip-y` 接受 nil。`file_schema` 28 条、rpc
+  全量 341 条、fmt 与 clippy 通过。已知偏差：基础几何字段仍按存在
+  才校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
