@@ -362,10 +362,24 @@ enum Counter {
     Bucket { tokens: u64, last: SystemTime },
 }
 
+/// One counter plus the millisecond timestamp after which dropping it is
+/// equivalent to keeping it: the fixed window has rolled over, or the bucket
+/// has refilled to `capacity`.
+struct Entry {
+    counter: Counter,
+    expires_at_ms: i64,
+}
+
 /// Process-local counters, used when no Redis is configured.
 #[derive(Default)]
 pub struct MemoryRateLimitBackend {
-    states: Mutex<BTreeMap<String, Counter>>,
+    states: Mutex<States>,
+}
+
+#[derive(Default)]
+struct States {
+    entries: BTreeMap<String, Entry>,
+    last_sweep_ms: Option<i64>,
 }
 
 impl MemoryRateLimitBackend {
@@ -373,7 +387,19 @@ impl MemoryRateLimitBackend {
     pub fn new() -> Self {
         Self::default()
     }
+
+    #[cfg(test)]
+    fn cached(&self) -> usize {
+        self.states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .len()
+    }
 }
+
+/// How often dead counters are reaped.
+const SWEEP_INTERVAL_MS: i64 = 60_000;
 
 #[async_trait]
 impl RateLimitBackend for MemoryRateLimitBackend {
@@ -388,6 +414,15 @@ impl RateLimitBackend for MemoryRateLimitBackend {
             .states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if states
+            .last_sweep_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= SWEEP_INTERVAL_MS)
+        {
+            states
+                .entries
+                .retain(|_, entry| entry.expires_at_ms > now_ms);
+            states.last_sweep_ms = Some(now_ms);
+        }
         let mut retry_after: Option<Duration> = None;
         let mut samples = Vec::with_capacity(limits.len());
         for limit in limits {
@@ -404,14 +439,22 @@ impl RateLimitBackend for MemoryRateLimitBackend {
                     name,
                     permits,
                     window,
-                } => window_step(&mut states, state_key, name, *permits, *window, now, now_ms),
+                } => window_step(
+                    &mut states.entries,
+                    state_key,
+                    name,
+                    *permits,
+                    *window,
+                    now,
+                    now_ms,
+                ),
                 LimitSpec::Bucket {
                     name,
                     capacity,
                     rate,
                     interval,
                 } => bucket_step(
-                    &mut states,
+                    &mut states.entries,
                     state_key,
                     name,
                     *capacity,
@@ -436,7 +479,7 @@ impl RateLimitBackend for MemoryRateLimitBackend {
 }
 
 fn window_step(
-    states: &mut BTreeMap<String, Counter>,
+    states: &mut BTreeMap<String, Entry>,
     state_key: String,
     name: &str,
     permits: u64,
@@ -445,19 +488,21 @@ fn window_step(
     now_ms: i64,
 ) -> (Option<Duration>, LimitSample) {
     let start = truncated_epoch_millis(now, window);
-    let state = states
-        .entry(state_key)
-        .or_insert(Counter::Window { start, count: 0 });
-    if !matches!(state, Counter::Window { start: s, .. } if *s == start) {
-        *state = Counter::Window { start, count: 0 };
+    let window_ms = i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
+    let reset_ms = start + window_ms;
+    let entry = states.entry(state_key).or_insert(Entry {
+        counter: Counter::Window { start, count: 0 },
+        expires_at_ms: reset_ms,
+    });
+    if !matches!(entry.counter, Counter::Window { start: s, .. } if s == start) {
+        entry.counter = Counter::Window { start, count: 0 };
     }
-    let Counter::Window { count, .. } = state else {
+    entry.expires_at_ms = reset_ms;
+    let Counter::Window { count, .. } = &mut entry.counter else {
         unreachable!("just replaced")
     };
     *count += 1;
     let total = *count;
-    let window_ms = i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
-    let reset_ms = start + window_ms;
     let blocked = (total > permits)
         .then(|| Duration::from_millis(u64::try_from(reset_ms - now_ms).unwrap_or(0)));
     let sample = LimitSample {
@@ -469,7 +514,7 @@ fn window_step(
 }
 
 fn bucket_step(
-    states: &mut BTreeMap<String, Counter>,
+    states: &mut BTreeMap<String, Entry>,
     state_key: String,
     name: &str,
     capacity: u64,
@@ -478,17 +523,20 @@ fn bucket_step(
     now: SystemTime,
     now_ms: i64,
 ) -> (Option<Duration>, LimitSample) {
-    let state = states.entry(state_key).or_insert(Counter::Bucket {
-        tokens: capacity,
-        last: now,
+    let entry = states.entry(state_key).or_insert(Entry {
+        counter: Counter::Bucket {
+            tokens: capacity,
+            last: now,
+        },
+        expires_at_ms: now_ms,
     });
-    if !matches!(state, Counter::Bucket { .. }) {
-        *state = Counter::Bucket {
+    if !matches!(entry.counter, Counter::Bucket { .. }) {
+        entry.counter = Counter::Bucket {
             tokens: capacity,
             last: now,
         };
     }
-    let Counter::Bucket { tokens, last } = state else {
+    let Counter::Bucket { tokens, last } = &mut entry.counter else {
         unreachable!("just replaced")
     };
     let interval_ms = interval.as_millis().max(1);
@@ -507,6 +555,7 @@ fn bucket_step(
     let refill_ms = interval_ms
         .saturating_mul(u128::from(capacity.saturating_sub(remaining)))
         .div_ceil(u128::from(rate).max(1));
+    entry.expires_at_ms = now_ms.saturating_add(i64::try_from(refill_ms).unwrap_or(i64::MAX));
     let blocked =
         (!allowed).then(|| Duration::from_millis(u64::try_from(refill_ms).unwrap_or(u64::MAX)));
     let reset_ms = now_ms.saturating_add(i64::try_from(refill_ms).unwrap_or(i64::MAX));
@@ -1265,6 +1314,79 @@ mod tests {
         let limiter = RateLimiter::with_backend(table, Arc::new(FailingBackend), "default");
         assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
         assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
+    }
+
+    fn memory_key(subject: &'static str) -> RateLimitKey<'static> {
+        RateLimitKey {
+            tenant: "t",
+            module: "main",
+            command: "x",
+            subject,
+        }
+    }
+
+    #[tokio::test]
+    async fn rolled_over_windows_are_reaped() {
+        let backend = MemoryRateLimitBackend::new();
+        let limits = [LimitSpec::Window {
+            name: "w".to_owned(),
+            permits: 1,
+            window: Duration::from_mins(1),
+        }];
+        backend
+            .check(&limits, &memory_key("a"), epoch(0))
+            .await
+            .expect("first");
+        assert_eq!(backend.cached(), 1);
+
+        backend
+            .check(&limits, &memory_key("b"), epoch(61_000))
+            .await
+            .expect("second");
+        assert_eq!(backend.cached(), 1, "the rolled-over window was dropped");
+    }
+
+    #[tokio::test]
+    async fn refilled_buckets_are_reaped() {
+        let backend = MemoryRateLimitBackend::new();
+        let limits = [LimitSpec::Bucket {
+            name: "b".to_owned(),
+            capacity: 1,
+            rate: 1,
+            interval: Duration::from_secs(60),
+        }];
+        backend
+            .check(&limits, &memory_key("a"), epoch(0))
+            .await
+            .expect("first");
+        assert_eq!(backend.cached(), 1);
+
+        backend
+            .check(&limits, &memory_key("b"), epoch(61_000))
+            .await
+            .expect("second");
+        assert_eq!(backend.cached(), 1, "the full bucket was dropped");
+    }
+
+    #[tokio::test]
+    async fn live_counters_survive_the_sweep() {
+        let backend = MemoryRateLimitBackend::new();
+        let limits = [LimitSpec::Bucket {
+            name: "b".to_owned(),
+            capacity: 2,
+            rate: 1,
+            interval: Duration::from_mins(5),
+        }];
+        backend
+            .check(&limits, &memory_key("a"), epoch(0))
+            .await
+            .expect("first");
+
+        backend
+            .check(&limits, &memory_key("b"), epoch(61_000))
+            .await
+            .expect("second");
+        assert_eq!(backend.cached(), 2, "a's bucket is still refilling");
     }
 
     #[tokio::test]

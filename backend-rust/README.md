@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M301 已有：rlimit 内存后端回收。每条计数带 `expires_at_ms`：fixed
+  window 取窗口结束，bucket 取补满到 `capacity` 的时刻；按注入时钟每
+  60 秒扫描，丢弃过期条目，未到期的计数保持原状。rlimit lib 19 条、
+  rpc 全量 1090 条通过。
 - M300 已有：climit 空闲回收。`ConcurrencyLimiter` 的缓存改成带
   `last_used` 的 `Registry`，按 `min(keepalive, 60s)` 扫描，只淘汰
   没有请求持有、且空闲超过 5 分钟的桶；正在执行或排队的状态不会被

@@ -2517,6 +2517,12 @@ Rust 之前把每个 `(limit, key)` 的状态永久留在表里，按 profile �
 只淘汰没有请求持有（`Arc::strong_count == 1`）且空闲超时的桶；执行中
 与排队中的状态不会被误删。climit 12 条、rpc 全量 1087 条通过。
 
+M301 补 rlimit 内存后端回收：没有 Redis 时，`MemoryRateLimitBackend`
+的计数也按用户数增长。每条状态现在带 `expires_at_ms`：fixed window
+取窗口结束，bucket 取补满到 `capacity` 的时刻；按注入时钟每 60 秒
+扫描一次，丢弃已过期条目，未到期的窗口与仍在补令牌的桶保持原状。
+rlimit lib 19 条、rpc 全量 1090 条通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
