@@ -236,6 +236,33 @@ pub fn migrate_file_with_libraries(
     })
 }
 
+/// `bfl/clean-file`: normalize decoded data before the GC passes.
+///
+/// The shape fixes mirror `app.binfile.cleaner/clean-shape-post-decode`
+/// (shadows, legacy flex direction, svg props) and the container pass drops
+/// a `nil` key from every `:objects` map. Root-shape geometry regeneration
+/// stays in migration `0003-fix-root-shape`.
+///
+/// Returns whether the data changed.
+pub fn clean_file_data(data: &mut Value) -> bool {
+    let before = data.clone();
+    let _ = update_containers(data, |shape| Ok(clean_shape(shape)));
+    let _ = update_container_maps(data, |container| Ok(drop_nil_object_key(container)));
+    *data = drop_nil_entries(data);
+    *data != before
+}
+
+fn clean_shape(shape: &Value) -> Value {
+    let shape = clean_shadow_colors(shape);
+    let shape = fix_flex_dir(&shape);
+    let Some(attrs) = shape.get_kw("svg-attrs").and_then(Value::as_map) else {
+        return shape;
+    };
+    let mut out = shape.clone();
+    set_key(&mut out, "svg-attrs", Value::Map(svg_attrs_to_props(attrs)));
+    out
+}
+
 fn legacy_version(name: &str) -> Option<i64> {
     name.strip_prefix("legacy-")?.parse().ok()
 }
@@ -5761,13 +5788,16 @@ fn link_local_component(shape: &Value, file_id: Uuid) -> Value {
 
 /// 0017: the flex direction keyword was renamed.
 fn fix_flex_dir(shape: &Value) -> Value {
-    let is_reverse_row =
-        shape.get_kw("layout-flex-dir").and_then(Value::as_keyword) == Some("reverse-row");
-    if !is_reverse_row {
+    let replacement = match shape.get_kw("layout-flex-dir").and_then(Value::as_keyword) {
+        Some("reverse-row") => Some("row-reverse"),
+        Some("reverse-column") => Some("column-reverse"),
+        _ => None,
+    };
+    let Some(replacement) = replacement else {
         return shape.clone();
-    }
+    };
     let mut out = shape.clone();
-    set_key(&mut out, "layout-flex-dir", Value::kw("row-reverse"));
+    set_key(&mut out, "layout-flex-dir", Value::kw(replacement));
     out
 }
 
@@ -11556,5 +11586,69 @@ mod tests {
             child.get_kw("component-id").and_then(Value::as_uuid),
             Some(c_inner)
         );
+    }
+
+    #[test]
+    fn clean_file_normalizes_shapes_and_containers() {
+        let page = Uuid::from_u128(1);
+        let shape = Uuid::from_u128(2);
+        let mut data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(page),
+                    Value::map([(
+                        Value::kw("objects"),
+                        Value::map([
+                            (
+                                Value::Uuid(shape),
+                                Value::map([
+                                    (Value::kw("layout-flex-dir"), Value::kw("reverse-column")),
+                                    (
+                                        Value::kw("svg-attrs"),
+                                        Value::map([(
+                                            Value::kw("stroke-width"),
+                                            Value::Str("2".to_owned()),
+                                        )]),
+                                    ),
+                                ]),
+                            ),
+                            (Value::Nil, Value::map([])),
+                        ]),
+                    )]),
+                )]),
+            ),
+            (Value::kw("version"), Value::Nil),
+        ]);
+        assert!(clean_file_data(&mut data));
+        let objects = data
+            .get_kw("pages-index")
+            .and_then(|value| value.get(&Value::Uuid(page)))
+            .and_then(|value| value.get_kw("objects"))
+            .and_then(Value::as_map)
+            .expect("objects");
+        assert!(objects.get(&Value::Nil).is_none());
+        let shape = objects.get(&Value::Uuid(shape)).expect("shape");
+        assert_eq!(
+            shape.get_kw("layout-flex-dir").and_then(Value::as_keyword),
+            Some("column-reverse")
+        );
+        assert!(shape
+            .get_kw("svg-attrs")
+            .and_then(Value::as_map)
+            .is_some_and(|attrs| attrs.get(&Value::kw("strokeWidth")).is_some()));
+        assert!(data.get_kw("version").is_none());
+    }
+
+    #[test]
+    fn clean_file_reports_no_change_on_clean_data() {
+        let mut data = Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(Uuid::from_u128(1)),
+                Value::map([(Value::kw("objects"), Value::map([]))]),
+            )]),
+        )]);
+        assert!(!clean_file_data(&mut data));
     }
 }

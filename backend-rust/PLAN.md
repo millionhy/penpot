@@ -2034,6 +2034,14 @@ M221 补通用审计中间件：新增 `rpc::audit_middleware::AuditRecorder`
 `server` 在 `audit-log` flag 下注入 `PgAuditStore`。router 33 条、
 rpc 全量 309 条、fmt 与 clippy 通过。已知偏差：telemetry 过滤、
 webhook 批量与更完整的 context 未接。
+M222 补 `file-gc` 的后置清洗：`rpc::file_migrations::clean_file_data`
+对 `pages-index` 与 `components` 的每个图形做阴影颜色收敛、旧
+`layout-flex-dir` 改名（补齐 `reverse-column`）与 `svg-attrs` React
+prop 转换，容器对象去 `nil` 键、顶层去 `nil` 值；`file-gc` 在指针页
+realize 后调用，变化时与 realize/组件清理结果一起写回
+`db`/`legacy-db`。`file_migrations` 108 条、pg 库 67 条、fmt 与
+clippy 通过。已知偏差：根图形几何重建仍只在迁移 `0003`；`storage`
+后端不写回。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

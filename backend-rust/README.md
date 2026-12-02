@@ -925,6 +925,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `audit-log` flag 下注入 `PgAuditStore`。router 33 条、rpc 全量
   309 条、fmt 与 clippy 通过。已知偏差：telemetry 过滤、webhook
   批量与更完整的 context 未接。
+- M222 已有：`file-gc` 后置清洗。`clean_file_data` 对每个图形做
+  阴影颜色收敛、旧 `layout-flex-dir` 改名（含 `reverse-column`）与
+  `svg-attrs` React prop 转换，容器对象去 `nil` 键、顶层去 `nil`
+  值；`file-gc` 在指针页 realize 后调用，变化时随其他结果写回
+  `db`/`legacy-db`。`file_migrations` 108 条、pg 库 67 条、fmt 与
+  clippy 通过。已知偏差：根图形几何重建仍只在迁移 `0003`；
+  `storage` 后端不写回。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

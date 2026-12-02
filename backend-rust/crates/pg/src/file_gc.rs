@@ -262,10 +262,11 @@ impl FileGcTasks for PgFileGc {
         })?;
         let (mut data, realized) =
             realize_file_pointers(&mut tx, self.blobs.as_ref(), file_id, data).await?;
+        let cleaned = rpc::file_migrations::clean_file_data(&mut data);
 
         let pruned = backend != "storage"
             && prune_deleted_components(&mut tx, self.blobs.as_ref(), file_id, &mut data).await?;
-        if (realized || pruned) && backend != "storage" {
+        if (realized || cleaned || pruned) && backend != "storage" {
             persist_file_data(&mut tx, file_id, &backend, &data).await?;
         }
 
