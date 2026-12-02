@@ -891,6 +891,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   校验开启时按递归 CTE 读取直接与间接库并逐行解码。`file_validation`
   30 条、pg `file_update` 10 条、rpc 全量、fmt 与 clippy 通过。
   已知偏差：库无弱引用缓存、`update-file` 仍无 live PG 用例。
+- M217 已有：迁移外部库引用。`migrate_file_with_libraries` 把已解码
+  的 `Libraries` 交给迁移分派；`find_ref_shape_in` 按 `component-file`
+  在当前文件或库文件中解析，`0010` 的 swap-slot 链整条带库递归。
+  `pg` 的 `update-file` 同时把库交给迁移与校验。`file_migrations`
+  104 条、pg 单测 59 条、rpc 全量 303 条、fmt 与 clippy 通过。
+  已知偏差：`0009`/`0019`/`0020`/`0022`/`legacy-47` 仍只解析本文件。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

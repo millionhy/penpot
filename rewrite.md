@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M216 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.308，文件迁移 86/86，update-file 引用完整性校验见 7.309–7.310，外部库组件解析见 7.311），M8 仍不交付；189 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 的 schema 校验与通用审计中间件，按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M217 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.308，文件迁移 86/86，update-file 引用完整性校验见 7.309–7.310，外部库组件解析见 7.311，迁移外部库交换槽见 7.312），M8 仍不交付；189 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 的 schema 校验与通用审计中间件，按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6030,6 +6030,25 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 - 提交：本批提交（见 `git log -1`）。
 
 ---
+
+### 7.312 本轮（2026-12-02，第三百一十一批：backend-rust M217 迁移外部库引用）
+
+- 目标：补上 `0010-fix-swap-slots-pointing-non-existent-shapes`
+  只解析本文件引用的已知偏差。
+- 迁移层：`migrate_file` 保留旧入口（空库），新增
+  `migrate_file_with_libraries`；`apply-one` 统一走带库的分派。
+  `find-ref-shape` 改为 `find_ref_shape_in`：按实例头的
+  `component-file` 在当前文件或已解析库文件中取组件，未加载的库
+  继续跳过。`0010` 的 swap-slot 链（`find-ref-id-for-swapped`、
+  `find-next-related-swap-shape-id`）全部带库递归。
+- 接线：`pg` 的 `update-file` 把已解码的 `Libraries` 同时交给迁移
+  与校验；库仍在任一校验开关开启时加载，与参考实现一致。
+- 测试：`file_migrations` 104 条（新增库内交换槽保留、无库时按
+  未解析删除两条）；pg 单测 59 条、rpc 全量 303 条、fmt 与 clippy
+  （all targets，`-D warnings`）通过。
+- 已知偏差：`0009`、`0019`、`0020`、`0022` 与 `legacy-47` 仍只解析
+  本文件引用；库没有弱引用缓存；`update-file` 仍无 live PG 用例。
+- 提交：本批提交（见 `git log -1`）。
 
 ### 7.311 本轮（2026-12-02，第三百一十批：backend-rust M216 外部库组件解析）
 

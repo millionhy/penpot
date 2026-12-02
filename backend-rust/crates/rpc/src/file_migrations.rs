@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::commands::cause;
 use crate::commands::file_create::{AVAILABLE_MIGRATIONS, FILE_VERSION};
+use crate::file_validation::Libraries;
 
 /// `migrate-data` methods ported in this crate.
 pub const IMPLEMENTED: &[&str] = &[
@@ -172,6 +173,29 @@ pub fn migrate_file(
     file_id: Uuid,
     data: &mut Value,
 ) -> Result<MigrationOutcome, Cause> {
+    migrate_file_with_libraries(
+        declared_version,
+        migrations,
+        file_id,
+        data,
+        &Libraries::new(),
+    )
+}
+
+/// Migration entry point with the linked libraries resolved, so transforms
+/// that walk component references can cross file boundaries.
+///
+/// # Errors
+///
+/// Fails when the data is not a map or when a pending transform reports an
+/// invalid shape.
+pub fn migrate_file_with_libraries(
+    declared_version: Option<i64>,
+    migrations: &[String],
+    file_id: Uuid,
+    data: &mut Value,
+    libraries: &Libraries,
+) -> Result<MigrationOutcome, Cause> {
     if !data.is_map() {
         return Err(cause(
             "internal",
@@ -192,7 +216,7 @@ pub fn migrate_file(
     let mut applied = Vec::with_capacity(pending.len());
     let mut features = Vec::new();
     for id in pending {
-        apply_one(data, id)?;
+        apply_one_with_libraries(data, id, libraries)?;
         applied.push(id.to_owned());
         for feature in migration_features(id) {
             if !features.iter().any(|item| item == feature) {
@@ -220,7 +244,11 @@ fn legacy_version(name: &str) -> Option<i64> {
     clippy::too_many_lines,
     reason = "one dispatch arm per ported migration"
 )]
-fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
+fn apply_one_with_libraries(
+    data: &mut Value,
+    id: &str,
+    libraries: &Libraries,
+) -> Result<(), Cause> {
     match id {
         "legacy-2" => update_containers(data, |shape| Ok(normalize_shape_seq(shape))),
         "legacy-3" => update_pages(data, |page| Ok(migrate_legacy_3_page(page))),
@@ -356,7 +384,7 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             Ok(())
         }
         "0010-fix-swap-slots-pointing-non-existent-shapes" => {
-            fix_swap_slots_pointing_non_existent_shapes(data)?;
+            fix_swap_slots_pointing_non_existent_shapes(data, libraries)?;
             Ok(())
         }
         "0002-normalize-bool-content-v2" => {
@@ -4259,24 +4287,63 @@ fn find_ref_shape(
     include_deleted: bool,
     ignore_component_file: bool,
 ) -> Option<(Value, Value)> {
+    find_ref_shape_in(
+        file,
+        file_id,
+        container,
+        shape,
+        include_deleted,
+        ignore_component_file,
+        &Libraries::new(),
+    )
+}
+
+/// `ctf/find-ref-shape` with linked libraries: a head that points at another
+/// file resolves the component in that library's data.
+fn find_ref_shape_in(
+    file: &Value,
+    file_id: Option<Uuid>,
+    container: &Value,
+    shape: &Value,
+    include_deleted: bool,
+    ignore_component_file: bool,
+    libraries: &Libraries,
+) -> Option<(Value, Value)> {
     let objects = container.get_kw("objects")?;
     for head_id in parent_head_ids(objects, shape) {
         let Some(head) = objects.get(&Value::Uuid(head_id)) else {
             continue;
         };
-        if !ignore_component_file {
+        let component_file = if ignore_component_file {
+            let Some(file_id) = file_id else {
+                continue;
+            };
+            file_id
+        } else {
             let Some(component_file) = head.get_kw("component-file").and_then(Value::as_uuid)
             else {
                 continue;
             };
             if Some(component_file) != file_id {
-                continue;
+                // Only a resolved library makes another file addressable.
+                if !libraries.contains(component_file) {
+                    continue;
+                }
             }
-        }
+            component_file
+        };
+        let component_data = if Some(component_file) == file_id {
+            file
+        } else {
+            match libraries.get(component_file) {
+                Some(data) => data,
+                None => continue,
+            }
+        };
         let Some(component_id) = head.get_kw("component-id").and_then(Value::as_uuid) else {
             continue;
         };
-        let Some(component) = file
+        let Some(component) = component_data
             .get_kw("components")
             .and_then(|components| components.get(&Value::Uuid(component_id)))
         else {
@@ -4286,7 +4353,7 @@ fn find_ref_shape(
             continue;
         }
         let shape_ref = shape.get_kw("shape-ref").and_then(Value::as_uuid)?;
-        if let Some(found) = component_shape(file, component, shape_ref) {
+        if let Some(found) = component_shape(component_data, component, shape_ref) {
             return Some(found);
         }
     }
@@ -4607,7 +4674,10 @@ fn set_swap_slot(shape: &Value, slot: Uuid) -> Value {
 
 /// 0010: a swap slot that no longer resolves through the component reference
 /// chain would prevent the copy from syncing, so drop it.
-fn fix_swap_slots_pointing_non_existent_shapes(data: &mut Value) -> Result<(), Cause> {
+fn fix_swap_slots_pointing_non_existent_shapes(
+    data: &mut Value,
+    libraries: &Libraries,
+) -> Result<(), Cause> {
     let snapshot = data.clone();
     let file_id = data.get_kw("id").and_then(Value::as_uuid);
     update_pages(data, |page| {
@@ -4615,7 +4685,7 @@ fn fix_swap_slots_pointing_non_existent_shapes(data: &mut Value) -> Result<(), C
             if swap_slot_of(shape).is_none() {
                 return Ok(shape.clone());
             }
-            if find_ref_id_for_swapped(&snapshot, file_id, page, shape).is_some() {
+            if find_ref_id_for_swapped(&snapshot, file_id, page, shape, libraries).is_some() {
                 Ok(shape.clone())
             } else {
                 Ok(remove_swap_slot(shape))
@@ -4629,14 +4699,22 @@ fn find_ref_id_for_swapped(
     file_id: Option<Uuid>,
     container: &Value,
     shape: &Value,
+    libraries: &Libraries,
 ) -> Option<Uuid> {
     let swap_slot = swap_slot_of(shape)?;
     let objects = container.get_kw("objects")?;
     let parent_id = shape.get_kw("parent-id").and_then(Value::as_uuid)?;
     let parent = objects.get(&Value::Uuid(parent_id))?;
     let parent_head = head_shape(objects, parent)?;
-    let (parent_ref, ref_objects) =
-        find_ref_shape(file, file_id, container, parent_head, true, false)?;
+    let (parent_ref, ref_objects) = find_ref_shape_in(
+        file,
+        file_id,
+        container,
+        parent_head,
+        true,
+        false,
+        libraries,
+    )?;
     let ref_container = Value::map([(Value::kw("objects"), ref_objects)]);
     find_next_related_swap_shape_id(
         file,
@@ -4645,6 +4723,7 @@ fn find_ref_id_for_swapped(
         &parent_ref,
         swap_slot,
         &mut std::collections::BTreeSet::new(),
+        libraries,
     )
 }
 
@@ -4655,6 +4734,7 @@ fn find_next_related_swap_shape_id(
     parent: &Value,
     swap_slot: Uuid,
     visited: &mut std::collections::BTreeSet<Uuid>,
+    libraries: &Libraries,
 ) -> Option<Uuid> {
     let parent_id = parent.get_kw("id").and_then(Value::as_uuid)?;
     if !visited.insert(parent_id) {
@@ -4667,7 +4747,8 @@ fn find_next_related_swap_shape_id(
         return found.get_kw("id").and_then(Value::as_uuid);
     }
 
-    let (parent_ref, ref_objects) = find_ref_shape(file, file_id, container, parent, true, false)?;
+    let (parent_ref, ref_objects) =
+        find_ref_shape_in(file, file_id, container, parent, true, false, libraries)?;
     let ref_container = Value::map([(Value::kw("objects"), ref_objects)]);
     let next_id = find_next_related_swap_shape_id(
         file,
@@ -4676,6 +4757,7 @@ fn find_next_related_swap_shape_id(
         &parent_ref,
         swap_slot,
         visited,
+        libraries,
     )?;
     find_descendant_where(objects, parent_id, |shape| {
         shape.get_kw("shape-ref").and_then(Value::as_uuid) == Some(next_id)
@@ -6695,7 +6777,7 @@ mod tests {
     #[test]
     fn unknown_migrations_fail_closed() {
         let mut data = page_with(Map::new());
-        let error = apply_one(&mut data, "future-migration")
+        let error = apply_one_with_libraries(&mut data, "future-migration", &Libraries::new())
             .expect_err("an unknown migration must fail closed");
         let Cause::Error(payload) = error else {
             panic!("expected an ex-data error")
@@ -10767,6 +10849,156 @@ mod tests {
         assert_eq!(swap_slot_of(invalid), None);
         let plain = shape_in_data(&data, file_page, plain_copy);
         assert_eq!(swap_slot_of(plain), None);
+    }
+
+    /// A swap slot that only exists in a linked library must survive once the
+    /// library is resolved.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the fixture spells out both files so the reference chain is visible"
+    )]
+    fn library_swap_slot_fixture() -> (Value, Libraries, Uuid, Uuid, Uuid) {
+        let lib_id = Uuid::from_u128(720);
+        let lib_page = Uuid::from_u128(721);
+        let main_root = Uuid::from_u128(722);
+        let main_child = Uuid::from_u128(723);
+        let component_id = Uuid::from_u128(724);
+        let file_id = Uuid::from_u128(725);
+        let page = Uuid::from_u128(726);
+        let copy_root = Uuid::from_u128(727);
+        let copy = Uuid::from_u128(728);
+
+        let library_objects = object_map(vec![
+            (
+                main_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("main-instance"), Value::Bool(true)),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(main_child)]),
+                    ),
+                ]),
+            ),
+            (
+                main_child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(main_root)),
+                ]),
+            ),
+        ]);
+        let library = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(lib_page),
+                    Value::map([(Value::kw("objects"), Value::ObjectsMap(library_objects))]),
+                )]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(
+                    Value::Uuid(component_id),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(component_id)),
+                        (Value::kw("main-instance-page"), Value::Uuid(lib_page)),
+                        (Value::kw("main-instance-id"), Value::Uuid(main_root)),
+                    ]),
+                )]),
+            ),
+        ]);
+
+        let copy_objects = object_map(vec![
+            (
+                Uuid::nil(),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(copy_root)]),
+                    ),
+                ]),
+            ),
+            (
+                copy_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("component-root"), Value::Bool(true)),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("component-file"), Value::Uuid(lib_id)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_root)),
+                    (Value::kw("shapes"), Value::List(vec![Value::Uuid(copy)])),
+                ]),
+            ),
+            (
+                copy,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_root)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_child)),
+                    (
+                        Value::kw("touched"),
+                        Value::Set(Set::from_iter([Value::kw(format!(
+                            "swap-slot-{main_child}"
+                        ))])),
+                    ),
+                ]),
+            ),
+        ]);
+        let data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(page),
+                    Value::map([(Value::kw("objects"), Value::ObjectsMap(copy_objects))]),
+                )]),
+            ),
+            (Value::kw("components"), Value::map(Vec::new())),
+        ]);
+        let mut libraries = Libraries::new();
+        libraries.insert(lib_id, library);
+        (data, libraries, file_id, page, copy)
+    }
+
+    #[test]
+    fn migration_0010_resolves_library_swap_slots() {
+        let (mut data, libraries, file_id, page, copy) = library_swap_slot_fixture();
+        migrate_file_with_libraries(
+            Some(FILE_VERSION),
+            &all_but("0010-fix-swap-slots-pointing-non-existent-shapes"),
+            file_id,
+            &mut data,
+            &libraries,
+        )
+        .expect("migrate");
+        assert_eq!(
+            swap_slot_of(shape_in_data(&data, page, copy)),
+            Some(Uuid::from_u128(723)),
+            "a slot found in the library stays"
+        );
+    }
+
+    #[test]
+    fn migration_0010_drops_library_slots_without_libraries() {
+        let (mut data, _libraries, file_id, page, copy) = library_swap_slot_fixture();
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0010-fix-swap-slots-pointing-non-existent-shapes"),
+            file_id,
+            &mut data,
+        )
+        .expect("migrate");
+        assert_eq!(
+            swap_slot_of(shape_in_data(&data, page, copy)),
+            None,
+            "an unresolved library slot is dropped"
+        );
     }
 
     fn text_content(text: &str, font_size: &str, leaves: usize) -> Value {

@@ -491,8 +491,13 @@ async fn build_data(
     let mut features = input.features.clone();
     let declared = locked.version.map(i64::from);
     if file_migrations::need_migration(declared, &locked.migrations) {
-        let outcome =
-            file_migrations::migrate_file(declared, &locked.migrations, input.file_id, &mut data)?;
+        let outcome = file_migrations::migrate_file_with_libraries(
+            declared,
+            &locked.migrations,
+            input.file_id,
+            &mut data,
+            libraries,
+        )?;
         version = Some(i32::try_from(outcome.version).map_err(|_| {
             internal(
                 "file-migration-version-invalid",

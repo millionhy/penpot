@@ -1999,6 +1999,12 @@ fmt 与 clippy 通过。已知偏差：外部库引用按不可判定跳过，
 用递归 CTE 读取直接与间接库并逐行 `decode_file_blob`，库不做迁移。
 `file_validation` 30 条、pg `file_update` 10 条、rpc 全量、fmt 与
 clippy 通过。已知偏差：库无弱引用缓存、`update-file` 无 live PG 用例。
+M217 补迁移侧外部库引用：`migrate_file_with_libraries` 把解码后的
+`Libraries` 交给迁移分派，`find_ref_shape_in` 按 `component-file`
+在当前文件或库文件中解析，`0010` 的 swap-slot 链整条带库递归；`pg`
+的 `update-file` 同时把库交给迁移与校验。`file_migrations` 104 条、
+pg 单测 59 条、rpc 全量 303 条、fmt 与 clippy 通过。已知偏差：
+`0009`/`0019`/`0020`/`0022`/`legacy-47` 仍只解析本文件引用。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
