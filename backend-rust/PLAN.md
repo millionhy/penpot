@@ -2500,6 +2500,11 @@ M297 补 rlimit 响应头：每个 limit 返回剩余量与 reset 的 epoch 秒�
 两个头按 `<limit>=<值>&...` 拼接，允许应答与 429 都回写；soft 模式
 仍只计数不带头。rpc lib 新增 1 条头值测试，router 429 用例断言两个头。
 
+M298 补 rlimit 配置热刷新：`LimitTable` 读取 `^{:refresh "30s"}`，
+缺省 5 秒；`RateLimiter` 用 `RwLock<Arc<LimitTable>>` 保存当前表，
+`reload` 只在内容变化时替换，解析失败保留旧表；server 起 ticker 定时
+重读。rpc lib 14 条 rlimit、rpc 全量 1083 条通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

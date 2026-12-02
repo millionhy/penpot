@@ -28,6 +28,7 @@ use std::io::{Error as IoError, ErrorKind};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use config::Config;
@@ -336,7 +337,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
     if flags.contains("rlimit") {
         if let Some(limiter) = load_rate_limiter(&config, flags).await {
-            state = state.with_rate_limiter(Arc::new(limiter));
+            state = state.with_rate_limiter(limiter);
         }
     }
     let audit_log = flags.contains("audit-log");
@@ -474,7 +475,7 @@ fn resolve_climit_path(path: &str) -> PathBuf {
 /// Like `climit`, an unreadable file leaves the stage off and logs why. When
 /// Redis is reachable the counters are shared; otherwise the process-local
 /// backend keeps the stage working on one server.
-async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<RateLimiter> {
+async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<Arc<RateLimiter>> {
     let path = config
         .str("rpc-rlimit-config")
         .unwrap_or("resources/rlimit.edn");
@@ -504,7 +505,30 @@ async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<R
             RateLimiter::new(table)
         }
     };
-    Some(limiter.with_soft(flags.contains("soft-rpc-rlimit")))
+    let limiter = Arc::new(limiter.with_soft(flags.contains("soft-rpc-rlimit")));
+    spawn_rlimit_watcher(Arc::clone(&limiter), path);
+    Some(limiter)
+}
+
+/// `app.rpc.rlimit/refresh-config`: reread the file on the interval declared
+/// by `^{:refresh "5s"}`. Parse errors keep the previous table.
+fn spawn_rlimit_watcher(limiter: Arc<RateLimiter>, path: PathBuf) {
+    tokio::spawn(async move {
+        let refresh = limiter.table().refresh().max(Duration::from_millis(100));
+        let mut ticker = tokio::time::interval(refresh);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            if let Err(error) = limiter.reload(&path.to_string_lossy()) {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "rlimit config reload failed"
+                );
+            }
+        }
+    });
 }
 
 fn register_invitation_commands(

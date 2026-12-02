@@ -11,7 +11,7 @@
 //! [`LimitTable`] and run in the router stage.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -66,10 +66,21 @@ impl LimitSpec {
 ///
 /// Command names drop the `main/` namespace, so `:main/get-file` is looked up
 /// as `get-file`, the name the registry uses.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitTable {
     default: Vec<LimitSpec>,
     by_command: BTreeMap<String, Vec<LimitSpec>>,
+    refresh: Duration,
+}
+
+impl Default for LimitTable {
+    fn default() -> Self {
+        Self {
+            default: Vec::new(),
+            by_command: BTreeMap::new(),
+            refresh: Duration::from_secs(5),
+        }
+    }
 }
 
 impl LimitTable {
@@ -86,6 +97,9 @@ impl LimitTable {
         parser.skip_trivia();
         parser.expect(b'{')?;
         let mut table = Self::default();
+        if let Some(refresh) = metadata_refresh(text) {
+            table.refresh = refresh;
+        }
         loop {
             parser.skip_trivia();
             if parser.consume(b'}') {
@@ -154,6 +168,12 @@ impl LimitTable {
     #[must_use]
     pub fn default_limits(&self) -> &[LimitSpec] {
         &self.default
+    }
+
+    /// `^{:refresh "5s"}`: how often the server rereads the file.
+    #[must_use]
+    pub fn refresh(&self) -> Duration {
+        self.refresh
     }
 
     /// Number of commands with their own entry.
@@ -492,7 +512,7 @@ fn bucket_step(
 /// otherwise. `soft` mirrors the `soft-rpc-rlimit` flag: counters still
 /// advance, but a rejection does not reach the client.
 pub struct RateLimiter {
-    table: LimitTable,
+    table: RwLock<Arc<LimitTable>>,
     backend: Arc<dyn RateLimitBackend>,
     tenant: String,
     soft: bool,
@@ -503,7 +523,7 @@ impl RateLimiter {
     #[must_use]
     pub fn new(table: LimitTable) -> Self {
         Self {
-            table,
+            table: RwLock::new(Arc::new(table)),
             backend: Arc::new(MemoryRateLimitBackend::new()),
             tenant: "default".to_owned(),
             soft: false,
@@ -518,7 +538,7 @@ impl RateLimiter {
         tenant: impl Into<String>,
     ) -> Self {
         Self {
-            table,
+            table: RwLock::new(Arc::new(table)),
             backend,
             tenant: tenant.into(),
             soft: false,
@@ -543,8 +563,30 @@ impl RateLimiter {
 
     /// The parsed table.
     #[must_use]
-    pub fn table(&self) -> &LimitTable {
-        &self.table
+    pub fn table(&self) -> Arc<LimitTable> {
+        Arc::clone(
+            &self
+                .table
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// Reread `path` and swap the table when its contents changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O or parse error; the old table stays active.
+    pub fn reload(&self, path: &str) -> Result<(), String> {
+        let table = LimitTable::from_file(path)?;
+        let mut current = self
+            .table
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if **current != table {
+            *current = Arc::new(table);
+        }
+        Ok(())
     }
 
     /// Charge one request of `command` to `subject`.
@@ -566,7 +608,8 @@ impl RateLimiter {
         subject: &str,
         now: SystemTime,
     ) -> Option<RateLimitOutcome> {
-        let limits = self.table.limits_for(command);
+        let table = self.table();
+        let limits = table.limits_for(command);
         if limits.is_empty() {
             return None;
         }
@@ -689,6 +732,31 @@ fn parse_bucket(name: &str, opts: &str) -> Result<LimitSpec, String> {
         rate,
         interval: base * u32::try_from(amount).unwrap_or(u32::MAX),
     })
+}
+
+fn metadata_refresh(text: &str) -> Option<Duration> {
+    let start = text.find('^')?;
+    let rest = &text[start + 1..];
+    let open = rest.find('{')?;
+    let body = &rest[open + 1..];
+    let close = body.find('}')?;
+    let meta = &body[..close];
+    let index = meta.find(":refresh")?;
+    let rest = meta[index + ":refresh".len()..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    parse_refresh_duration(&rest[..end])
+}
+
+fn parse_refresh_duration(text: &str) -> Option<Duration> {
+    let (amount, unit) = text.split_at(text.len().checked_sub(1)?);
+    let amount = amount.parse::<u64>().ok()?;
+    match unit.as_bytes().first()? {
+        b's' => Some(Duration::from_secs(amount)),
+        b'm' => Some(Duration::from_mins(amount)),
+        b'h' => Some(Duration::from_hours(amount)),
+        _ => None,
+    }
 }
 
 struct Parser<'a> {
@@ -976,6 +1044,16 @@ mod tests {
     }
 
     #[test]
+    fn refresh_metadata_is_read() {
+        let table = LimitTable::parse("^{:refresh \"30s\"} {:default [[:d :window \"1/m\"]]}")
+            .expect("table parses");
+        assert_eq!(table.refresh(), Duration::from_secs(30));
+        let plain = LimitTable::parse("{:default [[:d :window \"1/m\"]]}").expect("table parses");
+        assert_eq!(plain.refresh(), Duration::from_secs(5));
+        assert_eq!(shipped().refresh(), Duration::from_secs(30));
+    }
+
+    #[test]
     fn malformed_limits_are_rejected() {
         assert!(LimitTable::parse("[:default]").is_err());
         assert!(LimitTable::parse("{:default [[:x :window \"0/m\"]]}").is_err());
@@ -1119,6 +1197,25 @@ mod tests {
         let limiter = limiter("{:default [[:w :window \"1/m\"]]}").with_soft(true);
         assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
         assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn reload_swaps_the_active_table() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("penpot-rlimit-{}-{stamp}.edn", std::process::id()));
+        std::fs::write(&path, "{:default [[:w :window \"10/m\"]]}").expect("write");
+        let limiter = RateLimiter::from_file(&path.to_string_lossy()).expect("limiter");
+        let now = epoch(0);
+        assert!(allowed(limiter.check_at("main", "x", "a", now).await));
+
+        std::fs::write(&path, "{:default [[:w :window \"1/m\"]]}").expect("rewrite");
+        limiter.reload(&path.to_string_lossy()).expect("reload");
+        assert!(!allowed(limiter.check_at("main", "x", "a", now).await));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
