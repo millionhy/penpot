@@ -2,7 +2,9 @@
 //!
 //! The command reads a v1 or v3 binfile from a multipart upload or a finished
 //! chunked-upload session, uploads every storage object, writes the rows in
-//! one store transaction and answers the progress stream.
+//! one store transaction and answers the progress stream. Imported files run
+//! the migration pass and, when the schema flags are on, the data schema
+//! check that `save-file!` performs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -39,6 +41,16 @@ pub trait BinfileImportStorage: Send + Sync {
     ) -> Result<Uuid, String>;
 }
 
+/// The two schema flags `save-file!` reads after `process-file`.
+///
+/// `strict` maps to `file-schema-validation` and rejects the import;
+/// `soft` maps to `soft-file-schema-validation` and only logs the errors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ImportSchemaValidation {
+    pub strict: bool,
+    pub soft: bool,
+}
+
 /// Registers `import-binfile`.
 ///
 /// The command reads the archive, uploads every storage object and writes the
@@ -53,6 +65,7 @@ pub struct BinfileImportCommands {
     pub storage: Arc<dyn BinfileImportStorage>,
     pub limits: binfile::ArchiveLimits,
     enabled_features: BTreeSet<String>,
+    schema_validation: ImportSchemaValidation,
     clock: Clock,
 }
 
@@ -73,6 +86,7 @@ impl BinfileImportCommands {
             storage,
             limits,
             enabled_features: BTreeSet::new(),
+            schema_validation: ImportSchemaValidation::default(),
             clock: Arc::new(system_now_ms),
         }
     }
@@ -86,6 +100,13 @@ impl BinfileImportCommands {
     #[must_use]
     pub fn with_enabled_features(mut self, features: BTreeSet<String>) -> Self {
         self.enabled_features = features;
+        self
+    }
+
+    /// Mirrors `UpdateFileCommands::with_file_schema_validation`.
+    #[must_use]
+    pub fn with_file_schema_validation(mut self, strict: bool, soft: bool) -> Self {
+        self.schema_validation = ImportSchemaValidation { strict, soft };
         self
     }
 
@@ -103,6 +124,7 @@ impl BinfileImportCommands {
         let storage = Arc::clone(&self.storage);
         let limits = self.limits;
         let enabled = self.enabled_features.clone();
+        let schema_validation = self.schema_validation;
         let clock = Arc::clone(&self.clock);
         registry.register(
             Command::new("import-binfile", move |ctx| {
@@ -114,6 +136,7 @@ impl BinfileImportCommands {
                     Arc::clone(&storage),
                     limits,
                     enabled.clone(),
+                    schema_validation,
                     Arc::clone(&clock),
                     ctx,
                 )
@@ -139,6 +162,7 @@ fn import_binfile(
     storage: Arc<dyn BinfileImportStorage>,
     limits: binfile::ArchiveLimits,
     enabled_features: BTreeSet<String>,
+    schema_validation: ImportSchemaValidation,
     clock: Clock,
     ctx: CommandContext,
 ) -> HandlerFuture {
@@ -167,6 +191,7 @@ fn import_binfile(
             storage.as_ref(),
             &limits,
             &enabled_features,
+            schema_validation,
             &bytes,
             version,
             profile_id,
@@ -197,6 +222,7 @@ pub(crate) async fn run_import(
     storage: &dyn BinfileImportStorage,
     limits: &binfile::ArchiveLimits,
     enabled_features: &BTreeSet<String>,
+    schema_validation: ImportSchemaValidation,
     bytes: &[u8],
     version: i64,
     profile_id: Uuid,
@@ -212,6 +238,7 @@ pub(crate) async fn run_import(
                 storage,
                 limits,
                 enabled_features,
+                schema_validation,
                 bytes,
                 profile_id,
                 project_id,
@@ -227,6 +254,7 @@ pub(crate) async fn run_import(
                 storage,
                 limits,
                 enabled_features,
+                schema_validation,
                 bytes,
                 profile_id,
                 project_id,
@@ -249,6 +277,7 @@ async fn run_import_v3(
     storage: &dyn BinfileImportStorage,
     limits: &binfile::ArchiveLimits,
     enabled_features: &BTreeSet<String>,
+    schema_validation: ImportSchemaValidation,
     bytes: &[u8],
     profile_id: Uuid,
     project_id: Uuid,
@@ -324,6 +353,7 @@ async fn run_import_v3(
         binfile::plan_write(&entries, &plan, &file_ids, &object_ids, timestamp_ms, false)
             .map_err(|error| invalid_binfile(&error.to_string()))?;
     apply_file_migrations(&mut write)?;
+    validate_imported_files(&write, schema_validation)?;
     append_library_relations(&mut write, &plan, &file_ids, &decisions);
     merge_file_features(store, team_id, enabled_features, &mut write).await?;
     store
@@ -345,6 +375,7 @@ async fn run_import_v1(
     storage: &dyn BinfileImportStorage,
     limits: &binfile::ArchiveLimits,
     enabled_features: &BTreeSet<String>,
+    schema_validation: ImportSchemaValidation,
     bytes: &[u8],
     profile_id: Uuid,
     project_id: Uuid,
@@ -389,6 +420,7 @@ async fn run_import_v1(
     let mut write = binfile::plan_v1_write(&archive, &ids, timestamp_ms, name)
         .map_err(|error| invalid_v1(&error.to_string()))?;
     apply_file_migrations(&mut write)?;
+    validate_imported_files(&write, schema_validation)?;
     merge_file_features(store, team_id, enabled_features, &mut write).await?;
     store
         .write_import(&write, profile_id, project_id, timestamp_ms)
@@ -412,6 +444,33 @@ fn apply_file_migrations(write: &mut binfile::ImportWritePlan) -> Result<(), Cau
         file.file.version = Some(outcome.version);
         file.file.migrations = outcome.migrations;
         file.file.features.extend(outcome.features);
+    }
+    Ok(())
+}
+
+/// `save-file!`'s schema step. It runs after the migration pass, so the check
+/// sees the data the import is about to store. Strict validation fails the
+/// whole import before the transaction; soft validation logs and keeps it.
+fn validate_imported_files(
+    write: &binfile::ImportWritePlan,
+    validation: ImportSchemaValidation,
+) -> Result<(), Cause> {
+    if !validation.strict && !validation.soft {
+        return Ok(());
+    }
+    for file in &write.files {
+        let errors = fileschema::validate_file_data(&file.file.data);
+        if errors.is_empty() {
+            continue;
+        }
+        if validation.strict {
+            return Err(fileschema::schema_invalid(file.file.id, errors));
+        }
+        tracing::error!(
+            file_id = %file.file.id,
+            ?errors,
+            "file schema validation failed"
+        );
     }
     Ok(())
 }

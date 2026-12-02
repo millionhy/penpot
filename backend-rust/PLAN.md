@@ -2808,6 +2808,17 @@ v1 与 v3 共用。PG write_import 在 file_data 之后按 unnest(text[])
 条、pg lib 76 条通过；fmt 与 clippy 通过。已知偏差：迁移用空库集合，
 未跑 live PG，file-schema-validation 未接。
 
+M345 让导入跑文件 schema 校验：BinfileImportCommands 与
+CloneTemplateCommands 新增 with_file_schema_validation(strict, soft)，
+v1/v3 管线在迁移之后调用 validate_imported_files。strict 用
+fileschema::schema_invalid（assertion/data-validation）中止导入，
+soft 只记 tracing error 后继续；server 按 file-schema-validation 与
+soft-file-schema-validation 两个 flag 接线。rpc binfile 31 条（新增
+strict 中止、soft 放行、无 flag 放行、clone strict 中止 4 条）、
+rpc lib 347 条通过；fmt 与 clippy 通过。已知偏差：v3 无条件的
+ctf/check-file（整条 file 记录）未移植，校验仍是 Rust 自写的 schema
+子集；未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

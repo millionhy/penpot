@@ -23,7 +23,9 @@ use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
 use super::audit::{AuditRow, AuditStore};
-use super::binfile_import::{import_events, run_import, BinfileImportStorage};
+use super::binfile_import::{
+    import_events, run_import, BinfileImportStorage, ImportSchemaValidation,
+};
 use super::projects::ProjectStore;
 use super::{authentication_required, cause, not_found, params_validation};
 
@@ -47,6 +49,7 @@ pub struct CloneTemplateCommands {
     storage: Arc<dyn BinfileImportStorage>,
     limits: binfile::ArchiveLimits,
     enabled_features: BTreeSet<String>,
+    schema_validation: ImportSchemaValidation,
     audit: Option<Arc<dyn AuditStore>>,
     clock: Clock,
 }
@@ -67,6 +70,7 @@ impl CloneTemplateCommands {
             storage,
             limits,
             enabled_features: BTreeSet::new(),
+            schema_validation: ImportSchemaValidation::default(),
             audit: None,
             clock: Arc::new(system_now_ms),
         }
@@ -75,6 +79,13 @@ impl CloneTemplateCommands {
     #[must_use]
     pub fn with_enabled_features(mut self, features: BTreeSet<String>) -> Self {
         self.enabled_features = features;
+        self
+    }
+
+    /// The template path runs the same `save-file!` schema step as import.
+    #[must_use]
+    pub fn with_file_schema_validation(mut self, strict: bool, soft: bool) -> Self {
+        self.schema_validation = ImportSchemaValidation { strict, soft };
         self
     }
 
@@ -99,6 +110,7 @@ impl CloneTemplateCommands {
         let storage = Arc::clone(&self.storage);
         let limits = self.limits;
         let enabled = self.enabled_features.clone();
+        let schema_validation = self.schema_validation;
         let audit = self.audit.clone();
         let clock = Arc::clone(&self.clock);
         registry.register(
@@ -110,6 +122,7 @@ impl CloneTemplateCommands {
                     Arc::clone(&storage),
                     limits,
                     enabled.clone(),
+                    schema_validation,
                     audit.clone(),
                     Arc::clone(&clock),
                     ctx,
@@ -131,6 +144,7 @@ fn clone_template(
     storage: Arc<dyn BinfileImportStorage>,
     limits: binfile::ArchiveLimits,
     enabled_features: BTreeSet<String>,
+    schema_validation: ImportSchemaValidation,
     audit: Option<Arc<dyn AuditStore>>,
     clock: Clock,
     ctx: CommandContext,
@@ -177,6 +191,7 @@ fn clone_template(
             storage.as_ref(),
             &limits,
             &enabled_features,
+            schema_validation,
             &bytes,
             version,
             profile_id,

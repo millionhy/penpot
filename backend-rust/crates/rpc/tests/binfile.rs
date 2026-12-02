@@ -994,6 +994,16 @@ fn import_app(
     chunks: Option<Vec<(Uuid, i64)>>,
     blobs: BTreeMap<Uuid, Vec<u8>>,
 ) -> ImportHarness {
+    import_app_with_schema(flags, chunks, blobs, false, false)
+}
+
+fn import_app_with_schema(
+    flags: Option<RoleFlags>,
+    chunks: Option<Vec<(Uuid, i64)>>,
+    blobs: BTreeMap<Uuid, Vec<u8>>,
+    schema_strict: bool,
+    schema_soft: bool,
+) -> ImportHarness {
     let store = Arc::new(ImportStore::default());
     let storage = Arc::new(ImportStorage::default());
     let sessions = Arc::new(ImportSessions::new(chunks));
@@ -1017,6 +1027,7 @@ fn import_app(
         binfile::ArchiveLimits::default(),
     )
     .with_blob_store(Arc::new(ImportChunks(blobs)))
+    .with_file_schema_validation(schema_strict, schema_soft)
     .with_clock(Arc::new(|| NOW))
     .register(&mut registry);
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -1151,6 +1162,21 @@ fn import_entries(feature: &str, include_object: bool) -> Vec<(String, Vec<u8>)>
 
 fn import_zip(feature: &str) -> Vec<u8> {
     stored_zip(&import_entries(feature, true))
+}
+
+/// A v3 archive whose page carries a non-string `path`, which decodes fine
+/// but fails `ctf/check-file-data`.
+fn import_zip_with_invalid_page() -> Vec<u8> {
+    let mut entries = import_entries("design-tokens/v1", true);
+    let path = format!("files/{IMPORT_FILE}/pages/{IMPORT_PAGE}.json");
+    let entry = entries
+        .iter_mut()
+        .find(|(name, _)| *name == path)
+        .expect("page entry");
+    let mut page: serde_json::Value = serde_json::from_slice(&entry.1).expect("page json");
+    page["path"] = serde_json::json!(5);
+    entry.1 = serde_json::to_vec(&page).expect("page json");
+    stored_zip(&entries)
 }
 
 // --- v1 binfile (M343) ------------------------------------------------------
@@ -1842,6 +1868,65 @@ async fn import_binfile_requires_the_archive_bytes() {
     assert!(harness.store.writes.lock().expect("writes").is_empty());
 }
 
+#[tokio::test]
+async fn import_binfile_rejects_invalid_file_data_with_schema_validation() {
+    let harness = import_app_with_schema(Some(EDIT), None, BTreeMap::new(), true, false);
+    let cookie = login_cookie(&harness.router).await;
+    let zip = import_zip_with_invalid_page();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    // `check-file-data` raises an assertion error, which `errors.clj` maps
+    // to a 500 `server-error`/`assertion` body.
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("type").and_then(Value::as_keyword),
+        Some("server-error")
+    );
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("assertion")
+    );
+    assert_eq!(
+        body.get_kw("hint").and_then(Value::as_str),
+        Some("invalid file data")
+    );
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+}
+
+#[tokio::test]
+async fn import_binfile_keeps_invalid_file_data_with_soft_schema_validation() {
+    let harness = import_app_with_schema(Some(EDIT), None, BTreeMap::new(), false, true);
+    let cookie = login_cookie(&harness.router).await;
+    let zip = import_zip_with_invalid_page();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains("event: end"), "{payload}");
+    assert_eq!(harness.store.writes.lock().expect("writes").len(), 1);
+}
+
+#[tokio::test]
+async fn import_binfile_accepts_invalid_file_data_without_schema_flags() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let zip = import_zip_with_invalid_page();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(harness.store.writes.lock().expect("writes").len(), 1);
+}
+
 // --- clone-template (M167) -------------------------------------------------
 
 const TEMPLATE: &str = "welcome";
@@ -1897,6 +1982,15 @@ struct CloneHarness {
 }
 
 fn clone_app(flags: Option<RoleFlags>, bytes: Option<Vec<u8>>) -> CloneHarness {
+    clone_app_with_schema(flags, bytes, false, false)
+}
+
+fn clone_app_with_schema(
+    flags: Option<RoleFlags>,
+    bytes: Option<Vec<u8>>,
+    schema_strict: bool,
+    schema_soft: bool,
+) -> CloneHarness {
     let store = Arc::new(ImportStore::default());
     let storage = Arc::new(ImportStorage::default());
     let templates = Arc::new(BuiltinTemplates::new(bytes));
@@ -1921,6 +2015,7 @@ fn clone_app(flags: Option<RoleFlags>, bytes: Option<Vec<u8>>) -> CloneHarness {
         binfile::ArchiveLimits::default(),
     )
     .with_audit(audit.clone())
+    .with_file_schema_validation(schema_strict, schema_soft)
     .with_clock(Arc::new(|| NOW))
     .register(&mut registry);
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -2038,6 +2133,26 @@ async fn clone_template_imports_a_v1_archive() {
         rows[0].props.get_kw("id"),
         Some(&Value::Uuid(plan.files[0].file.id))
     );
+}
+
+#[tokio::test]
+async fn clone_template_rejects_invalid_file_data_with_schema_validation() {
+    let harness = clone_app_with_schema(
+        Some(EDIT),
+        Some(import_zip_with_invalid_page()),
+        true,
+        false,
+    );
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(&harness.router, clone_request(&cookie, TEMPLATE)).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("assertion")
+    );
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+    assert!(harness.audit.rows.lock().expect("rows").is_empty());
 }
 
 #[tokio::test]

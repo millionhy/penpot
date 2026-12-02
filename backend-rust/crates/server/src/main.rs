@@ -1518,11 +1518,19 @@ fn register_binfile_import_commands(
     )
     .with_blob_store(blob_store)
     .with_enabled_features(config::enabled_features(config.flags()))
+    .with_file_schema_validation(
+        config.flags().contains("file-schema-validation"),
+        config.flags().contains("soft-file-schema-validation"),
+    )
     .register(registry);
 
     let mut clone_template =
         CloneTemplateCommands::new(import_store, projects, templates, storage, limits)
-            .with_enabled_features(config::enabled_features(config.flags()));
+            .with_enabled_features(config::enabled_features(config.flags()))
+            .with_file_schema_validation(
+                config.flags().contains("file-schema-validation"),
+                config.flags().contains("soft-file-schema-validation"),
+            );
     if config.flags().contains("audit-log") {
         clone_template = clone_template.with_audit(Arc::new(PgAuditStore::new(database.clone())));
     }
