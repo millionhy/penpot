@@ -580,6 +580,48 @@ pub(crate) async fn enqueue_sendmail(
     Ok(())
 }
 
+/// Deduplicating label of the quota warning mail.
+pub const QUOTES_NOTIFICATION_LABEL: &str = "quotes-notification";
+
+/// `app.rpc.quotes/send-notification!`: a `sendmail` 30 seconds later,
+/// priority 200, four retries, deduped by label like `wrk/submit!`.
+pub(crate) async fn enqueue_quotes_notification(
+    tx: &mut Transaction<'_, Postgres>,
+    props: &transit::Value,
+    queue: &str,
+    now_ms: i64,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM task \
+          WHERE name = 'sendmail' \
+            AND queue = $1 \
+            AND label = $2 \
+            AND status = 'new' \
+            AND scheduled_at > to_timestamp($3::bigint::double precision / 1000.0)",
+    )
+    .bind(queue)
+    .bind(QUOTES_NOTIFICATION_LABEL)
+    .bind(now_ms)
+    .execute(&mut **tx)
+    .await?;
+
+    let scheduled_at_ms = now_ms.saturating_add(30_000);
+    sqlx::query(SQL_INSERT_TASK)
+        .bind(Uuid::new_v4())
+        .bind("sendmail")
+        .bind(transit::encode_verbose(props))
+        .bind(queue)
+        .bind(QUOTES_NOTIFICATION_LABEL)
+        .bind(200_i16)
+        .bind(4_i16)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(scheduled_at_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// `wrk/submit!` with `:task :demo-purge` and the deletion delay of
 /// `create-demo-profile`. The `submit!` defaults are priority 100,
 /// max-retries 3 and an empty label.

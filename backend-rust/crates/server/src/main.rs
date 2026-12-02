@@ -37,9 +37,9 @@ use pg::{
     PgBinfileImportStore, PgCommentStore, PgDashboardStore, PgDemoProfiles, PgEmailChangeStore,
     PgErrorReportStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFileUpdateStore,
     PgFontStore, PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore,
-    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgQuoteStore, PgRecoveryStore,
-    PgRegistrationStore, PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository,
-    PgTeamStore, PgVerifyTokenStore, PgWebhookEvents, PgWebhookSettingsStore,
+    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgQuoteNotifier, PgQuoteStore,
+    PgRecoveryStore, PgRegistrationStore, PgSessionCreator, PgSessionRevoker, PgSessionStore,
+    PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookEvents, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -867,6 +867,15 @@ fn quote_checker(config: &Config, database: &Database) -> Option<Arc<QuoteChecke
     }
     let store: Arc<dyn QuoteStore> = Arc::new(PgQuoteStore::new(database.clone()));
     let mut checker = QuoteChecker::new(store).with_soft(config.flags().contains("soft-quotes"));
+    if let Some(admins) = config.admins() {
+        if !admins.is_empty() {
+            checker = checker.with_notifier(Arc::new(PgQuoteNotifier::new(
+                database.clone(),
+                admins.iter().cloned().collect(),
+                format!("{}:default", config.tenant()),
+            )));
+        }
+    }
     for target in QuoteTarget::ALL {
         if let Some(limit) = config.i64(&format!("quotes-{}", target.as_str())) {
             checker = checker.with_limit(target, limit);

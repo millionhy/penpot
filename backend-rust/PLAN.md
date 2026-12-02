@@ -2450,6 +2450,23 @@ M282 补媒体存储配额：`FileStore` 新增 `file_team_id`，
 一条拒绝用例，155 条通过；fmt 与 clippy 通过。15 个配额目标全部接线；
 已知偏差：组织初始化路径未接，`pg::file_team_id` 未跑 live PG。
 
+M283 补组织默认团队配额：`NitrateCommands` 接 `with_quotes`，
+`initialize_user_in_organization` 在确认未入组织后、建默认团队前检查
+`teams-per-profile`。nitrate 集成新增一条拒绝用例，119 条通过；
+fmt 与 clippy 通过。
+
+M284 补建团队邀请配额前置：`create-team-with-invitations` 先用候选团队
+id 检查 `invitations-per-team` 与 `profiles-per-team`，再写团队，配额
+拒绝不再留下孤儿团队。邀请集成新增一条拒绝用例，33 条通过；fmt 与
+clippy 通过。已知偏差：检查与写入仍非同一事务。
+
+M285 补软配额管理员邮件：`rpc::quotes` 新增 `QuoteReport` 与
+`QuoteNotifier`，软限流时调用；`pg::PgQuoteNotifier` 向 `:admins` 写
+延迟 30 秒、priority 200、max-retries 4、label `quotes-notification` 的
+`sendmail` task，并按 `wrk/submit!` 去重。rpc quotes 7 条、pg quotes
+3 条通过；fmt 与 clippy 通过。已知偏差：正文保留上游 profile-id 行
+末尾的 `}`；task 行未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

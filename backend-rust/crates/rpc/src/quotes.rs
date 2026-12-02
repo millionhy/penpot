@@ -5,9 +5,8 @@
 //! largest `quote`; when no row has a positive value the configured
 //! `PENPOT_QUOTES_<TARGET>` fallback applies, which is unlimited unless
 //! set. The check runs only when the `quotes` flag is on, and
-//! `soft-quotes` downgrades a failure to a warning. Sending the admin
-//! email from `send-notification!` is not ported; the warning carries
-//! the same fields.
+//! `soft-quotes` downgrades a failure to a warning plus the admin mail
+//! of `send-notification!`, when a notifier is wired.
 
 use std::sync::Arc;
 
@@ -198,11 +197,33 @@ pub enum QuoteCheck {
     SoftLimit { quote: i64, total: i64 },
 }
 
+/// The fields `send-notification!` logs and mails to admins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuoteReport {
+    pub target: QuoteTarget,
+    pub profile_id: Uuid,
+    pub team_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+    pub file_id: Option<Uuid>,
+    pub quote: i64,
+    pub total: i64,
+    pub incr: i64,
+}
+
+/// `send-notification!`: queued only under `soft-quotes`.
+#[async_trait]
+pub trait QuoteNotifier: Send + Sync {
+    /// Queue the admin mail. A failure is logged by the checker and does
+    /// not turn a soft limit into a failed command.
+    async fn notify(&self, report: &QuoteReport) -> Result<(), Cause>;
+}
+
 /// Runs `generic-check!` against a [`QuoteStore`].
 pub struct QuoteChecker {
     store: Arc<dyn QuoteStore>,
     soft: bool,
     limits: Vec<(QuoteTarget, i64)>,
+    notifier: Option<Arc<dyn QuoteNotifier>>,
 }
 
 impl QuoteChecker {
@@ -212,6 +233,7 @@ impl QuoteChecker {
             store,
             soft: false,
             limits: Vec::new(),
+            notifier: None,
         }
     }
 
@@ -226,6 +248,13 @@ impl QuoteChecker {
     #[must_use]
     pub fn with_limit(mut self, target: QuoteTarget, limit: i64) -> Self {
         self.limits.push((target, limit));
+        self
+    }
+
+    /// Wire the admin mail of `send-notification!`.
+    #[must_use]
+    pub fn with_notifier(mut self, notifier: Arc<dyn QuoteNotifier>) -> Self {
+        self.notifier = Some(notifier);
         self
     }
 
@@ -271,6 +300,25 @@ impl QuoteChecker {
                     incr = request.incr,
                     "max quote reached"
                 );
+                let report = QuoteReport {
+                    target,
+                    profile_id: request.profile_id,
+                    team_id: request.team_id,
+                    project_id: request.project_id,
+                    file_id: request.file_id,
+                    quote: limit,
+                    total,
+                    incr: request.incr,
+                };
+                if let Some(notifier) = &self.notifier {
+                    if let Err(error) = notifier.notify(&report).await {
+                        tracing::warn!(
+                            target = target.as_str(),
+                            error = ?error,
+                            "quote notification failed"
+                        );
+                    }
+                }
                 return Ok(QuoteCheck::SoftLimit {
                     quote: limit,
                     total,
@@ -346,6 +394,19 @@ mod tests {
 
     fn profile() -> Uuid {
         Uuid::from_u128(7)
+    }
+
+    #[derive(Default)]
+    struct FakeNotifier {
+        reports: Mutex<Vec<QuoteReport>>,
+    }
+
+    #[async_trait]
+    impl QuoteNotifier for FakeNotifier {
+        async fn notify(&self, report: &QuoteReport) -> Result<(), Cause> {
+            self.reports.lock().unwrap().push(*report);
+            Ok(())
+        }
     }
 
     #[tokio::test]
@@ -431,6 +492,53 @@ mod tests {
                 .unwrap(),
             QuoteCheck::SoftLimit { quote: 1, total: 5 }
         );
+    }
+
+    #[tokio::test]
+    async fn soft_quotes_queue_one_admin_notification() {
+        let store = Arc::new(FakeStore::default());
+        *store.limit.lock().unwrap() = Some(1);
+        *store.usage.lock().unwrap() = 5;
+        let notifier = Arc::new(FakeNotifier::default());
+        let checker = QuoteChecker::new(store)
+            .with_soft(true)
+            .with_notifier(notifier.clone());
+        let request = QuoteRequest::new(profile()).with_team(Uuid::from_u128(3));
+
+        assert_eq!(
+            checker
+                .check(QuoteTarget::ProjectsPerTeam, &request)
+                .await
+                .unwrap(),
+            QuoteCheck::SoftLimit { quote: 1, total: 5 }
+        );
+
+        let reports = notifier.reports.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].target, QuoteTarget::ProjectsPerTeam);
+        assert_eq!(reports[0].profile_id, profile());
+        assert_eq!(reports[0].team_id, Some(Uuid::from_u128(3)));
+        assert_eq!(reports[0].quote, 1);
+        assert_eq!(reports[0].total, 5);
+        assert_eq!(reports[0].incr, 1);
+    }
+
+    #[tokio::test]
+    async fn hard_quotes_do_not_queue_a_notification() {
+        let store = Arc::new(FakeStore::default());
+        *store.limit.lock().unwrap() = Some(1);
+        *store.usage.lock().unwrap() = 5;
+        let notifier = Arc::new(FakeNotifier::default());
+        let checker = QuoteChecker::new(store).with_notifier(notifier.clone());
+
+        assert!(checker
+            .check(
+                QuoteTarget::AccessTokensPerProfile,
+                &QuoteRequest::new(profile()),
+            )
+            .await
+            .is_err());
+        assert!(notifier.reports.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

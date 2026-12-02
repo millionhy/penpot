@@ -6,7 +6,7 @@
 //! `NULL`, which the caller reads as "use the configured fallback".
 
 use async_trait::async_trait;
-use rpc::quotes::{QuoteRequest, QuoteScope, QuoteStore, QuoteTarget};
+use rpc::quotes::{QuoteNotifier, QuoteReport, QuoteRequest, QuoteScope, QuoteStore, QuoteTarget};
 
 const SQL_LIMIT_PROFILE: &str = "\
 SELECT MAX(quote) AS quote
@@ -335,11 +335,98 @@ fn missing_scope(target: QuoteTarget, name: &str) -> errors::Cause {
     ]))
 }
 
+/// PostgreSQL-backed admin mail of `soft-quotes`.
+#[derive(Debug, Clone)]
+pub struct PgQuoteNotifier {
+    database: db::Database,
+    admins: Vec<String>,
+    queue: String,
+}
+
+impl PgQuoteNotifier {
+    #[must_use]
+    pub fn new(database: db::Database, admins: Vec<String>, queue: String) -> Self {
+        Self {
+            database,
+            admins,
+            queue,
+        }
+    }
+}
+
+#[async_trait]
+impl QuoteNotifier for PgQuoteNotifier {
+    async fn notify(&self, report: &QuoteReport) -> Result<(), errors::Cause> {
+        let Some(props) = notification_mail(report, &self.admins) else {
+            return Ok(());
+        };
+        let now_ms = system_now_ms();
+        let mut tx = self.database.begin().await?;
+        crate::task::enqueue_quotes_notification(&mut tx, &props, &self.queue, now_ms)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(())
+    }
+}
+
+fn system_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The subject and body of `send-notification!`. Upstream keeps a stray
+/// `}` after the profile id; reproduce it for byte parity.
+fn notification_mail(report: &QuoteReport, admins: &[String]) -> Option<transit::Value> {
+    if admins.is_empty() {
+        return None;
+    }
+    let id = |value: Option<uuid::Uuid>| value.map(|id| id.to_string()).unwrap_or_default();
+    let subject = format!(
+        "[quotes:notification]: max quote reached {}",
+        report.target.as_str()
+    );
+    let body = format!(
+        "- Param: profile-id '{}}}'\n\
+         - Param: team-id '{}'\n\
+         - Param: project-id '{}'\n\
+         - Param: file-id '{}'\n\
+         - Quote ID: '{}'\n\
+         - Max: {}\n\
+         - Total: {} (INCR {})\n",
+        report.profile_id,
+        id(report.team_id),
+        id(report.project_id),
+        id(report.file_id),
+        report.target.as_str(),
+        report.quote,
+        report.total,
+        report.incr
+    );
+    Some(transit::Value::map([
+        (
+            transit::Value::kw("to"),
+            transit::Value::List(
+                admins
+                    .iter()
+                    .map(|admin| transit::Value::str(admin.clone()))
+                    .collect(),
+            ),
+        ),
+        (transit::Value::kw("subject"), transit::Value::str(subject)),
+        (transit::Value::kw("body"), transit::Value::str(body)),
+    ]))
+}
+
 #[cfg(test)]
 mod tests {
-    use rpc::quotes::{QuoteScope, QuoteTarget};
+    use rpc::quotes::{QuoteReport, QuoteScope, QuoteTarget};
+    use uuid::Uuid;
 
-    use super::usage_sql;
+    use super::{notification_mail, usage_sql};
 
     #[test]
     fn every_target_has_a_usage_statement() {
@@ -355,5 +442,33 @@ mod tests {
         assert_eq!(QuoteTarget::ProjectsPerTeam.scope(), QuoteScope::Team);
         assert_eq!(QuoteTarget::FilesPerProject.scope(), QuoteScope::Project);
         assert_eq!(QuoteTarget::CommentsPerFile.scope(), QuoteScope::File);
+    }
+
+    #[test]
+    fn notification_mail_matches_the_clojure_text() {
+        let report = QuoteReport {
+            target: QuoteTarget::CommentsPerFile,
+            profile_id: Uuid::from_u128(1),
+            team_id: Some(Uuid::from_u128(2)),
+            project_id: None,
+            file_id: Some(Uuid::from_u128(3)),
+            quote: 10,
+            total: 12,
+            incr: 1,
+        };
+        let mail = notification_mail(&report, &["admin@example.com".to_owned()]).expect("mail");
+        assert_eq!(
+            mail.get_kw("subject").and_then(transit::Value::as_str),
+            Some("[quotes:notification]: max quote reached comments-per-file")
+        );
+        let body = mail
+            .get_kw("body")
+            .and_then(transit::Value::as_str)
+            .expect("body");
+        assert!(body.contains("- Quote ID: 'comments-per-file'"));
+        assert!(body.contains("- Max: 10"));
+        assert!(body.contains("- Total: 12 (INCR 1)"));
+        assert!(mail.get_kw("to").and_then(transit::Value::items).is_some());
+        assert!(notification_mail(&report, &[]).is_none());
     }
 }

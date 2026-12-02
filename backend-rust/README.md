@@ -1207,6 +1207,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   候选团队 id 检查 `invitations-per-team` 与 `profiles-per-team`，再写
   团队，配额拒绝不再留下孤儿团队。邀请集成 33 条通过。已知偏差：检查
   与写入仍非同一事务。
+- M285 已有：软配额管理员邮件。`rpc::quotes` 的 `QuoteNotifier` 在
+  `soft-quotes` 超限时交给 `pg::PgQuoteNotifier`，向 `:admins` 写一条
+  延迟 30 秒、label `quotes-notification` 的 `sendmail` task，并按
+  `wrk/submit!` 规则去重。rpc quotes 7 条、pg quotes 3 条通过。已知
+  偏差：正文保留上游 profile-id 行末尾的 `}`；未跑 live PG。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

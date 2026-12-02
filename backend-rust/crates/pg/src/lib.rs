@@ -118,7 +118,7 @@ pub use offload::PgFileDataOffload;
 pub use plugins::PgPluginRegistryStore;
 pub use profile::{PgProfileSettingsStore, PgProfileStore, PgSessionCreator, PgSessionRevoker};
 pub use project::PgProjectStore;
-pub use quotes::PgQuoteStore;
+pub use quotes::{PgQuoteNotifier, PgQuoteStore};
 pub use recovery::PgRecoveryStore;
 pub use registration::PgRegistrationStore;
 pub use storage::PgStorageRepository;
