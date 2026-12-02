@@ -2388,19 +2388,275 @@ fn check_token(value: &Value, path: &str, errors: &mut Vec<String>) {
         },
         None => errors.push(format!("{path} has no :name")),
     }
-    match map.get_kw("type") {
-        Some(kind) => match kind.as_keyword() {
-            Some(kind) if TOKEN_TYPES.contains(&kind) => {}
-            Some(_) => errors.push(format!("{path} :type is not a token type")),
-            None => errors.push(format!("{path} :type is not a keyword")),
-        },
-        None => errors.push(format!("{path} has no :type")),
-    }
-    if !map.iter().any(|(key, _)| key.as_keyword() == Some("value")) {
-        errors.push(format!("{path} has no :value"));
+    let token_type = if let Some(kind) = map.get_kw("type") {
+        match kind.as_keyword() {
+            Some(kind) if TOKEN_TYPES.contains(&kind) => Some(kind),
+            Some(_) => {
+                errors.push(format!("{path} :type is not a token type"));
+                None
+            }
+            None => {
+                errors.push(format!("{path} :type is not a keyword"));
+                None
+            }
+        }
+    } else {
+        errors.push(format!("{path} has no :type"));
+        None
+    };
+    match map.get_kw("value") {
+        Some(value) => check_token_value(token_type, value, path, errors),
+        None => errors.push(format!("{path} has no :value")),
     }
     check_optional_string(map, "description", path, errors);
     check_optional_instant(map, "modified-at", path, errors);
+}
+
+/// `ctf/make-token-value-schema`: the value shape follows the token type.
+fn check_token_value(kind: Option<&str>, value: &Value, path: &str, errors: &mut Vec<String>) {
+    match kind {
+        Some("opacity") => check_token_opacity(value, path, errors),
+        Some("font-family") => check_token_font_family(value, path, errors),
+        Some("font-weight") => check_token_text(value, path, "font-weight", errors),
+        Some("font-size") => check_token_numeric(value, path, errors),
+        Some("typography") => check_token_typography(value, path, errors),
+        Some("shadow") => check_token_shadow(value, path, errors),
+        _ => check_token_text(value, path, "value", errors),
+    }
+}
+
+fn check_token_text(value: &Value, path: &str, label: &str, errors: &mut Vec<String>) {
+    match value.as_str() {
+        Some(text) if !text.trim().is_empty() => {}
+        Some(_) => errors.push(format!("{path} :{label} is a blank string")),
+        None => errors.push(format!("{path} :{label} is not a string")),
+    }
+}
+
+fn check_token_numeric(value: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(text) = value.as_str() else {
+        errors.push(format!("{path} :value is not a string"));
+        return;
+    };
+    if text.trim().is_empty() {
+        errors.push(format!("{path} :value is a blank string"));
+    } else if numeric_text(text) && parse_double_text(text).is_none() {
+        errors.push(format!("{path} :value is not a valid number"));
+    }
+}
+
+fn check_token_percent(value: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(text) = value.as_str() else {
+        errors.push(format!("{path} :value is not a string"));
+        return;
+    };
+    if text.trim().is_empty() {
+        errors.push(format!("{path} :value is a blank string"));
+    } else if percent_text(text) && parse_percent_text(text).is_none() {
+        errors.push(format!("{path} :value is not a valid percentage"));
+    }
+}
+
+fn check_token_opacity(value: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(text) = value.as_str() else {
+        errors.push(format!("{path} :value is not a string"));
+        return;
+    };
+    if text.trim().is_empty() {
+        errors.push(format!("{path} :value is a blank string"));
+        return;
+    }
+    // The reference only checks strings it considers numeric, so a
+    // percentage stays for the resolver.
+    if numeric_text(text)
+        && parse_percent_text(text).is_none_or(|number| !(0.0..=1.0).contains(&number))
+    {
+        errors.push(format!("{path} :value is outside the opacity range"));
+    }
+}
+
+fn check_token_font_family(value: &Value, path: &str, errors: &mut Vec<String>) {
+    match value {
+        Value::List(items) => {
+            for (index, item) in items.iter().enumerate() {
+                match item.as_str() {
+                    Some(text) if !text.trim().is_empty() => {}
+                    Some(_) => {
+                        errors.push(format!("{path} :value[{index}] is a blank font family"));
+                    }
+                    None => errors.push(format!("{path} :value[{index}] is not a string")),
+                }
+            }
+        }
+        other => match other.as_str() {
+            Some(text) if token_ref(text) => {}
+            Some(_) => errors.push(format!("{path} :value is not a token reference")),
+            None => errors.push(format!(
+                "{path} :value is neither a font family vector nor a token reference"
+            )),
+        },
+    }
+}
+
+fn check_token_typography(value: &Value, path: &str, errors: &mut Vec<String>) {
+    if let Some(text) = value.as_str() {
+        if text.trim().is_empty() {
+            errors.push(format!("{path} :value is a blank string"));
+        }
+        return;
+    }
+    let Some(map) = value.as_map() else {
+        errors.push(format!("{path} :value is not a typography map"));
+        return;
+    };
+    if map.is_empty() {
+        errors.push(format!("{path} :value is an empty typography map"));
+        return;
+    }
+    if let Some(font_family) = map.get_kw("font-family") {
+        check_token_font_family(font_family, &format!("{path} :font-family"), errors);
+    }
+    if let Some(font_size) = map.get_kw("font-size") {
+        check_token_numeric(font_size, &format!("{path} :font-size"), errors);
+    }
+    if let Some(font_weight) = map.get_kw("font-weight") {
+        check_token_text(
+            font_weight,
+            &format!("{path} :font-weight"),
+            "value",
+            errors,
+        );
+    }
+    if let Some(line_height) = map.get_kw("line-height") {
+        check_token_percent(line_height, &format!("{path} :line-height"), errors);
+    }
+    for key in [
+        "letter-spacing",
+        "paragraph-spacing",
+        "text-decoration",
+        "text-case",
+    ] {
+        if let Some(value) = map.get_kw(key) {
+            check_token_text(value, &format!("{path} :{key}"), "value", errors);
+        }
+    }
+    if map.get_kw("line-height").is_some() && map.get_kw("font-size").is_none() {
+        errors.push(format!(
+            "{path} :line-height requires a :font-size in the typography map"
+        ));
+    }
+}
+
+fn check_token_shadow(value: &Value, path: &str, errors: &mut Vec<String>) {
+    if let Some(text) = value.as_str() {
+        if text.trim().is_empty() {
+            errors.push(format!("{path} :value is a blank string"));
+        }
+        return;
+    }
+    let Value::List(items) = value else {
+        errors.push(format!("{path} :value is not a shadow vector"));
+        return;
+    };
+    if items.is_empty() {
+        errors.push(format!("{path} :value is an empty shadow vector"));
+        return;
+    }
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path} :value[{index}]");
+        let Some(shadow) = item.as_map() else {
+            errors.push(format!("{item_path} is not a shadow map"));
+            continue;
+        };
+        for key in ["offset-x", "offset-y", "color"] {
+            match shadow.get_kw(key) {
+                Some(value) if value.as_str().is_some() => {}
+                Some(_) => errors.push(format!("{item_path} :{key} is not a string")),
+                None => errors.push(format!("{item_path} has no :{key}")),
+            }
+        }
+        for key in ["blur", "spread"] {
+            match shadow.get_kw(key) {
+                Some(value) => match value.as_str() {
+                    Some(text) => {
+                        if parse_double_text(text).is_some_and(|number| number < 0.0) {
+                            errors.push(format!("{item_path} :{key} is negative"));
+                        }
+                    }
+                    None => errors.push(format!("{item_path} :{key} is not a string")),
+                },
+                None => errors.push(format!("{item_path} has no :{key}")),
+            }
+        }
+        if let Some(inset) = shadow.get_kw("inset") {
+            if !matches!(inset, Value::Bool(_)) {
+                errors.push(format!("{item_path} :inset is not a boolean"));
+            }
+        }
+    }
+}
+
+/// A full numeric string, matching `cuerdas.core/numeric?` closely enough
+/// for schema checks: sign, digits or a decimal point, and an optional
+/// exponent. References and formulas stay for the resolver.
+fn numeric_text(text: &str) -> bool {
+    let body = text
+        .strip_prefix('+')
+        .or_else(|| text.strip_prefix('-'))
+        .unwrap_or(text);
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(index) => (&body[..index], Some(&body[index + 1..])),
+        None => (body, None),
+    };
+    if let Some(exponent) = exponent {
+        let exponent = exponent
+            .strip_prefix('+')
+            .or_else(|| exponent.strip_prefix('-'))
+            .unwrap_or(exponent);
+        if exponent.is_empty() || !exponent.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+    }
+    let mut parts = mantissa.split('.');
+    let Some(whole) = parts.next() else {
+        return false;
+    };
+    let fraction = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    let whole_valid = !whole.is_empty() && whole.bytes().all(|byte| byte.is_ascii_digit());
+    let fraction_valid = fraction.is_none_or(|fraction| {
+        !fraction.is_empty() && fraction.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    if whole_valid && fraction_valid {
+        return true;
+    }
+    whole.is_empty()
+        && fraction.is_some_and(|fraction| {
+            !fraction.is_empty() && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn parse_double_text(text: &str) -> Option<f64> {
+    text.parse::<f64>().ok().filter(|number| !number.is_nan())
+}
+
+fn percent_text(text: &str) -> bool {
+    numeric_text(text.trim_end_matches('%'))
+}
+
+fn parse_percent_text(text: &str) -> Option<f64> {
+    match text.strip_suffix('%') {
+        Some(value) => parse_double_text(value).map(|number| number / 100.0),
+        None => parse_double_text(text),
+    }
+}
+
+fn token_ref(text: &str) -> bool {
+    text.strip_prefix('{')
+        .and_then(|text| text.strip_suffix('}'))
+        .is_some_and(valid_token_name)
 }
 
 /// `ctob/schema:token-themes`: an ordered map of theme groups, each holding
@@ -4695,6 +4951,135 @@ mod tests {
             ":type is not a token type",
             "has no :value",
         ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of token value cases")]
+    fn token_values_follow_their_type_schema() {
+        fn library(token: Value) -> Value {
+            let set = Value::map([
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x41))),
+                (Value::kw("name"), Value::str("core/tokens")),
+                (
+                    Value::kw("tokens"),
+                    Value::ordered_map([(Value::str("token.value"), token)]),
+                ),
+            ]);
+            Value::map([
+                (
+                    Value::kw("sets"),
+                    Value::ordered_map([(
+                        Value::str("G-core"),
+                        Value::ordered_map([(Value::str("S-tokens"), set)]),
+                    )]),
+                ),
+                (Value::kw("themes"), Value::ordered_map([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::Set([Value::str("/theme")].into_iter().collect()),
+                ),
+            ])
+        }
+
+        fn token(kind: &str, value: Value) -> Value {
+            Value::map([
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x42))),
+                (Value::kw("name"), Value::str("token.value")),
+                (Value::kw("type"), Value::kw(kind)),
+                (Value::kw("value"), value),
+            ])
+        }
+
+        fn errors_for(token: Value) -> Vec<String> {
+            let mut data = valid_file();
+            set_key(&mut data, "tokens-lib", library(token));
+            validate_file_data(&data)
+        }
+
+        let valid = [
+            token("opacity", Value::str("0.5")),
+            token("font-family", Value::vector([Value::str("sourcesanspro")])),
+            token("font-weight", Value::str("700")),
+            token("font-size", Value::str("16")),
+            token(
+                "typography",
+                Value::map([
+                    (
+                        Value::kw("font-family"),
+                        Value::vector([Value::str("sourcesanspro")]),
+                    ),
+                    (Value::kw("font-size"), Value::str("16")),
+                    (Value::kw("font-weight"), Value::str("700")),
+                    (Value::kw("line-height"), Value::str("120%")),
+                ]),
+            ),
+            token(
+                "shadow",
+                Value::vector([Value::map([
+                    (Value::kw("offset-x"), Value::str("0")),
+                    (Value::kw("offset-y"), Value::str("4")),
+                    (Value::kw("blur"), Value::str("8")),
+                    (Value::kw("spread"), Value::str("0")),
+                    (Value::kw("color"), Value::str("#000000")),
+                    (Value::kw("inset"), Value::Bool(true)),
+                ])]),
+            ),
+        ];
+        for token in valid {
+            let errors = errors_for(token);
+            assert!(
+                !errors.iter().any(|error| error.contains("token.value")),
+                "{errors:?}"
+            );
+        }
+
+        let invalid = [
+            (
+                token("opacity", Value::str("1.5")),
+                "outside the opacity range",
+            ),
+            (
+                token("font-family", Value::vector([Value::str(" ")])),
+                "blank font family",
+            ),
+            (
+                token("font-family", Value::str("sourcesanspro")),
+                "not a token reference",
+            ),
+            (
+                token("font-weight", Value::Integer(700)),
+                "font-weight is not a string",
+            ),
+            (token("typography", Value::map([])), "empty typography map"),
+            (
+                token(
+                    "typography",
+                    Value::map([(Value::kw("line-height"), Value::str("1.2"))]),
+                ),
+                "line-height requires a :font-size",
+            ),
+            (token("shadow", Value::vector([])), "empty shadow vector"),
+            (
+                token(
+                    "shadow",
+                    Value::vector([Value::map([
+                        (Value::kw("offset-x"), Value::str("0")),
+                        (Value::kw("offset-y"), Value::str("4")),
+                        (Value::kw("blur"), Value::str("-1")),
+                        (Value::kw("spread"), Value::str("0")),
+                        (Value::kw("color"), Value::str("#000000")),
+                    ])]),
+                ),
+                "blur is negative",
+            ),
+        ];
+        for (token, needle) in invalid {
+            let errors = errors_for(token);
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
                 "missing {needle}: {errors:?}"

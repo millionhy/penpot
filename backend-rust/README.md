@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M282 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M312 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M312 已有：token value schema。`file_schema::check_token_value` 按
+  token 类型检查 generic、numeric、percent、opacity、font-family、
+  font-weight、typography 与 shadow；复合值补向量/引用/字段与范围
+  校验。已知偏差：不是完整 malli 运行时移植，错误文案未接 i18n。
 - M311 已有：前端异常 mattermost 通知。`MattermostExceptionReporter` 按
   `send-mattermost-notification!` 排版，`ExceptionFanout` 同时驱动 PG 与
   webhook；rlimit 与 audit 共用新的 `mattermost` 模块（转义 + 后台 POST）。

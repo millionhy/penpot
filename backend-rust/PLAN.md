@@ -2570,6 +2570,15 @@ M311 补前端异常的 mattermost 通知：server 新增共享 `mattermost` 模
 webhook，rlimit 通知也改用该模块。server 32 条 + 2 条 ignored 通过；已知
 偏差：webhook 未配置时不发，未跑真实端点。
 
+M312 补 token value schema：`file_schema::check_token_value` 按 token
+类型分派 generic、numeric、percent、opacity、font-family、font-weight、
+typography 与 shadow。文本拒绝空白串；opacity 的 numeric 字符串要求
+0..1；font-family 接受文本向量或 token 引用；typography map 要求
+`:line-height` 伴随 `:font-size`；shadow 向量要求至少一项且
+offset-x/offset-y/blur/spread/color 完整，blur 与 spread 非负。
+rpc lib 404 条通过；fmt 与 clippy 通过。已知偏差：不是完整 malli
+运行时移植，错误文案未接 i18n。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
