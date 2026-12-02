@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M295 已有：订阅保留期接入字体删除。`FontStore::team_subscription` 默认
+  `None`，`PgFontStore` 委托 `PgTeamStore`；`delete-font` 与
+  `delete-font-variant` 由 `FontCommands::with_subscriptions` 控制。fonts
+  集成 25 条通过。至此 Clojure 中 `ldel/get-deletion-delay` 的调用点全部
+  在 Rust 侧有对应实现。已知偏差：未跑 live PG。
 - M294 已有：订阅保留期接入文件快照。`SnapshotCommands::with_subscriptions`
   让 `delete-file-snapshot` 与 `restore-file-snapshot` 的自动备份走
   `FileStore::team_subscription`；server 从文件命令的 flag 透传。files 集成

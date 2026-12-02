@@ -1309,6 +1309,7 @@ fn register_file_commands(
         .with_assets(font_assets)
         .with_public_uri(config.public_uri())
         .with_quotes(quotes)
+        .with_subscriptions(subscriptions)
         .with_font_max_file_size(
             config
                 .i64("font-max-file-size")

@@ -131,6 +131,7 @@ struct Fonts {
     family: Vec<FontVariantRow>,
     font_team: Option<Uuid>,
     upload_ready: bool,
+    subscription: Option<rpc::logical_deletion::TeamSubscription>,
     calls: Mutex<Calls>,
 }
 
@@ -144,6 +145,7 @@ impl Fonts {
             family: vec![font_variant()],
             font_team: None,
             upload_ready: true,
+            subscription: None,
             calls: Mutex::new(Calls::default()),
         }
     }
@@ -292,6 +294,15 @@ impl FontStore for Fonts {
         Ok(self.flags)
     }
 
+    async fn team_subscription(
+        &self,
+        team_id: Uuid,
+    ) -> Result<Option<rpc::logical_deletion::TeamSubscription>, Cause> {
+        Ok((team_id == TEAM)
+            .then(|| self.subscription.clone())
+            .flatten())
+    }
+
     async fn rename_font_family(
         &self,
         team_id: Uuid,
@@ -422,6 +433,7 @@ fn app_with_quotes(
         lockout: None,
     }
     .register(&mut registry);
+    let subscriptions = fonts.subscription.is_some();
     let fonts = Arc::new(fonts);
     let mut commands = FontCommands::new(
         fonts.clone(),
@@ -430,7 +442,8 @@ fn app_with_quotes(
     .with_clock(Arc::new(|| NOW))
     .with_public_uri("http://localhost:3449/")
     .with_font_max_file_size(font_max_file_size)
-    .with_quotes(quotes);
+    .with_quotes(quotes)
+    .with_subscriptions(subscriptions);
     if let Some(assets) = assets {
         commands = commands.with_assets(assets);
     }
@@ -559,6 +572,33 @@ async fn delete_font_stamps_the_configured_delay() {
 }
 
 #[tokio::test]
+async fn delete_font_uses_the_team_plan_retention() {
+    let mut fonts = Fonts::editor();
+    fonts.subscription = Some(rpc::logical_deletion::TeamSubscription {
+        kind: "unlimited".to_owned(),
+        status: "active".to_owned(),
+    });
+    let (router, fonts) = app(fonts);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-font",
+            Some(&cookie()),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("id"), Value::Uuid(FONT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        fonts.calls().font_deletes,
+        vec![(TEAM, FONT, NOW + 30 * 24 * 60 * 60 * 1000)]
+    );
+}
+
+#[tokio::test]
 async fn delete_font_answers_not_found_when_no_variant_is_live() {
     let mut fonts = Fonts::editor();
     fonts.live_font = false;
@@ -582,6 +622,33 @@ async fn delete_font_answers_not_found_when_no_variant_is_live() {
 #[tokio::test]
 async fn delete_font_variant_soft_deletes_the_row() {
     let (router, fonts) = app(Fonts::editor());
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-font-variant",
+            Some(&cookie()),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("id"), Value::Uuid(VARIANT)),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        fonts.calls().variant_deletes,
+        vec![(TEAM, VARIANT, NOW + DELAY)]
+    );
+}
+
+#[tokio::test]
+async fn delete_font_variant_keeps_the_global_delay_for_a_canceled_plan() {
+    let mut fonts = Fonts::editor();
+    fonts.subscription = Some(rpc::logical_deletion::TeamSubscription {
+        kind: "enterprise".to_owned(),
+        status: "canceled".to_owned(),
+    });
+    let (router, fonts) = app(fonts);
     let response = send(
         &router,
         post(

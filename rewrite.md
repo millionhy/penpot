@@ -6031,6 +6031,22 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.390 本轮（2026-12-02，第三百八十九批：backend-rust M295 订阅保留期接入字体删除）
+
+- 目标：`delete-font` 与 `delete-font-variant` 的删除标记改用套餐延迟。
+- 实现：`FontStore` 增加默认返回 `None` 的 `team_subscription(team_id)`；
+  `PgFontStore` 委托 `PgTeamStore` 的同一查询。`FontCommands` 增加
+  `with_subscriptions(bool)`，两个处理器经 `font_delay` 复用
+  `logical_deletion::deletion_delay_ms`。
+- 接线：server 建 `FontCommands` 时传入 `register_file_commands` 的同一
+  `subscriptions` flag。
+- 测试：fonts 集成新增 2 条（unlimited 30 天、canceled 回 7 天），25 条通过；
+  fmt 与 clippy（rpc/pg/server，all targets，`-D warnings`）通过。
+- 已知偏差：未跑 live PG；后台 GC 只按已写入的到期时间清理。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.389 本轮（2026-12-02，第三百八十八批：backend-rust M294 订阅保留期接入文件快照）
 
 - 目标：`restore-file-snapshot` 的自动备份与 `delete-file-snapshot` 的删除标记

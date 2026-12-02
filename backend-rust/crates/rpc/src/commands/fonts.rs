@@ -96,6 +96,16 @@ pub trait FontStore: Send + Sync {
         team_id: Uuid,
     ) -> Result<Option<RoleFlags>, Cause>;
 
+    /// `teams/get-team`'s owner-derived `:subscription`, used by
+    /// `ldel/get-deletion-delay`. The default keeps fakes simple: no plan
+    /// information means the global `deletion-delay`.
+    async fn team_subscription(
+        &self,
+        _team_id: Uuid,
+    ) -> Result<Option<crate::logical_deletion::TeamSubscription>, Cause> {
+        Ok(None)
+    }
+
     /// Rename every variant row of `(team_id, font_id)`. Returns the number
     /// of rows the update touched.
     async fn rename_font_family(
@@ -185,6 +195,9 @@ pub struct FontCommands {
     pub font_max_file_size: usize,
     clock: Clock,
     quotes: Option<Arc<QuoteChecker>>,
+    /// Use the team's plan for `delete-font` and `delete-font-variant`
+    /// retention when the `subscriptions` flag is on.
+    subscriptions: bool,
 }
 
 impl FontCommands {
@@ -198,6 +211,7 @@ impl FontCommands {
             font_max_file_size: 30 * 1024 * 1024,
             clock: Arc::new(system_now_ms),
             quotes: None,
+            subscriptions: false,
         }
     }
 
@@ -205,6 +219,14 @@ impl FontCommands {
     #[must_use]
     pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
         self.quotes = quotes;
+        self
+    }
+
+    /// Query the team's plan for font retention when the `subscriptions`
+    /// flag is on.
+    #[must_use]
+    pub fn with_subscriptions(mut self, subscriptions: bool) -> Self {
+        self.subscriptions = subscriptions;
         self
     }
 
@@ -259,12 +281,14 @@ impl FontCommands {
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
         let deletion_delay_ms = self.deletion_delay_ms;
+        let subscriptions = self.subscriptions;
         registry.register(
             Command::new("delete-font", move |ctx| {
                 delete_font(
                     Arc::clone(&store),
                     Arc::clone(&clock),
                     deletion_delay_ms,
+                    subscriptions,
                     ctx,
                 )
             })
@@ -277,12 +301,14 @@ impl FontCommands {
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
         let deletion_delay_ms = self.deletion_delay_ms;
+        let subscriptions = self.subscriptions;
         registry.register(
             Command::new("delete-font-variant", move |ctx| {
                 delete_font_variant(
                     Arc::clone(&store),
                     Arc::clone(&clock),
                     deletion_delay_ms,
+                    subscriptions,
                     ctx,
                 )
             })
@@ -389,6 +415,7 @@ fn delete_font(
     store: Arc<dyn FontStore>,
     clock: Clock,
     deletion_delay_ms: i64,
+    subscriptions: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -396,7 +423,9 @@ fn delete_font(
         let team_id = required_uuid(&ctx, "team-id")?;
         let font_id = required_uuid(&ctx, "id")?;
         check_edition(store.as_ref(), profile_id, team_id).await?;
-        let deleted_at_ms = clock().saturating_add(deletion_delay_ms);
+        let delay_ms =
+            font_delay(store.as_ref(), team_id, deletion_delay_ms, subscriptions).await?;
+        let deleted_at_ms = clock().saturating_add(delay_ms);
         if !store.delete_font(team_id, font_id, deleted_at_ms).await? {
             return Err(not_found());
         }
@@ -408,6 +437,7 @@ fn delete_font_variant(
     store: Arc<dyn FontStore>,
     clock: Clock,
     deletion_delay_ms: i64,
+    subscriptions: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -415,7 +445,9 @@ fn delete_font_variant(
         let team_id = required_uuid(&ctx, "team-id")?;
         let variant_id = required_uuid(&ctx, "id")?;
         check_edition(store.as_ref(), profile_id, team_id).await?;
-        let deleted_at_ms = clock().saturating_add(deletion_delay_ms);
+        let delay_ms =
+            font_delay(store.as_ref(), team_id, deletion_delay_ms, subscriptions).await?;
+        let deleted_at_ms = clock().saturating_add(delay_ms);
         if !store
             .delete_font_variant(team_id, variant_id, deleted_at_ms)
             .await?
@@ -424,6 +456,24 @@ fn delete_font_variant(
         }
         Ok(CommandResult::empty())
     })
+}
+
+async fn font_delay(
+    store: &dyn FontStore,
+    team_id: Uuid,
+    deletion_delay_ms: i64,
+    subscriptions: bool,
+) -> Result<i64, Cause> {
+    if !subscriptions {
+        return Ok(deletion_delay_ms);
+    }
+    match store.team_subscription(team_id).await? {
+        Some(subscription) => Ok(crate::logical_deletion::deletion_delay_ms(
+            deletion_delay_ms,
+            Some(&subscription),
+        )),
+        None => Ok(deletion_delay_ms),
+    }
 }
 
 fn download_font(

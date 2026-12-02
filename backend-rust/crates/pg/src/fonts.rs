@@ -68,6 +68,13 @@ impl FontStore for PgFontStore {
         self.teams.team_permissions(profile_id, team_id).await
     }
 
+    async fn team_subscription(
+        &self,
+        team_id: Uuid,
+    ) -> Result<Option<rpc::logical_deletion::TeamSubscription>, Cause> {
+        self.teams.team_subscription(team_id).await
+    }
+
     async fn rename_font_family(
         &self,
         team_id: Uuid,
