@@ -40,6 +40,7 @@ pub fn validate_file_data(data: &Value) -> Vec<String> {
     check_colors(map.get_kw("colors"), &mut errors);
     check_typographies(map.get_kw("typographies"), &mut errors);
     check_options(map.get_kw("options"), &mut errors);
+    check_plugin_data(map.get_kw("plugin-data"), &mut errors);
     if let Some(source) = map.get_kw("tokens-source") {
         if source.as_uuid().is_none() {
             errors.push("tokens-source is not a uuid".to_owned());
@@ -384,19 +385,25 @@ fn check_rect(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>)
     }
 }
 
-/// `::gpt/point`: x and y are required numbers.
 fn check_point(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
-    let Some(map) = value.as_map() else {
+    if value.as_map().is_none() {
         errors.push(format!("shape {shape} :points has a non-map entry"));
+        return;
+    }
+    check_point_at(&format!("shape {shape} :points entry"), value, errors);
+}
+
+/// `::gpt/point`: x and y are required numbers.
+fn check_point_at(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(map) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
         return;
     };
     for key in ["x", "y"] {
         match map.get_kw(key) {
             Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-            Some(_) => errors.push(format!(
-                "shape {shape} :points entry :{key} is not a number"
-            )),
-            None => errors.push(format!("shape {shape} :points entry has no :{key}")),
+            Some(_) => errors.push(format!("{label} :{key} is not a number")),
+            None => errors.push(format!("{label} has no :{key}")),
         }
     }
 }
@@ -1024,13 +1031,7 @@ fn check_interaction(label: &str, value: &Value, errors: &mut Vec<String>) {
         errors,
     );
     if let Some(position) = interaction.get_kw("overlay-position") {
-        let Some(position) = position.as_map() else {
-            errors.push(format!("{label} :overlay-position is not a map"));
-            return;
-        };
-        for key in ["x", "y"] {
-            check_number(&format!("{label} :overlay-position"), position, key, errors);
-        }
+        check_point_at(&format!("{label} :overlay-position"), position, errors);
     }
     for key in [
         "preserve-scroll",
@@ -1736,6 +1737,35 @@ fn check_options(options: Option<&Value>, errors: &mut Vec<String>) {
     if let Some(value) = options.get_kw("base-font-size") {
         if value.as_str().is_none() {
             errors.push("options :base-font-size is not a string".to_owned());
+        }
+    }
+}
+
+/// `schema:plugin-data`: keyword plugin ids to string-to-string maps.
+fn check_plugin_data(plugin_data: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(plugin_data) = plugin_data else {
+        return;
+    };
+    let Some(plugin_data) = plugin_data.as_map() else {
+        errors.push("plugin-data is not a map".to_owned());
+        return;
+    };
+    for (key, value) in plugin_data.iter() {
+        let Some(plugin) = key.as_keyword() else {
+            errors.push("plugin-data contains a non-keyword key".to_owned());
+            continue;
+        };
+        let Some(entries) = value.as_map() else {
+            errors.push(format!("plugin-data :{plugin} is not a map"));
+            continue;
+        };
+        for (entry_key, entry_value) in entries.iter() {
+            if entry_key.as_str().is_none() {
+                errors.push(format!("plugin-data :{plugin} contains a non-string key"));
+            }
+            if entry_value.as_str().is_none() {
+                errors.push(format!("plugin-data :{plugin} contains a non-string value"));
+            }
         }
     }
 }
@@ -3205,5 +3235,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn plugin_data_and_overlay_positions_are_checked() {
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "plugin-data",
+            Value::map([
+                (Value::str("not-a-keyword"), Value::map([])),
+                (
+                    Value::kw("my.plugin"),
+                    Value::map([
+                        (Value::Integer(1), Value::str("ok")),
+                        (Value::str("k"), Value::Integer(2)),
+                    ]),
+                ),
+            ]),
+        );
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("non-keyword key")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":my.plugin contains a non-string key")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":my.plugin contains a non-string value")),
+            "{dump}"
+        );
+
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("interactions"),
+                Value::vector([Value::map([
+                    (Value::kw("action-type"), Value::kw("open-overlay")),
+                    (Value::kw("event-type"), Value::kw("click")),
+                    (
+                        Value::kw("overlay-position"),
+                        Value::map([(Value::kw("x"), Value::Double(1.0))]),
+                    ),
+                ])]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":overlay-position has no :y")),
+            "{errors:?}"
+        );
     }
 }

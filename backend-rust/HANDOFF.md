@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.337 为 M242（shape 基础字段必填）；§7.336 为 M241（interaction 必填字段）；§7.335 为 M240（svg 溯源与 viewer 标记）；§7.334 为 M239（枚举取值与可空字段） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M242 已提交 |
+| 最新记录 | §7.338 为 M243（plugin-data 与 overlay 坐标）；§7.337 为 M242（shape 基础字段必填）；§7.336 为 M241（interaction 必填字段）；§7.335 为 M240（svg 溯源与 viewer 标记） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M243 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -332,6 +332,7 @@
 | 阶段 B（M240） | **M240 ✅（2026-12-02）**：svg 溯源与 viewer 标记。`hide-in-viewer` 按布尔校验；`svg-attrs`/`svg-defs`/`svg-transform`/`svg-viewbox` 存在时必须是 map，旧文件的普通 map 形态照旧接受。`file_schema` 29 条、rpc 全量 342 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.335。已知偏差：`plugin-data` 未校验，图形基础字段仍按存在才校验 |
 | 阶段 B（M241） | **M241 ✅（2026-12-02）**：interaction 必填字段。interaction 必须有 `action-type` 与 `event-type`，`open-url` 必须有字符串 `url`；animation 必须有 `animation-type` 与 `easing`，slide 还要求 `way`/`direction`/`offset-effect`，push 要求 `direction`。`file_schema` 30 条、rpc 全量 343 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.336。已知偏差：`plugin-data` 未校验，`overlay-position` 未按 point record 校验 |
 | 阶段 B（M242） | **M242 ✅（2026-12-02）**：shape 基础字段必填。`name` 字符串；几何四键必填（bool/path 允许 nil）；`parent-id`/`frame-id` UUID；`selrect` 为 rect；`points` 为点集合；`transform`/`transform-inverse` 为 a–f 数字矩阵。`file_schema` 33 条、rpc 全量 346 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.337。已知偏差：`plugin-data` 未校验，`overlay-position` 只校验 x/y |
+| 阶段 B（M243） | **M243 ✅（2026-12-02）**：plugin-data 与 overlay 坐标。`plugin-data` 顶层 key 必须是 keyword，值必须是从字符串到字符串的 map；`overlay-position` 复用 `check_point_at`，x/y 都必填。`file_schema` 34 条、rpc 全量 347 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.338。已知偏差：`tokens-lib`/`tokens-status` 结构未校验 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

@@ -1057,6 +1057,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   rect；`points` 为点集合；`transform`/`transform-inverse` 为 a–f
   矩阵。`file_schema` 33 条、rpc 全量 346 条、fmt 与 clippy 通过。
   已知偏差：`plugin-data` 未校验，`overlay-position` 只校验 x/y。
+- M243 已有：plugin-data 与 overlay 坐标。`plugin-data` 的顶层 key
+  必须是 keyword，值必须是从字符串到字符串的 map；interaction 的
+  `overlay-position` 要求 x/y 都必填。`file_schema` 34 条、rpc 全量
+  347 条、fmt 与 clippy 通过。已知偏差：`tokens-lib`/`tokens-status`
+  结构未校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
