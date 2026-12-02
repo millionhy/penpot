@@ -130,6 +130,52 @@ fn check_container(
     }
     if kind == "page" {
         check_page_fields(id, container, errors);
+    } else if kind == "component" {
+        check_component_fields(id, container, errors);
+    }
+}
+
+/// `cty/schema:component`: the component container requires a path and the
+/// main instance references, and may carry variant metadata.
+fn check_component_fields(id: Uuid, component: &Map, errors: &mut Vec<String>) {
+    let label = format!("component {id}");
+    match component.get_kw("path") {
+        Some(path) if path.as_str().is_some() => {}
+        Some(_) => errors.push(format!("{label} :path is not a string")),
+        None => errors.push(format!("{label} has no :path")),
+    }
+    for key in ["main-instance-id", "main-instance-page"] {
+        match component.get_kw(key) {
+            Some(value) if value.as_uuid().is_some() => {}
+            Some(_) => errors.push(format!("{label} :{key} is not a uuid")),
+            None => errors.push(format!("{label} has no :{key}")),
+        }
+    }
+    check_uuid(&label, component, "variant-id", errors);
+    if let Some(properties) = component.get_kw("variant-properties") {
+        let Some(items) = properties.items() else {
+            errors.push(format!("{label} :variant-properties is not a vector"));
+            return;
+        };
+        for (index, property) in items.into_iter().enumerate() {
+            let property_label = format!("{label} :variant-properties[{index}]");
+            let Some(property) = property.as_map() else {
+                errors.push(format!("{property_label} is not a map"));
+                continue;
+            };
+            for key in ["name", "value"] {
+                match property.get_kw(key) {
+                    Some(value) => match value.as_str() {
+                        Some(value) if value.chars().count() <= 60 => {}
+                        Some(_) => {
+                            errors.push(format!("{property_label} :{key} is longer than 60"));
+                        }
+                        None => errors.push(format!("{property_label} :{key} is not a string")),
+                    },
+                    None => errors.push(format!("{property_label} has no :{key}")),
+                }
+            }
+        }
     }
 }
 
@@ -2592,6 +2638,44 @@ mod tests {
     #[test]
     fn a_well_formed_file_passes() {
         assert!(validate_file_data(&valid_file()).is_empty());
+    }
+
+    #[test]
+    fn component_containers_need_path_and_main_instance() {
+        let mut data = valid_file();
+        let id = Uuid::from_u128(0x51);
+        set_key(
+            &mut data,
+            "components",
+            Value::map([(
+                Value::Uuid(id),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(id)),
+                    (Value::kw("name"), Value::str("Button")),
+                    (Value::kw("type"), Value::kw("component")),
+                    (
+                        Value::kw("variant-properties"),
+                        Value::vector([Value::map([
+                            (Value::kw("name"), Value::str("Size")),
+                            (Value::kw("value"), Value::str("x".repeat(61))),
+                        ])]),
+                    ),
+                ]),
+            )]),
+        );
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        for needle in [
+            "has no :path",
+            "has no :main-instance-id",
+            "has no :main-instance-page",
+            ":value is longer than 60",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {dump}"
+            );
+        }
     }
 
     #[test]

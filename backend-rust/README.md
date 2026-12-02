@@ -1107,6 +1107,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `:themes` 必须是 ordered map，sets 组树的组节点同样要 ordered；
   遍历时收集 token set 的 `:id`，重复即报错。rpc lib 356 条与全量
   集成测试通过。
+- M253 已有：component 容器字段。组件必须有字符串 `path`、UUID
+  `main-instance-id` 与 `main-instance-page`；`variant-id` 可选 UUID，
+  `variant-properties` 每项 `name`/`value` 为不超过 60 的字符串。
+  rpc lib 357 条通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

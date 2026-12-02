@@ -2264,6 +2264,12 @@ token set 的 `:id`，重复即报错。rpc lib 356 条与全量集成测试通�
 fmt 与 clippy 通过。已知偏差：完整 malli `schema:data` 仍未逐项
 移植；普通 map 形态按 Clojure schema 拒绝。
 
+M253 补 component 容器字段：组件必须有字符串 `:path`、UUID
+`:main-instance-id` 与 `:main-instance-page`；`:variant-id` 可选 UUID，
+`:variant-properties` 可选向量且每项 `:name`/`:value` 为不超过 60 的
+字符串。rpc lib 357 条通过，fmt 与 clippy 通过。已知偏差：组件
+`:objects` 仍按 schema 可选；无真实组件文件语料。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
