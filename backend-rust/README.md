@@ -1021,6 +1021,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `grow-type` 与 `proportion` 补类型校验。`file_schema` 21 条、rpc 全量
   334 条、fmt 与 clippy 通过。已知偏差：`layout-*` 属性未校验，
   interaction 未按 action-type 做闭集检查。
+- M237 已有：布局属性 schema。`check_layout_attrs` 校验 flex/grid
+  布局、方向、换行、间距与内边距类型、justify/align 枚举与 grid
+  方向；`check_layout_gap`/`check_layout_box` 校验非负 gap、必填
+  p1–p4 与可选 m1–m4；`check_grid_tracks` 校验四种轨道类型与非负
+  value；`check_grid_cells` 校验单元格 id、行列整数、对齐枚举与
+  shapes UUID。`file_schema` 23 条、rpc 全量 336 条、fmt 与 clippy
+  通过。已知偏差：图形专属字段未逐项移植，布局属性未做跨字段检查。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

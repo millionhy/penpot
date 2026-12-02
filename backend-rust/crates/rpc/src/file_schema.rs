@@ -734,6 +734,7 @@ fn check_shape_generic(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>)
     if let Some(tokens) = shape.get_kw("applied-tokens") {
         check_applied_tokens(&format!("{label} :applied-tokens"), tokens, errors);
     }
+    check_layout_attrs(id, shape, errors);
 }
 
 #[derive(Clone, Copy)]
@@ -936,6 +937,204 @@ fn check_optional_number(label: &str, map: &transit::Map, key: &str, errors: &mu
         Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
         Some(_) => errors.push(format!("{label} :{key} is not a number")),
         None => {}
+    }
+}
+
+const LAYOUT_TYPES: [&str; 2] = ["flex", "grid"];
+const FLEX_DIRECTIONS: [&str; 4] = ["row", "row-reverse", "column", "column-reverse"];
+const GAP_TYPES: [&str; 2] = ["simple", "multiple"];
+const WRAP_TYPES: [&str; 2] = ["wrap", "nowrap"];
+const JUSTIFY_CONTENT: [&str; 7] = [
+    "start",
+    "center",
+    "end",
+    "space-between",
+    "space-around",
+    "space-evenly",
+    "stretch",
+];
+const ALIGN_CONTENT: [&str; 7] = [
+    "start",
+    "end",
+    "center",
+    "space-between",
+    "space-around",
+    "space-evenly",
+    "stretch",
+];
+const ALIGN_ITEMS: [&str; 4] = ["start", "end", "center", "stretch"];
+const GRID_DIRECTIONS: [&str; 2] = ["row", "column"];
+const GRID_TRACK_TYPES: [&str; 4] = ["percent", "flex", "auto", "fixed"];
+const GRID_POSITIONS: [&str; 3] = ["auto", "manual", "area"];
+const GRID_SELF: [&str; 5] = ["auto", "start", "center", "end", "stretch"];
+
+/// `schema:layout-attrs` and `schema:layout-child-attrs`.
+fn check_layout_attrs(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    let label = format!("shape {id}");
+    check_one_of(&label, shape, "layout", &LAYOUT_TYPES, errors);
+    check_one_of(&label, shape, "layout-flex-dir", &FLEX_DIRECTIONS, errors);
+    check_one_of(&label, shape, "layout-gap-type", &GAP_TYPES, errors);
+    check_one_of(&label, shape, "layout-wrap-type", &WRAP_TYPES, errors);
+    check_one_of(&label, shape, "layout-padding-type", &GAP_TYPES, errors);
+    check_one_of(
+        &label,
+        shape,
+        "layout-justify-content",
+        &JUSTIFY_CONTENT,
+        errors,
+    );
+    check_one_of(&label, shape, "layout-justify-items", &ALIGN_ITEMS, errors);
+    check_one_of(
+        &label,
+        shape,
+        "layout-align-content",
+        &ALIGN_CONTENT,
+        errors,
+    );
+    check_one_of(&label, shape, "layout-align-items", &ALIGN_ITEMS, errors);
+    check_one_of(&label, shape, "layout-grid-dir", &GRID_DIRECTIONS, errors);
+    if let Some(gap) = shape.get_kw("layout-gap") {
+        check_layout_gap(&format!("{label} :layout-gap"), gap, errors);
+    }
+    if let Some(padding) = shape.get_kw("layout-padding") {
+        check_layout_box(
+            &format!("{label} :layout-padding"),
+            padding,
+            "p",
+            true,
+            errors,
+        );
+    }
+    if let Some(margin) = shape.get_kw("layout-item-margin") {
+        check_layout_box(
+            &format!("{label} :layout-item-margin"),
+            margin,
+            "m",
+            false,
+            errors,
+        );
+    }
+    check_one_of(&label, shape, "layout-item-margin-type", &GAP_TYPES, errors);
+    for key in [
+        "layout-item-max-h",
+        "layout-item-min-h",
+        "layout-item-max-w",
+        "layout-item-min-w",
+    ] {
+        check_non_negative(&label, shape, key, errors);
+    }
+    check_bool(&label, shape, "layout-item-absolute", errors);
+    check_number(&label, shape, "layout-item-z-index", errors);
+    if let Some(tracks) = shape.get_kw("layout-grid-rows") {
+        check_grid_tracks(&format!("{label} :layout-grid-rows"), tracks, errors);
+    }
+    if let Some(tracks) = shape.get_kw("layout-grid-columns") {
+        check_grid_tracks(&format!("{label} :layout-grid-columns"), tracks, errors);
+    }
+    if let Some(cells) = shape.get_kw("layout-grid-cells") {
+        check_grid_cells(&format!("{label} :layout-grid-cells"), cells, errors);
+    }
+}
+
+fn check_layout_gap(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(gap) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    for key in ["row-gap", "column-gap"] {
+        check_non_negative(label, gap, key, errors);
+    }
+}
+
+fn check_layout_box(
+    label: &str,
+    value: &Value,
+    prefix: &str,
+    required: bool,
+    errors: &mut Vec<String>,
+) {
+    let Some(map) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    for index in 1..=4 {
+        let key = format!("{prefix}{index}");
+        if map.get_kw(&key).is_none() {
+            if required {
+                errors.push(format!("{label} has no :{key}"));
+            }
+            continue;
+        }
+        check_non_negative(label, map, &key, errors);
+    }
+}
+
+fn check_grid_tracks(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(items) = value.items() else {
+        errors.push(format!("{label} is not a collection"));
+        return;
+    };
+    for (index, item) in items.iter().enumerate() {
+        let item_label = format!("{label}[{index}]");
+        let Some(track) = item.as_map() else {
+            errors.push(format!("{item_label} is not a map"));
+            continue;
+        };
+        check_one_of(&item_label, track, "type", &GRID_TRACK_TYPES, errors);
+        if let Some(size) = track.get_kw("value") {
+            if !size.is_nil() {
+                check_non_negative(&item_label, track, "value", errors);
+            }
+        }
+    }
+}
+
+fn check_grid_cells(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(cells) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    for (key, cell) in cells.iter() {
+        let Some(id) = key.as_uuid() else {
+            errors.push(format!("{label} has a non-uuid key"));
+            continue;
+        };
+        let cell_label = format!("{label} {id}");
+        let Some(cell) = cell.as_map() else {
+            errors.push(format!("{cell_label} is not a map"));
+            continue;
+        };
+        match cell.get_kw("id").and_then(Value::as_uuid) {
+            Some(value_id) if value_id == id => {}
+            Some(_) => errors.push(format!("{cell_label} has a different :id")),
+            None => errors.push(format!("{cell_label} has no uuid :id")),
+        }
+        if let Some(name) = cell.get_kw("area-name") {
+            if name.as_str().is_none() {
+                errors.push(format!("{cell_label} :area-name is not a string"));
+            }
+        }
+        for key in ["row", "row-span", "column", "column-span"] {
+            if cell.get_kw(key).and_then(Value::as_i64).is_none() {
+                errors.push(format!("{cell_label} has no integer :{key}"));
+            }
+        }
+        check_one_of(&cell_label, cell, "position", &GRID_POSITIONS, errors);
+        check_one_of(&cell_label, cell, "align-self", &GRID_SELF, errors);
+        check_one_of(&cell_label, cell, "justify-self", &GRID_SELF, errors);
+        match cell.get_kw("shapes") {
+            Some(shapes) => match shapes.items() {
+                Some(items) => {
+                    for shape in items {
+                        if shape.as_uuid().is_none() {
+                            errors.push(format!("{cell_label} :shapes has a non-uuid entry"));
+                        }
+                    }
+                }
+                None => errors.push(format!("{cell_label} :shapes is not a collection")),
+            },
+            None => errors.push(format!("{cell_label} has no :shapes")),
+        }
     }
 }
 
@@ -2220,6 +2419,109 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains(":proportion is not a number")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn layout_attrs_and_boxes_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("layout"), Value::kw("flex")),
+            (
+                Value::kw("layout-gap"),
+                Value::map([(Value::kw("row-gap"), Value::Integer(-1))]),
+            ),
+            (
+                Value::kw("layout-padding"),
+                Value::map([
+                    (Value::kw("p1"), Value::Integer(1)),
+                    (Value::kw("p2"), Value::Integer(2)),
+                ]),
+            ),
+            (
+                Value::kw("layout-grid-rows"),
+                Value::vector([Value::map([
+                    (Value::kw("type"), Value::kw("percent")),
+                    (Value::kw("value"), Value::Integer(-2)),
+                ])]),
+            ),
+            (Value::kw("layout-align-items"), Value::kw("bad")),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":layout-gap :row-gap is not a non-negative")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":layout-padding has no :p3")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":layout-grid-rows[0] :value is not a non-negative")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":layout-align-items has unknown value :bad")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn grid_cells_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let cell = Uuid::from_u128(30);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("layout"), Value::kw("grid")),
+            (
+                Value::kw("layout-grid-cells"),
+                Value::map([(
+                    Value::Uuid(cell),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(31))),
+                        (Value::kw("row"), Value::str("1")),
+                        (Value::kw("shapes"), Value::vector([Value::str("nope")])),
+                    ]),
+                )]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("has a different :id")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("has no integer :row")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":shapes has a non-uuid entry")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("has no integer :column-span")),
             "{dump}"
         );
     }

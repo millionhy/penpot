@@ -2148,6 +2148,14 @@ M236 补网格/导出/交互 schema：`check_grid` 校验三种网格、display�
 334 条、fmt 与 clippy 通过。已知偏差：`layout-*` 布局属性未校验，
 interaction 未按 action-type 做闭集检查。
 
+M237 补布局属性 schema：`check_layout_attrs` 校验 flex/grid 布局、
+方向、换行、间距与内边距类型、justify/align 枚举与 grid 方向；
+`check_layout_gap`/`check_layout_box` 校验非负 gap、必填 p1–p4 与
+可选 m1–m4；`check_grid_tracks` 校验四种轨道类型与非负 value；
+`check_grid_cells` 校验单元格 id、行列整数、对齐枚举与 shapes UUID。
+`file_schema` 23 条、rpc 全量 336 条、fmt 与 clippy 通过。已知偏差：
+图形专属字段未逐项移植，布局属性未做跨字段一致性检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
