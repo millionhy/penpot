@@ -319,7 +319,7 @@ pub trait NitrateClient: Send + Sync {
         &self,
         organization_id: Uuid,
         team_id: Uuid,
-    ) -> Result<(), Cause>;
+    ) -> Result<Option<Value>, Cause>;
 
     /// POST `api/organizations/<org>/add-user`.
     async fn add_profile_to_organization(
@@ -3401,20 +3401,19 @@ fn add_team_to_organization(
             }
         }
 
-        client
+        let team = client
             .set_team_organization(organization_id, team_id)
             .await?;
 
         if let Some(notifier) = notifier {
+            let team =
+                team.unwrap_or_else(|| Value::map([(Value::kw("id"), Value::Uuid(team_id))]));
             notifier
                 .publish(
                     team_id,
                     notify::message([
                         (Value::kw("type"), Value::kw("team-organization-change")),
-                        (
-                            Value::kw("team"),
-                            Value::map([(Value::kw("id"), Value::Uuid(team_id))]),
-                        ),
+                        (Value::kw("team"), team),
                         (
                             Value::kw("notification"),
                             Value::str("dashboard.team-belong-organization"),
@@ -4358,17 +4357,21 @@ impl NitrateClient for NitrateHttpClient {
         &self,
         organization_id: Uuid,
         team_id: Uuid,
-    ) -> Result<(), Cause> {
+    ) -> Result<Option<Value>, Cause> {
         let document = serde_json::json!({
             "teamId": team_id.to_string(),
             "isYourPenpot": false,
         });
-        self.post(
-            &format!("api/organizations/{organization_id}/add-team"),
-            None,
-            document.to_string(),
-        )
-        .await
+        let body = self
+            .post_fetch(
+                &format!("api/organizations/{organization_id}/add-team"),
+                None,
+                document.to_string(),
+            )
+            .await?;
+        Ok(body
+            .and_then(|body| decode_json(&body))
+            .map(|body| json_to_value(&body)))
     }
 
     async fn add_profile_to_organization(
@@ -5040,6 +5043,27 @@ fn kebab_case(name: &str) -> String {
         }
     }
     out
+}
+
+/// Nitrate answers with JSON camelCase keys; notifications use the same
+/// kebab-case keyword shape as the Clojure handlers.
+fn json_to_value(value: &Json) -> Value {
+    match value {
+        Json::Null => Value::Nil,
+        Json::Bool(value) => Value::Bool(*value),
+        Json::Number(number) => match number.as_i64() {
+            Some(value) => Value::Integer(value),
+            None => Value::Double(number.as_f64().unwrap_or_default()),
+        },
+        Json::String(value) => {
+            Uuid::parse_str(value).map_or_else(|_| Value::str(value.clone()), Value::Uuid)
+        }
+        Json::Array(items) => Value::List(items.iter().map(json_to_value).collect()),
+        Json::Object(map) => Value::map(
+            map.iter()
+                .map(|(key, value)| (Value::kw(kebab_case(key)), json_to_value(value))),
+        ),
+    }
 }
 
 /// `Ok(None)` when the key is absent or null, `Ok(Some(days))` for an
@@ -6342,11 +6366,24 @@ mod tests {
     async fn set_team_organization_posts_the_team() {
         let organization_id = Uuid::from_u128(0x45);
         let team_id = Uuid::from_u128(0x46);
-        let transport = FakeTransport::new(vec![response(200, r#"{"id":"x"}"#)]);
-        client(Arc::clone(&transport))
+        let transport = FakeTransport::new(vec![response(
+            200,
+            r#"{"id":"00000000-0000-0000-0000-000000000046",
+                "organization":{"name":"Acme","logoId":null}}"#,
+        )]);
+        let team = client(Arc::clone(&transport))
             .set_team_organization(organization_id, team_id)
             .await
-            .expect("added");
+            .expect("added")
+            .expect("team");
+        let team = team.as_map().expect("team map");
+        assert_eq!(team.get_kw("id"), Some(&Value::Uuid(Uuid::from_u128(0x46))));
+        let organization = team
+            .get_kw("organization")
+            .and_then(Value::as_map)
+            .expect("organization");
+        assert_eq!(organization.get_kw("name"), Some(&Value::str("Acme")));
+        assert_eq!(organization.get_kw("logo-id"), Some(&Value::Nil));
 
         let requests = transport.requests();
         assert_eq!(requests[0].method, "POST");

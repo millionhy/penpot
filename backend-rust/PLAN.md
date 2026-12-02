@@ -2758,6 +2758,12 @@ team-organization-change。移出带组织名与 team-no-longer-belong 通知，
 通过；fmt 与 clippy（rpc）通过。已知偏差：加入通知只带 team.id，
 参考实现透传 Nitrate 返回的完整团队；未跑真实 Nitrate/Redis。
 
+M339 把 Nitrate 的 add-team 回包带进通知：set_team_organization 改为
+回 Option<Value>，真实客户端用 post_fetch 读 body，并把 camelCase 键
+转成 kebab-case 关键字、UUID 字符串转 Uuid；命令缺 body 时仍回退
+team.id。rpc nitrate 119 条、rpc lib 347 条通过；fmt 与 clippy 通过。
+已知偏差：未按 logo-id 合成 custom-photo；未跑真实 Nitrate。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

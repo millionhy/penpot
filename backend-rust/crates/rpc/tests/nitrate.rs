@@ -90,6 +90,7 @@ struct Client {
     sso_team_calls: Mutex<Vec<Uuid>>,
     team_org: Option<TeamOrganization>,
     set_team_calls: Mutex<Vec<(Uuid, Uuid)>>,
+    set_team_response: Mutex<Option<Value>>,
     add_profile_calls: Mutex<Vec<(Uuid, Uuid, Uuid)>>,
     added_membership: Option<OrganizationMembership>,
     memberships_by_profile: Vec<(Uuid, OrganizationMembership)>,
@@ -335,7 +336,7 @@ impl NitrateClient for Client {
         &self,
         organization_id: Uuid,
         team_id: Uuid,
-    ) -> Result<(), Cause> {
+    ) -> Result<Option<Value>, Cause> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
@@ -343,7 +344,12 @@ impl NitrateClient for Client {
             .lock()
             .expect("set team calls")
             .push((organization_id, team_id));
-        Ok(())
+        Ok(self
+            .set_team_response
+            .lock()
+            .expect("set team response")
+            .clone()
+            .or_else(|| Some(Value::map([(Value::kw("id"), Value::Uuid(team_id))]))))
     }
 
     async fn add_profile_to_organization(
@@ -4320,6 +4326,13 @@ async fn add_team_attaches_it_and_prepares_new_members() {
         ),
         vec![(JOINING_MEMBER, organization_membership(false))],
     );
+    *client.set_team_response.lock().expect("set team response") = Some(Value::map([
+        (Value::kw("id"), Value::Uuid(MOVED_TEAM)),
+        (
+            Value::kw("organization"),
+            Value::map([(Value::kw("name"), Value::str("Target"))]),
+        ),
+    ]));
     let writes = Arc::new(OrganizationWrites::default());
     let notifier = Arc::new(RecordingNotifier::default());
     let router = add_team_router_quoted(
@@ -4369,6 +4382,11 @@ async fn add_team_attaches_it_and_prepares_new_members() {
         .and_then(Value::as_map)
         .expect("team");
     assert_eq!(team.get_kw("id"), Some(&Value::Uuid(MOVED_TEAM)));
+    let organization = team
+        .get_kw("organization")
+        .and_then(Value::as_map)
+        .expect("organization");
+    assert_eq!(organization.get_kw("name"), Some(&Value::str("Target")));
 }
 
 #[derive(Default)]
