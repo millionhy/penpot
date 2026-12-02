@@ -878,6 +878,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `file-validation`/`soft-file-validation`、`skip-validate`，并补
   文件版本上限。`file_validation` 18 条、rpc 全量、pg 单测通过。
   已知偏差：实例上下文、组件引用解析、外部库与 schema 校验未接。
+- M215 已有：组件上下文校验。按 `main-top`/`copy-nested` 等上下文
+  检查根与嵌套规则，解析同文件活组件页与已删组件 objects 的
+  `shape-ref`，补 ref 头部、component-id/file、缺失 swap-slot、
+  变体容器/变体组件与 main-inside-main。`file_validation` 27 条、
+  rpc 单测、pg 单测通过。已知偏差：外部库引用按不可判定跳过，
+  `file-schema-validation` 与通用审计中间件未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

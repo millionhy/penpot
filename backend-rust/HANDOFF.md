@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.309 为 M214（update-file 引用完整性校验）；§7.308 为 M212–M213（文件迁移收口） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M214 已提交 |
+| 最新记录 | §7.310 为 M215（组件上下文校验）；§7.309 为 M214（update-file 引用完整性校验） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M215 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -297,6 +297,7 @@
 | 阶段 B（M211） | **M211 ✅（2026-12-02）**：组件引用修复迁移。新增 `update-all-shapes` 深度遍历；`0019` 补 near-match swap-slot，`0020` 回写 component-id/file 并迭代到稳定，`0022` 先归一 component-root false 再重跑两者。`file_migrations` 99 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.307。已实现 84/86 条迁移，剩 2 条 |
 | 阶段 B（M212–M213） | **M212–M213 ✅（2026-12-02）**：文件迁移收口。`0010` 沿实例头与同文件组件引用链解析 swap-slot，失败时删除；`0009` 只处理带 `shape-ref` 的文本复制件，按文本、属性和结构差异补 touched。`file_migrations` 102 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.308。已实现 86/86 条迁移；已知偏差：`0010` 的外部库引用仍按未解析处理 |
 | 阶段 B（M214） | **M214 ✅（2026-12-02）**：`update-file` 引用完整性校验。新增 `rpc::file_validation`，按变更批次检查受影响页面与组件的几何、父子链、frame、swap-slot、文本 touched、组件 objects 与自引用；命令接 `file-validation`/`soft-file-validation` 与 `skip-validate`，并补文件版本上限检查。`file_validation` 18 条、rpc 全量、pg 单测、fmt 与 clippy 通过；记录见 `rewrite.md` §7.309。已知偏差：实例上下文、组件引用解析、外部库与 schema 校验未接 |
+| 阶段 B（M215） | **M215 ✅（2026-12-02）**：组件上下文校验。按 `main-top`/`copy-nested` 等上下文检查根与嵌套规则，解析同文件活组件页与已删组件 objects 的 `shape-ref`，补 ref 头部、component-id/file、缺失 swap-slot、变体容器/变体组件与 main-inside-main。`file_validation` 27 条、rpc 单测、pg 单测、fmt 与 clippy 通过；记录见 `rewrite.md` §7.310。已知偏差：外部库引用按不可判定跳过，`file-schema-validation` 与通用审计中间件未接 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

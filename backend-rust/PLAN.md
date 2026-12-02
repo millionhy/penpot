@@ -1986,7 +1986,13 @@ subcopy head 补 near-match swap-slot，`0020` 回写 component-id/file
 与自引用；命令接 `file-validation`/`soft-file-validation` 与
 `skip-validate`，并补文件版本上限检查。`file_validation` 18 条、
 rpc 全量、pg 单测、fmt 与 clippy 通过。已知偏差：实例上下文、
-组件引用解析、外部库与 schema 校验尚未接入。
+组件引用解析、外部库与 schema 校验尚未接入。M215 补同文件组件
+上下文：按 `main-top`/`copy-nested` 等上下文检查根与嵌套规则，
+解析活组件页与已删组件 objects 的 `shape-ref`，补 ref 头部一致性、
+component-id/file 一致性、缺失 swap-slot、变体容器/变体组件与
+main-inside-main。`file_validation` 27 条、rpc 单测、pg 单测、
+fmt 与 clippy 通过。已知偏差：外部库引用按不可判定跳过，
+`file-schema-validation` 与通用审计中间件未接。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
