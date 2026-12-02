@@ -672,14 +672,14 @@ fn check_default_grids(id: Uuid, value: Option<&Value>, errors: &mut Vec<String>
             None => errors.push(format!("{label} has no :color")),
         }
         if key == "square" {
-            check_safe_number(&label, params, "size", errors);
+            check_optional_safe_number(&label, params, "size", errors);
             check_min(&label, params, "size", 0.01, errors);
         } else {
             check_one_of(&label, params, "type", &GRID_ALIGNMENTS, errors);
-            check_safe_number(&label, params, "size", errors);
+            check_optional_safe_number(&label, params, "size", errors);
             check_min(&label, params, "size", 1.0, errors);
             for key in ["margin", "item-length", "gutter"] {
-                check_safe_number(&label, params, key, errors);
+                check_optional_safe_number(&label, params, key, errors);
             }
         }
     }
@@ -1311,12 +1311,12 @@ fn check_grid(label: &str, value: &Value, errors: &mut Vec<String>) {
     }
     let square = grid.get_kw("type").and_then(Value::as_keyword) == Some("square");
     if square {
-        check_safe_number(&params_label, params, "size", errors);
+        check_optional_safe_number(&params_label, params, "size", errors);
         check_min(&params_label, params, "size", 0.01, errors);
         return;
     }
     check_one_of(&params_label, params, "type", &GRID_ALIGNMENTS, errors);
-    check_safe_number(&params_label, params, "size", errors);
+    check_optional_safe_number(&params_label, params, "size", errors);
     check_min(&params_label, params, "size", 1.0, errors);
     for key in ["margin", "item-length", "gutter"] {
         check_optional_safe_number(&params_label, params, key, errors);
@@ -5234,6 +5234,70 @@ mod tests {
                 "missing {needle}: {errors:?}"
             );
         }
+    }
+
+    #[test]
+    fn nil_grid_sizes_are_allowed() {
+        let color = || {
+            Value::map([
+                (Value::kw("color"), Value::str("#ffffff")),
+                (Value::kw("opacity"), Value::Double(0.4)),
+            ])
+        };
+        let grid = Value::map([
+            (Value::kw("type"), Value::kw("square")),
+            (Value::kw("display"), Value::Bool(true)),
+            (
+                Value::kw("params"),
+                Value::map([
+                    (Value::kw("size"), Value::Nil),
+                    (Value::kw("color"), color()),
+                ]),
+            ),
+        ]);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("shapes"), Value::vector([])),
+            (Value::kw("grids"), Value::vector([grid])),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains(":grids")),
+            "{errors:?}"
+        );
+
+        let page = Uuid::from_u128(1);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("name"), Value::str("Page 1")),
+                    (Value::kw("objects"), Value::map([])),
+                    (
+                        Value::kw("default-grids"),
+                        Value::map([(
+                            Value::kw("column"),
+                            Value::map([
+                                (Value::kw("type"), Value::kw("stretch")),
+                                (Value::kw("size"), Value::Nil),
+                                (Value::kw("margin"), Value::Nil),
+                                (Value::kw("color"), color()),
+                            ]),
+                        )]),
+                    ),
+                ]),
+            )]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains(":default-grids")),
+            "{errors:?}"
+        );
     }
 
     #[test]

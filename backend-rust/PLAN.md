@@ -2365,6 +2365,11 @@ M269 补库颜色闭集：`check_colors` 对每个库颜色调用 `check_closed`
 只允许 id/name/path/opacity/modified-at/plugin-data 与三种颜色来源。
 颜色用例增加未知键断言。rpc lib 366 条通过，fmt 与 clippy 通过。
 
+M270 补网格 nil 尺寸：`check_grid` 与 `check_default_grids` 的 size
+改用 `check_optional_safe_number`，default-grids 的间距字段同样允许
+nil；`check_min` 继续跳过 nil。新增一条用例覆盖 shape grid 与页面
+默认网格。rpc lib 367 条通过，fmt 与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
