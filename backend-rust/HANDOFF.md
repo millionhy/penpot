@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.360 为 M265（shape plugin-data）；§7.359 为 M264（token 集合字段收紧）；§7.358 为 M263（token-set tokens 有序 map）；§7.357 为 M262（shadow/export/blur 口径） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M265 已提交 |
+| 最新记录 | §7.361 为 M266（shape touched 集合）；§7.360 为 M265（shape plugin-data）；§7.359 为 M264（token 集合字段收紧）；§7.358 为 M263（token-set tokens 有序 map） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M266 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -355,6 +355,7 @@
 | 阶段 B（M263） | **M263 ✅（2026-12-02）**：token-set tokens 有序 map。`check_token_set` 要求 `:tokens` 是 ordered map，普通 map 直接报错；两处夹具改用 ordered map 并新增拒绝断言。rpc lib 362 条通过；记录见 `rewrite.md` §7.358。`:value` 是 `::sm/any`，只要求键存在 |
 | 阶段 B（M264） | **M264 ✅（2026-12-02）**：token 集合字段收紧。active-themes、theme sets 与 tokens-status 的两个 id 集合只接受 set/ordered-set；vector 被拒，非字符串与非 uuid 条目仍逐项报错。rpc lib 364 条通过；记录见 `rewrite.md` §7.359。已知偏差：active-themes 不校验主题路径是否存在 |
 | 阶段 B（M265） | **M265 ✅（2026-12-02）**：shape plugin-data。`check_plugin_data` 接受标签；顶层、页面/组件容器、库颜色与每个 shape 都校验 plugin-data 的形状与 string→string 条目。rpc lib 364 条通过；记录见 `rewrite.md` §7.360 |
+| 阶段 B（M266） | **M266 ✅（2026-12-02）**：shape touched 集合。`:touched` 只接受 set/ordered-set 的关键字集合，vector 被拒；nil 仍表示未设置。rpc lib 364 条通过；记录见 `rewrite.md` §7.361 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

@@ -1146,6 +1146,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   非字符串与非 uuid 条目仍逐项报错。
 - M265 已有：shape plugin-data。顶层、页面/组件容器、库颜色与每个
   shape 都校验 plugin-data 的 keyword 键与 string→string 条目。
+- M266 已有：shape touched 集合。`:touched` 只接受 set/ordered-set
+  的关键字集合，vector 被拒；nil 仍表示未设置。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -2346,6 +2346,11 @@ M265 补 shape plugin-data：`check_plugin_data` 改为接受标签，顶层、
 shape id 前缀。新增 shape 非 map 与嵌套非字符串值两条断言。rpc lib
 364 条通过，fmt 与 clippy 通过。
 
+M266 补 shape touched 集合：`check_shape_touched` 只接受
+set/ordered-set，nil 仍放行；vector 报 `is not a set`，非关键字条目
+继续逐项报错。夹具改成 set 并新增 vector 被拒断言。rpc lib 364 条
+通过，fmt 与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

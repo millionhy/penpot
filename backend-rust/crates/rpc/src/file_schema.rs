@@ -389,13 +389,13 @@ fn check_shape_refs(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
 fn check_shape_touched(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
     if let Some(value) = shape.get_kw("touched") {
         if !value.is_nil() {
-            match value.items() {
-                Some(items) => {
+            match value {
+                Value::Set(items) | Value::OrderedSet(items) => {
                     if items.iter().any(|item| item.as_keyword().is_none()) {
                         errors.push(format!("shape {id} :touched has a non-keyword entry"));
                     }
                 }
-                None => errors.push(format!("shape {id} :touched is not a collection")),
+                _ => errors.push(format!("shape {id} :touched is not a set")),
             }
         }
     }
@@ -5174,7 +5174,10 @@ mod tests {
             (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
             (Value::kw("type"), Value::kw("rect")),
             (Value::kw("page-id"), Value::str("nope")),
-            (Value::kw("touched"), Value::vector([Value::Integer(1)])),
+            (
+                Value::kw("touched"),
+                Value::Set([Value::Integer(1)].into_iter().collect()),
+            ),
         ]);
         let data = file_with_shape(bad);
         let errors = validate_file_data(&data);
@@ -5184,5 +5187,18 @@ mod tests {
                 "missing {needle}: {errors:?}"
             );
         }
+
+        let vector_touched = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("touched"), Value::vector([Value::kw("geometry")])),
+        ]);
+        let errors = validate_file_data(&file_with_shape(vector_touched));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":touched is not a set")),
+            "{errors:?}"
+        );
     }
 }
