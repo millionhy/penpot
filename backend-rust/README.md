@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M318 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M319 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M319 已有：token change schema。`changes::validate_change` 覆盖
+  set-tokens-lib、token/集合/主题的 set、tokens-status、两类集合路径移动、
+  rename-token-set-group、base-font-size 与 tokens-source；检查 token 名、
+  20 类 type、UUID 集合与路径向量。已补合法表与 23 个错误分支；changes
+  75 条、rpc lib 405 条通过。已知偏差：tokens-lib 只查外形，尚未接
+  RPC 入口。
 - M318 已有：component 与 typography change schema。
   `changes::validate_change` 覆盖组件的 add/mod/del/restore/purge 与排版
   的 add/mod/del；检查主实例引用、60 字符 variant 属性、point delta 与

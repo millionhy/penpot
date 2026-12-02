@@ -168,6 +168,32 @@ pub fn validate_change(change: &Value) -> Vec<String> {
         "add-typography" => check_typography_change(map, "add-typography", &mut errors),
         "mod-typography" => check_typography_change(map, "mod-typography", &mut errors),
         "del-typography" => check_required_uuid(map, "id", "del-typography", &mut errors),
+        "set-tokens-lib" => check_set_tokens_lib(map, &mut errors),
+        "set-token" => check_set_token(map, &mut errors),
+        "set-token-set" => check_set_token_set(map, &mut errors),
+        "set-token-theme" => check_set_token_theme(map, &mut errors),
+        "set-tokens-status" => {
+            check_uuid_collection(map, "theme-ids", "set-tokens-status", &mut errors);
+            check_uuid_collection(map, "set-ids", "set-tokens-status", &mut errors);
+        }
+        "rename-token-set-group" => {
+            check_string_collection(map, "set-group-path", "rename-token-set-group", &mut errors);
+            check_required_string(
+                map,
+                "set-group-fname",
+                "rename-token-set-group",
+                &mut errors,
+            );
+        }
+        "move-token-set" => check_move_token_set(map, "move-token-set", &mut errors),
+        "move-token-set-group" => check_move_token_set(map, "move-token-set-group", &mut errors),
+        "set-base-font-size" => {
+            check_required_string(map, "base-font-size", "set-base-font-size", &mut errors);
+        }
+        "set-tokens-source" => {
+            check_required_uuid(map, "file-id", "set-tokens-source", &mut errors);
+            check_maybe_uuid(map, "library-id", "set-tokens-source", &mut errors);
+        }
         _ => {}
     }
     errors
@@ -697,6 +723,155 @@ fn check_typography_change(change: &Map, label: &str, errors: &mut Vec<String>) 
     }
 }
 
+fn check_set_tokens_lib(change: &Map, errors: &mut Vec<String>) {
+    match change.get_kw("tokens-lib") {
+        None => errors.push("set-tokens-lib has no :tokens-lib".to_owned()),
+        Some(value) if value.is_nil() => {}
+        Some(Value::Tagged { tag, .. }) if tag.starts_with("penpot/tokens-lib") => {}
+        Some(Value::Map(_) | Value::OrderedMap(_)) => {}
+        Some(_) => {
+            errors.push("set-tokens-lib :tokens-lib is not a tokens library or nil".to_owned());
+        }
+    }
+}
+
+fn check_set_token(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "set-id", "set-token", errors);
+    check_required_uuid(change, "token-id", "set-token", errors);
+    match change.get_kw("attrs") {
+        None => errors.push("set-token has no :attrs".to_owned()),
+        Some(value) if value.is_nil() => {}
+        Some(value) => check_token_attrs(value, "set-token :attrs", errors),
+    }
+}
+
+fn check_token_attrs(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let Some(token) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_required_uuid(token, "id", label, errors);
+    match token.get_kw("name") {
+        Some(value) if value.as_str().is_some_and(valid_token_name) => {}
+        Some(_) => errors.push(format!("{label} :name is not a token name")),
+        None => errors.push(format!("{label} has no :name")),
+    }
+    match token.get_kw("type") {
+        Some(value) if value.as_keyword().is_some_and(is_token_type) => {}
+        Some(_) => errors.push(format!("{label} :type is not a token type")),
+        None => errors.push(format!("{label} has no :type")),
+    }
+    if token.get_kw("value").is_none() {
+        errors.push(format!("{label} has no :value"));
+    }
+    check_optional_string(token, "description", label, errors);
+    check_optional_instant(token, "modified-at", label, errors);
+}
+
+fn is_token_type(kind: &str) -> bool {
+    matches!(
+        kind,
+        "boolean"
+            | "border-radius"
+            | "color"
+            | "dimensions"
+            | "font-family"
+            | "font-size"
+            | "font-weight"
+            | "letter-spacing"
+            | "number"
+            | "opacity"
+            | "other"
+            | "rotation"
+            | "shadow"
+            | "sizing"
+            | "spacing"
+            | "string"
+            | "stroke-width"
+            | "text-case"
+            | "text-decoration"
+            | "typography"
+    )
+}
+
+fn check_set_token_set(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "set-token-set", errors);
+    match change.get_kw("attrs") {
+        None => errors.push("set-token-set has no :attrs".to_owned()),
+        Some(value) if value.is_nil() => {}
+        Some(value) => check_token_set_attrs(value, "set-token-set :attrs", errors),
+    }
+}
+
+fn check_token_set_attrs(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let Some(token_set) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_required_uuid(token_set, "id", label, errors);
+    check_required_string(token_set, "name", label, errors);
+    check_optional_string(token_set, "description", label, errors);
+    check_optional_instant(token_set, "modified-at", label, errors);
+    if let Some(tokens) = token_set.get_kw("tokens") {
+        let Some(tokens) = tokens.as_map() else {
+            errors.push(format!("{label} :tokens is not a map"));
+            return;
+        };
+        for (key, token) in tokens.iter() {
+            let Some(name) = key.as_str() else {
+                errors.push(format!("{label} :tokens has a non-string key"));
+                continue;
+            };
+            check_token_attrs(token, &format!("{label} :tokens[{name}]"), errors);
+        }
+    }
+}
+
+fn check_set_token_theme(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "set-token-theme", errors);
+    match change.get_kw("attrs") {
+        None => errors.push("set-token-theme has no :attrs".to_owned()),
+        Some(value) if value.is_nil() => {}
+        Some(value) => check_token_theme_attrs(value, "set-token-theme :attrs", errors),
+    }
+}
+
+fn check_token_theme_attrs(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let Some(theme) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_required_uuid(theme, "id", label, errors);
+    check_required_string(theme, "name", label, errors);
+    check_optional_string(theme, "group", label, errors);
+    check_optional_string(theme, "description", label, errors);
+    check_optional_bool(theme, "is-source", label, errors);
+    check_optional_string(theme, "external-id", label, errors);
+    check_optional_instant(theme, "modified-at", label, errors);
+    if let Some(sets) = theme.get_kw("sets") {
+        let Some(items) = sets.items() else {
+            errors.push(format!("{label} :sets is not a set of strings"));
+            return;
+        };
+        if items.iter().any(|item| item.as_str().is_none()) {
+            errors.push(format!("{label} :sets holds a non-string"));
+        }
+    }
+}
+
+fn check_move_token_set(change: &Map, label: &str, errors: &mut Vec<String>) {
+    check_string_collection(change, "from-path", label, errors);
+    check_string_collection(change, "to-path", label, errors);
+    match change.get_kw("before-path") {
+        None => errors.push(format!("{label} has no :before-path")),
+        Some(value) if value.is_nil() => {}
+        Some(value) => {
+            check_string_collection_value(value, &format!("{label} :before-path"), errors);
+        }
+    }
+    check_maybe_bool(change, "before-group", label, errors);
+}
+
 fn check_required_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
     match map.get_kw(key) {
         Some(value) if value.as_uuid().is_some() => {}
@@ -926,6 +1101,31 @@ fn check_uuid_collection(map: &Map, key: &str, label: &str, errors: &mut Vec<Str
                 errors.push(format!("{label} :{key} holds a non-uuid"));
             }
         }
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_string_collection(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) => check_string_collection_value(value, &format!("{label} :{key}"), errors),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_string_collection_value(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let Some(items) = value.items() else {
+        errors.push(format!("{label} is not a vector of strings"));
+        return;
+    };
+    if items.iter().any(|item| item.as_str().is_none()) {
+        errors.push(format!("{label} holds a non-string"));
+    }
+}
+
+fn check_maybe_bool(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.is_nil() || matches!(value, Value::Bool(_)) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a boolean or nil")),
         None => errors.push(format!("{label} has no :{key}")),
     }
 }
@@ -5091,6 +5291,388 @@ mod tests {
             (
                 Value::map([(kw("type"), kw("del-typography"))]),
                 "del-typography has no :id",
+            ),
+        ];
+
+        for (change, expected) in cases {
+            let errors = validate_change(&change);
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of legal change cases")]
+    fn validate_change_accepts_the_token_change_schemas() {
+        let token = || {
+            Value::map([
+                (kw("id"), Value::Uuid(THREAD)),
+                (kw("name"), Value::str("color.primary")),
+                (kw("type"), kw("color")),
+                (kw("value"), Value::str("#3366ff")),
+            ])
+        };
+        let changes = [
+            Value::map([
+                (kw("type"), kw("set-tokens-lib")),
+                (kw("tokens-lib"), Value::Nil),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-tokens-lib")),
+                (
+                    kw("tokens-lib"),
+                    Value::map([(kw("sets"), Value::Map(Map::new()))]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-token")),
+                (kw("set-id"), Value::Uuid(P1)),
+                (kw("token-id"), Value::Uuid(THREAD)),
+                (kw("attrs"), token()),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-token")),
+                (kw("set-id"), Value::Uuid(P1)),
+                (kw("token-id"), Value::Uuid(THREAD)),
+                (kw("attrs"), Value::Nil),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-token-set")),
+                (kw("id"), Value::Uuid(P1)),
+                (
+                    kw("attrs"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(P1)),
+                        (kw("name"), Value::str("Core")),
+                        (
+                            kw("tokens"),
+                            Value::map([(Value::str("color.primary"), token())]),
+                        ),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-token-theme")),
+                (kw("id"), Value::Uuid(P2)),
+                (
+                    kw("attrs"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(P2)),
+                        (kw("name"), Value::str("Dark")),
+                        (kw("is-source"), Value::Bool(true)),
+                        (
+                            kw("sets"),
+                            Value::Set(transit::Set::from_iter([Value::str("Core")])),
+                        ),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-tokens-status")),
+                (
+                    kw("theme-ids"),
+                    Value::Set(transit::Set::from_iter([Value::Uuid(P2)])),
+                ),
+                (
+                    kw("set-ids"),
+                    Value::Set(transit::Set::from_iter([Value::Uuid(P1)])),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("rename-token-set-group")),
+                (kw("set-group-path"), Value::Array(vec![Value::str("core")])),
+                (kw("set-group-fname"), Value::str("Core")),
+            ]),
+            Value::map([
+                (kw("type"), kw("move-token-set")),
+                (kw("from-path"), Value::Array(vec![Value::str("core")])),
+                (kw("to-path"), Value::Array(vec![Value::str("base")])),
+                (kw("before-path"), Value::Nil),
+                (kw("before-group"), Value::Nil),
+            ]),
+            Value::map([
+                (kw("type"), kw("move-token-set-group")),
+                (kw("from-path"), Value::Array(vec![Value::str("core")])),
+                (kw("to-path"), Value::Array(vec![Value::str("base")])),
+                (
+                    kw("before-path"),
+                    Value::Array(vec![Value::str("base"), Value::str("other")]),
+                ),
+                (kw("before-group"), Value::Bool(false)),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-base-font-size")),
+                (kw("base-font-size"), Value::str("16")),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-tokens-source")),
+                (kw("file-id"), Value::Uuid(FILE)),
+                (kw("library-id"), Value::Nil),
+            ]),
+        ];
+
+        for change in changes {
+            assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of malformed change cases")]
+    fn validate_change_reports_malformed_token_shapes() {
+        let cases = [
+            (
+                Value::map([(kw("type"), kw("set-tokens-lib"))]),
+                "set-tokens-lib has no :tokens-lib",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-tokens-lib")),
+                    (kw("tokens-lib"), Value::str("nope")),
+                ]),
+                "set-tokens-lib :tokens-lib is not a tokens library or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token")),
+                    (kw("token-id"), Value::Uuid(THREAD)),
+                    (kw("attrs"), Value::Nil),
+                ]),
+                "set-token has no :set-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token")),
+                    (kw("set-id"), Value::Uuid(P1)),
+                    (kw("token-id"), Value::Uuid(THREAD)),
+                    (kw("attrs"), Value::str("nope")),
+                ]),
+                "set-token :attrs is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token")),
+                    (kw("set-id"), Value::Uuid(P1)),
+                    (kw("token-id"), Value::Uuid(THREAD)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(THREAD)),
+                            (kw("name"), Value::str("$bad")),
+                            (kw("type"), kw("color")),
+                            (kw("value"), Value::str("#3366ff")),
+                        ]),
+                    ),
+                ]),
+                "set-token :attrs :name is not a token name",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token")),
+                    (kw("set-id"), Value::Uuid(P1)),
+                    (kw("token-id"), Value::Uuid(THREAD)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(THREAD)),
+                            (kw("name"), Value::str("color.primary")),
+                            (kw("type"), kw("explode")),
+                            (kw("value"), Value::str("#3366ff")),
+                        ]),
+                    ),
+                ]),
+                "set-token :attrs :type is not a token type",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token")),
+                    (kw("set-id"), Value::Uuid(P1)),
+                    (kw("token-id"), Value::Uuid(THREAD)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(THREAD)),
+                            (kw("name"), Value::str("color.primary")),
+                            (kw("type"), kw("color")),
+                        ]),
+                    ),
+                ]),
+                "set-token :attrs has no :value",
+            ),
+            (
+                Value::map([(kw("type"), kw("set-token-set")), (kw("attrs"), Value::Nil)]),
+                "set-token-set has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-set")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (kw("attrs"), Value::map([(kw("id"), Value::Uuid(P1))])),
+                ]),
+                "set-token-set :attrs has no :name",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-set")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(P1)),
+                            (kw("name"), Value::str("Core")),
+                            (kw("tokens"), Value::str("nope")),
+                        ]),
+                    ),
+                ]),
+                "set-token-set :attrs :tokens is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-set")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(P1)),
+                            (kw("name"), Value::str("Core")),
+                            (
+                                kw("tokens"),
+                                Value::map([(Value::str("color.primary"), Value::str("nope"))]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                ":tokens[color.primary] is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-theme")),
+                    (kw("id"), Value::Uuid(P2)),
+                    (kw("attrs"), Value::map([(kw("id"), Value::Uuid(P2))])),
+                ]),
+                "set-token-theme :attrs has no :name",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-theme")),
+                    (kw("id"), Value::Uuid(P2)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(P2)),
+                            (kw("name"), Value::str("Dark")),
+                            (
+                                kw("sets"),
+                                Value::Set(transit::Set::from_iter([Value::Uuid(P1)])),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "set-token-theme :attrs :sets holds a non-string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-theme")),
+                    (kw("id"), Value::Uuid(P2)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(P2)),
+                            (kw("name"), Value::str("Dark")),
+                            (kw("is-source"), Value::str("yes")),
+                        ]),
+                    ),
+                ]),
+                "set-token-theme :attrs :is-source is not a boolean",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-tokens-status")),
+                    (kw("theme-ids"), Value::str("nope")),
+                    (
+                        kw("set-ids"),
+                        Value::Set(transit::Set::from_iter([Value::Uuid(P1)])),
+                    ),
+                ]),
+                "set-tokens-status :theme-ids is not a vector of uuids",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-tokens-status")),
+                    (
+                        kw("theme-ids"),
+                        Value::Set(transit::Set::from_iter([Value::Uuid(P2)])),
+                    ),
+                    (
+                        kw("set-ids"),
+                        Value::Set(transit::Set::from_iter([Value::str("nope")])),
+                    ),
+                ]),
+                "set-tokens-status :set-ids holds a non-uuid",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("rename-token-set-group")),
+                    (kw("set-group-fname"), Value::str("Core")),
+                ]),
+                "rename-token-set-group has no :set-group-path",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("rename-token-set-group")),
+                    (kw("set-group-path"), Value::Array(vec![Value::str("core")])),
+                    (kw("set-group-fname"), Value::Integer(1)),
+                ]),
+                "rename-token-set-group :set-group-fname is not a string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("move-token-set")),
+                    (kw("to-path"), Value::Array(vec![Value::str("base")])),
+                    (kw("before-path"), Value::Nil),
+                    (kw("before-group"), Value::Nil),
+                ]),
+                "move-token-set has no :from-path",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("move-token-set")),
+                    (kw("from-path"), Value::Array(vec![Value::str("core")])),
+                    (kw("to-path"), Value::Array(vec![Value::str("base")])),
+                    (kw("before-path"), Value::str("nope")),
+                    (kw("before-group"), Value::Nil),
+                ]),
+                "move-token-set :before-path is not a vector of strings",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("move-token-set-group")),
+                    (kw("from-path"), Value::Array(vec![Value::str("core")])),
+                    (kw("to-path"), Value::Array(vec![Value::str("base")])),
+                    (kw("before-path"), Value::Nil),
+                    (kw("before-group"), Value::str("yes")),
+                ]),
+                "move-token-set-group :before-group is not a boolean or nil",
+            ),
+            (
+                Value::map([(kw("type"), kw("set-base-font-size"))]),
+                "set-base-font-size has no :base-font-size",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-tokens-source")),
+                    (kw("library-id"), Value::Nil),
+                ]),
+                "set-tokens-source has no :file-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-tokens-source")),
+                    (kw("file-id"), Value::Uuid(FILE)),
+                    (kw("library-id"), Value::str("nope")),
+                ]),
+                "set-tokens-source :library-id is not a uuid or nil",
             ),
         ];
 

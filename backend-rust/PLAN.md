@@ -2624,6 +2624,14 @@ skip-undelete?；排版要求十个字体字符串与可空 path。新增合法�
 错误分支；changes 73 条、rpc lib 405 条通过；fmt 与 clippy 通过。已知
 偏差：尚未接 RPC 入口。
 
+M319 补 token 变更 schema：`changes::validate_change` 增加 set-tokens-lib、
+set-token、set-token-set、set-token-theme、set-tokens-status、两个集合
+路径移动、rename-token-set-group、set-base-font-size 与 set-tokens-source。
+token attrs 检查 id、token 名、20 类 type 与 value；集合与主题检查 id/
+name 及其 map/set 成员；来源检查 file-id 与可空 library-id。新增合法表与
+23 个错误分支；changes 75 条、rpc lib 405 条通过；fmt 与 clippy 通过。
+已知偏差：tokens-lib 只查外形，尚未接 RPC 入口。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
