@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M210 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.306），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（其余迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M211 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.307），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（其余迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6030,6 +6030,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 - 提交：本批提交（见 `git log -1`）。
 
 ---
+
+### 7.307 本轮（2026-12-02，第三百零六批：backend-rust M211 组件引用修复迁移）
+
+- 目标：把同文件引用解析接到组件复制修复，补齐 `0019`、`0020`、
+  `0022`。
+- 新增 `ctf/update-all-shapes` 等价遍历：页面从零 id 根、组件从
+  `main-instance-id` 起深度优先，替换每个返回新值的图形。
+- 新增 `0019-fix-missing-swap-slots`：subcopy head 的 shape-ref 不在
+  参照父级的 children 里时，用 near match（同下标）补 swap-slot。
+- 新增 `0020-sync-component-id-with-near-main`：subcopy head 无
+  swap-slot 时，按参照图形的 component-id/component-file 回写，最多
+  迭代 21 轮。
+- 新增 `0022-normalize-component-root-and-resync`：先把显式
+  `component-root false` 归一为缺省，再依次跑 0019 与 0020。
+- 测试：`file_migrations` 99 条通过（新增 3 条）；`rpc` 全量通过；
+  fmt 与 clippy 通过。
+- 已实现 84/86 条迁移，剩 2 条（`0009`、`0010`）。
+- 已知偏差：外部库引用仍未解析；遍历遇缺失根时跳过该容器，而不是像
+  参考实现那样放弃整次迁移。
+- 提交：本批提交（见 `git log -1`）。
 
 ### 7.306 本轮（2026-12-02，第三百零五批：backend-rust M210 swap-slot 参照迁移）
 
