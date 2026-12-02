@@ -197,6 +197,26 @@ const SQL_DELETE_ALL_ORGANIZATION_INVITATIONS: &str = "DELETE FROM team_invitati
   WHERE ti.org_id = $1 \
      OR ti.team_id = ANY($2)";
 
+/// `sql:get-profile-emails-by-ids`.
+const SQL_PROFILE_EMAILS_BY_IDS: &str = "SELECT email \
+   FROM profile \
+  WHERE id = ANY($1) \
+    AND deleted_at IS NULL";
+
+/// `sql:exists-non-member-organization-team-invitations`.
+const SQL_EXISTS_NON_MEMBER_TEAM_INVITATIONS: &str = "SELECT EXISTS ( \
+            SELECT 1 \
+              FROM team_invitation \
+             WHERE team_id = ANY($1) \
+               AND email_to <> ALL($2) \
+         ) AS non_member";
+
+/// `sql:delete-non-member-organization-team-invitations`.
+const SQL_DELETE_NON_MEMBER_TEAM_INVITATIONS: &str = "DELETE FROM team_invitation \
+  WHERE team_id = ANY($1) \
+    AND email_to <> ALL($2) \
+ RETURNING email_to";
+
 #[async_trait]
 impl NitrateInvitationStore for crate::PgTeamStore {
     async fn organization_invitations(
@@ -252,6 +272,56 @@ impl NitrateInvitationStore for crate::PgTeamStore {
             .execute(self.database().pool())
             .await
             .map_err(db::map_sqlx)?;
+        Ok(())
+    }
+
+    async fn profile_emails(&self, member_ids: &[Uuid]) -> Result<Vec<String>, Cause> {
+        let rows = sqlx::query(SQL_PROFILE_EMAILS_BY_IDS)
+            .bind(member_ids)
+            .fetch_all(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| row.try_get("email").map_err(db::map_sqlx))
+            .collect()
+    }
+
+    async fn exists_non_member_team_invitations(
+        &self,
+        team_ids: &[Uuid],
+        member_emails: &[String],
+    ) -> Result<bool, Cause> {
+        let row = sqlx::query(SQL_EXISTS_NON_MEMBER_TEAM_INVITATIONS)
+            .bind(team_ids)
+            .bind(member_emails)
+            .fetch_one(self.database().pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.try_get("non_member").map_err(db::map_sqlx)
+    }
+
+    async fn delete_non_member_team_invitations(
+        &self,
+        team_ids: &[Uuid],
+        member_ids: &[Uuid],
+    ) -> Result<(), Cause> {
+        let mut tx = self.database().begin().await?;
+        let rows = sqlx::query(SQL_PROFILE_EMAILS_BY_IDS)
+            .bind(member_ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let member_emails: Vec<String> = rows
+            .into_iter()
+            .map(|row| row.try_get("email").map_err(db::map_sqlx))
+            .collect::<Result<_, _>>()?;
+        sqlx::query(SQL_DELETE_NON_MEMBER_TEAM_INVITATIONS)
+            .bind(team_ids)
+            .bind(&member_emails)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
         Ok(())
     }
 }

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use pg::{PgNitrateProfiles, PgSessionStore, PgTeamStore};
 use rpc::commands::nitrate::{
-    NewOrganizationInvitation, NitrateOrganizationInviteStore, NitrateOrganizationStore,
-    NitrateProfileStore, NitrateTeamStore, SsoSessionStore,
+    NewOrganizationInvitation, NitrateInvitationStore, NitrateOrganizationInviteStore,
+    NitrateOrganizationStore, NitrateProfileStore, NitrateTeamStore, SsoSessionStore,
 };
 use rpc::commands::teams::TeamStore;
 use transit::Value;
@@ -370,6 +370,89 @@ async fn team_invitation_emails_skip_expired_rows() {
         .execute(database.pool())
         .await
         .expect("cleanup profile");
+}
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn non_member_team_invitations_use_live_profile_emails() {
+    let database = database();
+    let teams = PgTeamStore::new(database.clone());
+    let owner = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let member_email = format!("rust-nitrate-member-{member}@example.com");
+    for (id, email) in [
+        (owner, format!("rust-nitrate-owner-{owner}@example.com")),
+        (member, member_email.clone()),
+    ] {
+        sqlx::query(
+            "INSERT INTO profile (id, email, fullname, password, is_active) \
+             VALUES ($1, $2, 'Nitrate', '!', true)",
+        )
+        .bind(id)
+        .bind(email)
+        .execute(database.pool())
+        .await
+        .expect("insert profile");
+    }
+    let created = teams
+        .create_team(owner, "Non-members", &[], false, 1_700_000_000_000)
+        .await
+        .expect("create team");
+    for email in [member_email.as_str(), "external@example.com"] {
+        sqlx::query(
+            "INSERT INTO team_invitation (team_id, email_to, role, valid_until) \
+             VALUES ($1, $2, 'editor', now() + interval '1 hour')",
+        )
+        .bind(created.id)
+        .bind(email)
+        .execute(database.pool())
+        .await
+        .expect("insert invitation");
+    }
+
+    assert_eq!(
+        teams
+            .profile_emails(&[member])
+            .await
+            .expect("member emails"),
+        vec![member_email.clone()]
+    );
+    assert!(teams
+        .exists_non_member_team_invitations(&[created.id], std::slice::from_ref(&member_email))
+        .await
+        .expect("exists"));
+    assert!(teams
+        .exists_non_member_team_invitations(&[created.id], &[])
+        .await
+        .expect("empty member set"));
+
+    teams
+        .delete_non_member_team_invitations(&[created.id], &[member])
+        .await
+        .expect("delete non-members");
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT email_to FROM team_invitation WHERE team_id = $1 ORDER BY email_to",
+    )
+    .bind(created.id)
+    .fetch_all(database.pool())
+    .await
+    .expect("remaining invitations");
+    assert_eq!(remaining, std::slice::from_ref(&member_email));
+    assert!(!teams
+        .exists_non_member_team_invitations(&[created.id], std::slice::from_ref(&member_email))
+        .await
+        .expect("exists after delete"));
+
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(created.id)
+        .execute(database.pool())
+        .await
+        .expect("cleanup team");
+    sqlx::query("DELETE FROM profile WHERE id = ANY($1)")
+        .bind(&[owner, member][..])
+        .execute(database.pool())
+        .await
+        .expect("cleanup profiles");
 }
 
 #[tokio::test]

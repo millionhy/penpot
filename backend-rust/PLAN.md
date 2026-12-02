@@ -2467,6 +2467,15 @@ M285 补软配额管理员邮件：`rpc::quotes` 新增 `QuoteReport` 与
 3 条通过；fmt 与 clippy 通过。已知偏差：正文保留上游 profile-id 行
 末尾的 `}`；task 行未跑 live PG。
 
+M286 补最后两条 Nitrate 管理命令：
+`exists-organization-team-invitations-for-non-members` 与
+`delete-organization-team-invitations-for-non-members`。两条都收
+`team-ids`/`member-ids` UUID 向量；先读未删除 profile 的邮箱，再用
+`team_id = ANY(...) AND email_to <> ALL(...)` 判断或删除。delete
+在单事务内重读邮箱并执行删除。rpc nitrate 122 条通过；pg live 新增
+1 条 `#[ignore]`；fmt 与 clippy 通过。至此 S1 清单的 186 个唯一
+RPC 命令名全部在 Rust 注册。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
