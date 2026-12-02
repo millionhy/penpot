@@ -239,6 +239,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         deletion_delay,
         Arc::clone(&bus),
         Arc::clone(&profile_media),
+        quotes.clone(),
     );
     register_invitation_commands(
         &mut registry,
@@ -936,6 +937,7 @@ fn register_team_commands(
     deletion_delay: std::time::Duration,
     bus: Arc<dyn ws::RedisBus>,
     media: Arc<dyn ProfileMediaStore>,
+    quotes: Option<Arc<QuoteChecker>>,
 ) {
     TeamCommands::new(
         Arc::new(PgTeamStore::new(database.clone())),
@@ -944,6 +946,7 @@ fn register_team_commands(
     )
     .with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE)
     .with_notifier(Arc::new(ws_runtime::BusNotifier::new(bus)))
+    .with_quotes(quotes)
     .register(registry);
 }
 

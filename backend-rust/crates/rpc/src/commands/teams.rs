@@ -7,10 +7,12 @@
 //! issuance. M93 adds `update-team-photo`; the avatar goes through the same
 //! `profile` bucket writer as `update-profile-photo`.
 //!
-//! The organization/Nitrate branches, quotes, broadcasts and audit events are
-//! not ported. Permission failures follow the Clojure commands: object reads
+//! The organization/Nitrate branches, broadcasts and audit events are not
+//! ported. Permission failures follow the Clojure commands: object reads
 //! answer `not-found`, while member and invitation writes use the command's
 //! specific validation code.
+//!
+//! M276 wires the `teams-per-profile` quote into `create-team`.
 //!
 //! M63 adds `get-member-teams` and `get-owned-teams`, the two compact team
 //! lists used by the management shell.
@@ -28,6 +30,7 @@ use crate::commands::projects::RoleFlags;
 use crate::context::CommandContext;
 use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -306,6 +309,7 @@ pub struct TeamCommands {
     notifier: Arc<dyn Notifier>,
     media: Option<Arc<dyn ProfileMediaStore>>,
     media_max_file_size: usize,
+    quotes: Option<Arc<QuoteChecker>>,
 }
 
 impl TeamCommands {
@@ -319,6 +323,7 @@ impl TeamCommands {
             notifier: Arc::new(NoopNotifier),
             media: None,
             media_max_file_size: DEFAULT_MEDIA_MAX_FILE_SIZE,
+            quotes: None,
         }
     }
 
@@ -344,6 +349,13 @@ impl TeamCommands {
     ) -> Self {
         self.media = Some(media);
         self.media_max_file_size = media_max_file_size;
+        self
+    }
+
+    /// Wire the `teams-per-profile` check into `create-team`.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
         self
     }
 
@@ -448,12 +460,14 @@ impl TeamCommands {
         );
     }
 
+    #[allow(clippy::too_many_lines, reason = "explicit command wiring")]
     fn register_writes(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-team", move |ctx| {
-                create_team(Arc::clone(&store), Arc::clone(&clock), ctx)
+                create_team(Arc::clone(&store), Arc::clone(&clock), quotes.clone(), ctx)
             })
             .params(ParamSchema::new([
                 ParamSpec::required("name", ParamKind::Str),
@@ -696,13 +710,23 @@ fn get_team_invitations(
     })
 }
 
-fn create_team(store: Arc<dyn TeamStore>, clock: Clock, ctx: CommandContext) -> HandlerFuture {
+fn create_team(
+    store: Arc<dyn TeamStore>,
+    clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
+    ctx: CommandContext,
+) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
         let name = team_name(&ctx, "name")?;
         let features = string_set(&ctx, "features").unwrap_or_default();
         let is_default = matches!(ctx.param("is-default"), Some(Value::Bool(true)));
         let _organization_id = optional_uuid(&ctx, "organization-id");
+        if let Some(quotes) = quotes {
+            quotes
+                .check(QuoteTarget::TeamsPerProfile, &QuoteRequest::new(profile_id))
+                .await?;
+        }
         let team = store
             .create_team(profile_id, &name, &features, is_default, clock())
             .await?;

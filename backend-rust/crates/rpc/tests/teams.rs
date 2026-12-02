@@ -1,6 +1,6 @@
 //! Team reads and mutations through the real router (M28).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use rpc::commands::teams::{
 };
 use rpc::errors::Cause;
 use rpc::notify::{NoopNotifier, Notifier};
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
@@ -464,21 +465,26 @@ impl Notifier for Published {
 }
 
 fn app(store: Store) -> Router {
-    app_with_notifier(store, Arc::new(NoopNotifier))
+    app_with(store, Arc::new(NoopNotifier), None, None)
 }
 
 fn app_with_notifier(store: Store, notifier: Arc<dyn Notifier>) -> Router {
-    app_with(store, notifier, None)
+    app_with(store, notifier, None, None)
 }
 
 fn app_with_media(store: Store, media: Arc<dyn ProfileMediaStore>) -> Router {
-    app_with(store, Arc::new(NoopNotifier), Some(media))
+    app_with(store, Arc::new(NoopNotifier), Some(media), None)
+}
+
+fn app_with_quotes(store: Store, quotes: Arc<QuoteChecker>) -> Router {
+    app_with(store, Arc::new(NoopNotifier), None, Some(quotes))
 }
 
 fn app_with(
     store: Store,
     notifier: Arc<dyn Notifier>,
     media: Option<Arc<dyn ProfileMediaStore>>,
+    quotes: Option<Arc<QuoteChecker>>,
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -495,7 +501,8 @@ fn app_with(
     let store: Arc<dyn TeamStore> = Arc::new(store);
     let mut teams = TeamCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
         .with_clock(Arc::new(|| NOW))
-        .with_notifier(notifier);
+        .with_notifier(notifier)
+        .with_quotes(quotes);
     if let Some(media) = media {
         teams = teams.with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE);
     }
@@ -766,6 +773,92 @@ async fn create_team_trims_the_name_and_answers_the_new_team() {
             profile_id: PROFILE,
             name: "Studio".to_owned(),
             features: vec!["variants/v1".to_owned()],
+            is_default: false,
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[derive(Default)]
+struct QuotaRows {
+    limits: BTreeMap<QuoteTarget, i64>,
+    usage: BTreeMap<QuoteTarget, i64>,
+    seen: Mutex<Vec<QuoteTarget>>,
+}
+
+#[async_trait::async_trait]
+impl QuoteStore for QuotaRows {
+    async fn limit(
+        &self,
+        target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.limits.get(&target).copied())
+    }
+
+    async fn usage(&self, target: QuoteTarget, _request: &QuoteRequest) -> Result<i64, Cause> {
+        self.seen.lock().expect("seen").push(target);
+        Ok(self.usage.get(&target).copied().unwrap_or(0))
+    }
+}
+
+#[tokio::test]
+async fn create_team_rejects_when_the_team_quote_is_reached() {
+    let store = Store::owner();
+    let quotes = Arc::new(QuotaRows {
+        limits: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 1)]),
+        usage: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 1)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(store.clone(), Arc::new(QuoteChecker::new(quotes)));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team",
+            Some(&cookie),
+            Value::map([(Value::kw("name"), Value::str("Studio"))]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("teams-per-profile")
+    );
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_team_passes_when_the_team_quote_has_room() {
+    let store = Store::owner();
+    let quotes = Arc::new(QuotaRows {
+        limits: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 2)]),
+        usage: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 1)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(store.clone(), Arc::new(QuoteChecker::new(quotes)));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team",
+            Some(&cookie),
+            Value::map([(Value::kw("name"), Value::str("Studio"))]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Create {
+            profile_id: PROFILE,
+            name: "Studio".to_owned(),
+            features: Vec::new(),
             is_default: false,
             now_ms: NOW,
         }]

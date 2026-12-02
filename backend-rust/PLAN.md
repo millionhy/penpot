@@ -2406,6 +2406,13 @@ M275 补邀请配额：`InvitationCommands` 接
 374 条；fmt 与 clippy 通过。已知偏差：建团队后的邀请配额拒绝会留下
 团队，剩余 10 个配额目标未接线。
 
+M276 补团队配额：`TeamCommands` 接 `teams-per-profile`，普通
+`create-team` 在参数校验后、写库前按 profile 检查，超限回 400
+`max-quote-reached`；`server` 把 `quote_checker()` 结果传给团队命令组，
+`quotes` flag 关闭时仍传 `None`。团队集成新增两条（超限不写库、未超限
+正常创建），36 条通过；rpc lib 374 条；fmt 与 clippy 通过。已知偏差：
+`create-default-organization-team` 未接，剩余 9 个配额目标未接线。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
