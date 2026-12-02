@@ -1542,6 +1542,7 @@ fn check_layout_attrs(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
             padding,
             "p",
             true,
+            false,
             errors,
         );
     }
@@ -1551,6 +1552,7 @@ fn check_layout_attrs(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
             margin,
             "m",
             false,
+            true,
             errors,
         );
     }
@@ -1561,10 +1563,10 @@ fn check_layout_attrs(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
         "layout-item-max-w",
         "layout-item-min-w",
     ] {
-        check_non_negative(&label, shape, key, errors);
+        check_non_negative_safe(&label, shape, key, errors);
     }
     check_bool(&label, shape, "layout-item-absolute", errors);
-    check_number(&label, shape, "layout-item-z-index", errors);
+    check_safe_number(&label, shape, "layout-item-z-index", errors);
     if let Some(tracks) = shape.get_kw("layout-grid-rows") {
         check_grid_tracks(&format!("{label} :layout-grid-rows"), tracks, errors);
     }
@@ -1582,7 +1584,7 @@ fn check_layout_gap(label: &str, value: &Value, errors: &mut Vec<String>) {
         return;
     };
     for key in ["row-gap", "column-gap"] {
-        check_non_negative(label, gap, key, errors);
+        check_non_negative_safe(label, gap, key, errors);
     }
 }
 
@@ -1591,6 +1593,7 @@ fn check_layout_box(
     value: &Value,
     prefix: &str,
     required: bool,
+    signed: bool,
     errors: &mut Vec<String>,
 ) {
     let Some(map) = value.as_map() else {
@@ -1605,7 +1608,11 @@ fn check_layout_box(
             }
             continue;
         }
-        check_non_negative(label, map, &key, errors);
+        if signed {
+            check_safe_number(label, map, &key, errors);
+        } else {
+            check_non_negative_safe(label, map, &key, errors);
+        }
     }
 }
 
@@ -3696,6 +3703,92 @@ mod tests {
                 .any(|error| error.contains(":layout-align-items has unknown value :bad")),
             "{dump}"
         );
+    }
+
+    #[test]
+    fn layout_numbers_use_safe_ranges_and_signed_margins() {
+        let shape = Uuid::from_u128(2);
+        let valid = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("shapes"), Value::vector([])),
+            (Value::kw("layout"), Value::kw("flex")),
+            (
+                Value::kw("layout-gap"),
+                Value::map([
+                    (Value::kw("row-gap"), Value::Integer(8)),
+                    (Value::kw("column-gap"), Value::Double(12.0)),
+                ]),
+            ),
+            (
+                Value::kw("layout-padding"),
+                Value::map([
+                    (Value::kw("p1"), Value::Integer(0)),
+                    (Value::kw("p2"), Value::Integer(4)),
+                    (Value::kw("p3"), Value::Integer(8)),
+                    (Value::kw("p4"), Value::Integer(12)),
+                ]),
+            ),
+            (
+                Value::kw("layout-item-margin"),
+                Value::map([
+                    (Value::kw("m1"), Value::Integer(-8)),
+                    (Value::kw("m2"), Value::Double(-4.0)),
+                    (Value::kw("m3"), Value::Integer(0)),
+                    (Value::kw("m4"), Value::Double(4.0)),
+                ]),
+            ),
+            (Value::kw("layout-item-max-h"), Value::Integer(100)),
+            (Value::kw("layout-item-min-h"), Value::Integer(0)),
+            (Value::kw("layout-item-max-w"), Value::Integer(200)),
+            (Value::kw("layout-item-min-w"), Value::Integer(10)),
+            (Value::kw("layout-item-z-index"), Value::Integer(-3)),
+        ]));
+        let errors = validate_file_data(&valid);
+        assert!(
+            !errors.iter().any(|error| error.contains(":layout")),
+            "{errors:?}"
+        );
+
+        let unsafe_number = Value::Integer(2_147_483_648);
+        let invalid = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("shapes"), Value::vector([])),
+            (
+                Value::kw("layout-gap"),
+                Value::map([(Value::kw("row-gap"), unsafe_number.clone())]),
+            ),
+            (
+                Value::kw("layout-padding"),
+                Value::map([
+                    (Value::kw("p1"), Value::Integer(-1)),
+                    (Value::kw("p2"), Value::Integer(0)),
+                    (Value::kw("p3"), Value::Integer(0)),
+                    (Value::kw("p4"), Value::Integer(0)),
+                ]),
+            ),
+            (
+                Value::kw("layout-item-margin"),
+                Value::map([(Value::kw("m1"), unsafe_number.clone())]),
+            ),
+            (Value::kw("layout-item-max-h"), unsafe_number.clone()),
+            (Value::kw("layout-item-z-index"), unsafe_number),
+        ]));
+        let errors = validate_file_data(&invalid);
+        let dump = format!("{errors:?}");
+        for needle in [
+            ":layout-gap :row-gap is not a non-negative safe number",
+            ":layout-padding :p1 is not a non-negative safe number",
+            ":layout-item-margin :m1 is not a safe number",
+            ":layout-item-max-h is not a non-negative safe number",
+            ":layout-item-z-index is not a safe number",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {dump}"
+            );
+        }
     }
 
     #[test]

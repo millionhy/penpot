@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.365 为 M270（网格 nil 尺寸）；§7.364 为 M269（库颜色闭集）；§7.363 为 M268（frame variant 字段）；§7.362 为 M267（typography 附加字段） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M270 已提交 |
+| 最新记录 | §7.366 为 M271（布局数值范围）；§7.365 为 M270（网格 nil 尺寸）；§7.364 为 M269（库颜色闭集）；§7.363 为 M268（frame variant 字段） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M271 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -360,6 +360,7 @@
 | 阶段 B（M268） | **M268 ✅（2026-12-02）**：frame variant 字段。`variant-id` 必须是 uuid，`variant-name`/`variant-error` 必须是字符串，`is-variant-container` 必须是布尔。rpc lib 366 条通过；记录见 `rewrite.md` §7.363 |
 | 阶段 B（M269） | **M269 ✅（2026-12-02）**：库颜色闭集。每个库颜色只允许 id/name/path/opacity/modified-at/plugin-data 与一种颜色来源，未知键报错。rpc lib 366 条通过；记录见 `rewrite.md` §7.364 |
 | 阶段 B（M270） | **M270 ✅（2026-12-02）**：网格 nil 尺寸。shape grid 与 default-grids 的 size 及间距字段允许 nil，非 nil 时仍按安全数值与下限校验。rpc lib 367 条通过；记录见 `rewrite.md` §7.365 |
+| 阶段 B（M271） | **M271 ✅（2026-12-02）**：布局数值范围。gap、padding 与 min/max 改走非负安全数值，margin 允许安全范围内的负值，`layout-item-z-index` 只接受安全数值。rpc lib 368 条通过；记录见 `rewrite.md` §7.366。已知偏差：grid track 的 `:value` 留待 M272 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

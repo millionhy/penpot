@@ -2370,6 +2370,13 @@ M270 补网格 nil 尺寸：`check_grid` 与 `check_default_grids` 的 size
 nil；`check_min` 继续跳过 nil。新增一条用例覆盖 shape grid 与页面
 默认网格。rpc lib 367 条通过，fmt 与 clippy 通过。
 
+M271 补布局数值范围：`check_layout_gap`、padding 与 min/max 改走
+`check_non_negative_safe`；margin 增加 signed 分支，允许合法的负
+安全数值；`layout-item-z-index` 改用 `check_safe_number`。新增用例
+覆盖合法负 margin 与 gap/padding/margin/min/max/z-index 超范围。
+rpc lib 368 条通过，fmt 与 clippy 通过。已知偏差：grid track 的
+`:value` 仍待下一批改用安全数值检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
