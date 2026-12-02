@@ -154,6 +154,12 @@ enum Call {
         team_id: Uuid,
         ids: Vec<Uuid>,
     },
+    PersistReadMigration {
+        file_id: Uuid,
+        version: i32,
+        migrations: Vec<String>,
+        features: Vec<String>,
+    },
     Link {
         file_id: Uuid,
         library_id: Uuid,
@@ -759,6 +765,26 @@ impl FileStore for Files {
 
     async fn team_subscription(&self, _file_id: Uuid) -> Result<Option<TeamSubscription>, Cause> {
         Ok(self.subscription.clone())
+    }
+
+    async fn persist_read_migration(
+        &self,
+        file_id: Uuid,
+        _data: &Value,
+        version: i32,
+        migrations: &[String],
+        features: &[String],
+    ) -> Result<bool, Cause> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::PersistReadMigration {
+                file_id,
+                version,
+                migrations: migrations.to_vec(),
+                features: features.to_vec(),
+            });
+        Ok(true)
     }
 
     async fn consume_upload_session(
@@ -3747,6 +3773,7 @@ async fn get_file_migrates_an_outdated_file_on_read() {
         "fdata/shape-data-type".to_owned(),
     ];
     files.bundle = Some(row);
+    let calls = files.calls.clone();
     let router = app(files, Projects::same_team());
     let cookie = login_cookie(&router).await;
     let response = send(
@@ -3777,6 +3804,44 @@ async fn get_file_migrates_an_outdated_file_on_read() {
     assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
     let data = file.get_kw("data").and_then(Value::as_map).expect("data");
     assert_eq!(data.get_kw("id"), Some(&Value::Uuid(FILE_A)));
+    let calls = calls.lock().expect("calls");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let Call::PersistReadMigration {
+        file_id,
+        version,
+        migrations,
+        features,
+    } = &calls[0]
+    else {
+        panic!("expected a read-migration write, got {:?}", calls[0]);
+    };
+    assert_eq!(*file_id, FILE_A);
+    assert_eq!(*version, i32::try_from(FILE_VERSION).expect("version fits"));
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+    assert!(features.contains(&"components/v2".to_owned()));
+}
+
+#[tokio::test]
+async fn get_file_does_not_persist_a_current_file() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
+    ));
+    let calls = files.calls.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(calls.lock().expect("calls").is_empty());
 }
 
 #[tokio::test]

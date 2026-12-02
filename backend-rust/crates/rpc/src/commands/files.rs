@@ -493,6 +493,23 @@ pub trait FileStore: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Persist a read-time migration: `file.version`, `file.features`, the
+    /// new `file_migration` rows and the encoded main blob in one
+    /// transaction. Returns `false` when another request already migrated the
+    /// file or the backend has no writer (object storage).
+    ///
+    /// The default keeps fakes read-only; they report that nothing was saved.
+    async fn persist_read_migration(
+        &self,
+        _file_id: Uuid,
+        _data: &Value,
+        _version: i32,
+        _migrations: &[String],
+        _features: &[String],
+    ) -> Result<bool, Cause> {
+        Ok(false)
+    }
+
     /// Stored `file_tagged_object_thumbnail` media ids of one file, keyed by
     /// the formatted object id (`<file>/<page>/<frame>/frame`).
     async fn file_object_thumbnails(
@@ -1798,6 +1815,7 @@ struct ReadFileData {
     version: Option<i32>,
     migrations: Vec<String>,
     features: Vec<String>,
+    migrated: bool,
 }
 
 /// Mirrors `bfc/get-file`: outdated files are realized and migrated before
@@ -1867,6 +1885,7 @@ async fn read_file_data(
         version,
         migrations,
         features,
+        migrated: file_migrations::need_migration(row.version.map(i64::from), &row.migrations),
     })
 }
 
@@ -1903,6 +1922,7 @@ fn get_file(
             version,
             migrations,
             features: file_features,
+            migrated,
         } = read_file_data(
             store.as_ref(),
             blob_store.as_deref(),
@@ -1911,6 +1931,24 @@ fn get_file(
             client_features,
         )
         .await?;
+        if migrated {
+            let version = version.ok_or_else(|| {
+                cause(
+                    "internal",
+                    "file-migration-version-missing",
+                    Some("the migration pass produced no file version"),
+                )
+            })?;
+            let persisted = store
+                .persist_read_migration(file_id, &data, version, &migrations, &file_features)
+                .await?;
+            if !persisted {
+                tracing::warn!(
+                    file_id = %file_id,
+                    "read-time migration was not persisted"
+                );
+            }
+        }
         check_file_features(&team_features, &file_features)?;
         let features: BTreeSet<String> = file_features.into_iter().collect();
         Ok(CommandResult::ok(Value::map([

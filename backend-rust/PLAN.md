@@ -2837,6 +2837,14 @@ need_migration 判断，旧文件先 decode_realized_file、补 :id，再按链�
 通过；fmt 与 clippy 通过。已知偏差：迁移只在内存返回，未写回
 file/file_data/file_migration；未跑 live PG。
 
+M348 让读取时迁移写回：FileStore 新增 persist_read_migration，默认
+false；ReadFileData 带 migrated 标记，get-file 只在真正迁移时调用。
+PG 单事务锁活文件行并重查 version/迁移集合，已被并发迁移则跳过；
+否则更新 file.version/features、去重插入 file_migration、用
+fdata::encode 覆盖主 file_data 行（db/legacy-db），保留原
+modified_at。rpc files 163 条通过；fmt 与 clippy 通过。已知偏差：
+storage 后端暂无写入口，不写回；未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

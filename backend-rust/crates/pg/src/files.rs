@@ -34,10 +34,34 @@ use rpc::commands::shares::ShareStore;
 use rpc::commands::viewer::ShareLinkRow;
 use rpc::file_update::FileDataWriter;
 use sqlx::Row;
+use transit::Value;
 use uuid::Uuid;
 
 use crate::library::{self, AbsorbSource};
 use crate::task;
+
+/// Lock the live file and its main data row for a read-time migration write.
+const SQL_LOCK_READ_MIGRATION: &str = "SELECT f.version, \
+        COALESCE((SELECT array_agg(fm.name ORDER BY fm.created_at) \
+                    FROM file_migration AS fm \
+                   WHERE fm.file_id = f.id), '{}'::text[]) AS migrations, \
+        COALESCE(fd.backend, 'legacy-db') AS backend, \
+        COALESCE(fd.metadata::text, '{}') AS metadata, \
+        (extract(epoch FROM f.modified_at) * 1000)::bigint AS modified_at_ms \
+   FROM file AS f \
+   LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id) \
+  WHERE f.id = $1 \
+    AND f.deleted_at IS NULL \
+  FOR UPDATE OF f";
+
+/// `fmg/migrate-file` only bumps `version` and the feature set on the file
+/// row; the rest of the record is untouched.
+const SQL_UPDATE_READ_MIGRATION: &str = "UPDATE file SET version = $2, features = $3 WHERE id = $1";
+
+/// `fmigr/upsert-migrations!` inside the read-migration transaction.
+const SQL_INSERT_READ_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) \
+ SELECT $1, unnest($2::text[]) \
+ ON CONFLICT DO NOTHING";
 
 /// `sql:file-permissions`, folded like `get-file-permissions`.
 /// `teams/get-team`'s owner-derived `:subscription` for a file's team.
@@ -975,6 +999,75 @@ impl FileStore for PgFileStore {
     /// read-migration pass.
     async fn file_library_ids(&self, file_id: Uuid) -> Result<Vec<Uuid>, Cause> {
         rpc::commands::libraries::LibraryStore::library_dependencies(self, &[file_id]).await
+    }
+
+    /// `bfc/get-file` mutates the file when it applies migrations. Clojure
+    /// calls `update-file!` inside the same connection; here the file row,
+    /// its migration rows and the main blob move in one transaction.
+    async fn persist_read_migration(
+        &self,
+        file_id: Uuid,
+        data: &Value,
+        version: i32,
+        migrations: &[String],
+        features: &[String],
+    ) -> Result<bool, Cause> {
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(SQL_LOCK_READ_MIGRATION)
+            .bind(file_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let stored_version: Option<i32> = row.try_get("version").map_err(db::map_sqlx)?;
+        let stored_migrations: Vec<String> = row.try_get("migrations").map_err(db::map_sqlx)?;
+        if !rpc::file_migrations::need_migration(stored_version.map(i64::from), &stored_migrations)
+        {
+            // A concurrent request already migrated the file.
+            return Ok(false);
+        }
+        let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
+        match FileDataBackend::parse(&backend)? {
+            FileDataBackend::Db | FileDataBackend::LegacyDb => {}
+            FileDataBackend::Storage => {
+                // The read path has no object-storage writer yet.
+                return Ok(false);
+            }
+        }
+        let metadata: String = row.try_get("metadata").map_err(db::map_sqlx)?;
+        let modified_at_ms: i64 = row.try_get("modified_at_ms").map_err(db::map_sqlx)?;
+        let blob = fdata::encode(data, &fdata::Limits::default()).map_err(|error| {
+            Cause::other(format!(
+                "the migrated file data could not be encoded: {error}"
+            ))
+        })?;
+        sqlx::query(SQL_UPDATE_READ_MIGRATION)
+            .bind(file_id)
+            .bind(version)
+            .bind(features)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        if !migrations.is_empty() {
+            sqlx::query(SQL_INSERT_READ_MIGRATIONS)
+                .bind(file_id)
+                .bind(migrations)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        sqlx::query(crate::file_update::SQL_UPSERT_FILE_DATA)
+            .bind(file_id)
+            .bind(crate::file_update::metadata_without_storage_ref(&metadata))
+            .bind(blob)
+            .bind(modified_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(true)
     }
 
     async fn file_object_thumbnails(
