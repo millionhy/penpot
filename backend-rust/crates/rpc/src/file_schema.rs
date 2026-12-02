@@ -37,6 +37,14 @@ pub fn validate_file_data(data: &Value) -> Vec<String> {
             None => errors.push("components is not a map".to_owned()),
         }
     }
+    check_colors(map.get_kw("colors"), &mut errors);
+    check_typographies(map.get_kw("typographies"), &mut errors);
+    check_options(map.get_kw("options"), &mut errors);
+    if let Some(source) = map.get_kw("tokens-source") {
+        if source.as_uuid().is_none() {
+            errors.push("tokens-source is not a uuid".to_owned());
+        }
+    }
     errors
 }
 
@@ -93,6 +101,13 @@ fn check_container(
     if container.get_kw("name").and_then(Value::as_str).is_none() {
         errors.push(format!("{kind} {id} has no string :name"));
     }
+    if let Some(kind_value) = container.get_kw("type") {
+        match kind_value.as_keyword() {
+            Some("page" | "component") => {}
+            Some(other) => errors.push(format!("{kind} {id} has unknown :type {other}")),
+            None => errors.push(format!("{kind} {id} :type is not a keyword")),
+        }
+    }
     match container.get_kw("objects") {
         Some(objects) => match objects.as_map() {
             Some(objects) => {
@@ -137,9 +152,148 @@ fn check_shape(kind: &str, container: Uuid, key: &Value, shape: &Value, errors: 
     }
 }
 
+/// `schema:colors`: UUID-keyed library colors with exactly one color kind.
+fn check_colors(colors: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(colors) = colors else {
+        return;
+    };
+    let Some(colors) = colors.as_map() else {
+        errors.push("colors is not a map".to_owned());
+        return;
+    };
+    for (key, color) in colors.iter() {
+        let Some(id) = key.as_uuid() else {
+            errors.push("colors contains a non-uuid key".to_owned());
+            continue;
+        };
+        let Some(color) = color.as_map() else {
+            errors.push(format!("color {id} is not a map"));
+            continue;
+        };
+        match color.get_kw("id").and_then(Value::as_uuid) {
+            Some(value_id) if value_id == id => {}
+            Some(_) => errors.push(format!("color {id} has a different :id")),
+            None => errors.push(format!("color {id} has no uuid :id")),
+        }
+        if color.get_kw("name").and_then(Value::as_str).is_none() {
+            errors.push(format!("color {id} has no string :name"));
+        }
+        if let Some(path) = color.get_kw("path") {
+            if path.as_str().is_none() {
+                errors.push(format!("color {id} :path is not a string"));
+            }
+        }
+        if let Some(opacity) = color.get_kw("opacity") {
+            if !unit_number(opacity) {
+                errors.push(format!("color {id} :opacity is not between 0 and 1"));
+            }
+        }
+        let kinds = ["color", "gradient", "image"]
+            .iter()
+            .filter(|kind| color.get_kw(kind).is_some())
+            .count();
+        if kinds != 1 {
+            errors.push(format!(
+                "color {id} needs exactly one of :color/:gradient/:image"
+            ));
+        }
+        if let Some(plain) = color.get_kw("color") {
+            if plain.as_str().is_none() {
+                errors.push(format!("color {id} :color is not a string"));
+            }
+        }
+    }
+}
+
+/// `schema:typographies`: every required field is a string and the id
+/// matches its key.
+fn check_typographies(typographies: Option<&Value>, errors: &mut Vec<String>) {
+    const FIELDS: [&str; 10] = [
+        "name",
+        "font-id",
+        "font-family",
+        "font-variant-id",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "line-height",
+        "letter-spacing",
+        "text-transform",
+    ];
+    let Some(typographies) = typographies else {
+        return;
+    };
+    let Some(typographies) = typographies.as_map() else {
+        errors.push("typographies is not a map".to_owned());
+        return;
+    };
+    for (key, typography) in typographies.iter() {
+        let Some(id) = key.as_uuid() else {
+            errors.push("typographies contains a non-uuid key".to_owned());
+            continue;
+        };
+        let Some(typography) = typography.as_map() else {
+            errors.push(format!("typography {id} is not a map"));
+            continue;
+        };
+        match typography.get_kw("id").and_then(Value::as_uuid) {
+            Some(value_id) if value_id == id => {}
+            Some(_) => errors.push(format!("typography {id} has a different :id")),
+            None => errors.push(format!("typography {id} has no uuid :id")),
+        }
+        for field in FIELDS {
+            if typography.get_kw(field).and_then(Value::as_str).is_none() {
+                errors.push(format!("typography {id} has no string :{field}"));
+            }
+        }
+        if let Some(path) = typography.get_kw("path") {
+            if !path.is_nil() && path.as_str().is_none() {
+                errors.push(format!("typography {id} :path is not a string"));
+            }
+        }
+    }
+}
+
+/// `schema:options`: only the two known optional fields.
+fn check_options(options: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(options) = options else {
+        return;
+    };
+    let Some(options) = options.as_map() else {
+        errors.push("options is not a map".to_owned());
+        return;
+    };
+    if let Some(value) = options.get_kw("components-v2") {
+        if !matches!(value, Value::Bool(_)) {
+            errors.push("options :components-v2 is not a boolean".to_owned());
+        }
+    }
+    if let Some(value) = options.get_kw("base-font-size") {
+        if value.as_str().is_none() {
+            errors.push("options :base-font-size is not a string".to_owned());
+        }
+    }
+}
+
+fn unit_number(value: &Value) -> bool {
+    match value {
+        Value::Integer(number) => (0..=1).contains(number),
+        other => other
+            .as_f64()
+            .is_some_and(|number| (0.0..=1.0).contains(&number)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_key(data: &mut Value, key: &str, value: Value) {
+        let Value::Map(map) = data else {
+            panic!("file data is a map");
+        };
+        map.insert(Value::kw(key), value);
+    }
 
     fn valid_file() -> Value {
         let page = Uuid::from_u128(1);
@@ -168,7 +322,120 @@ mod tests {
                     ]),
                 )]),
             ),
+            (
+                Value::kw("colors"),
+                Value::map([(
+                    Value::Uuid(Uuid::from_u128(10)),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(10))),
+                        (Value::kw("name"), Value::str("Red")),
+                        (Value::kw("color"), Value::str("#ff0000")),
+                    ]),
+                )]),
+            ),
+            (
+                Value::kw("typographies"),
+                Value::map([(
+                    Value::Uuid(Uuid::from_u128(11)),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(11))),
+                        (Value::kw("name"), Value::str("Body")),
+                        (Value::kw("font-id"), Value::str("sourcesanspro")),
+                        (Value::kw("font-family"), Value::str("sourcesanspro")),
+                        (Value::kw("font-variant-id"), Value::str("regular")),
+                        (Value::kw("font-size"), Value::str("16")),
+                        (Value::kw("font-weight"), Value::str("400")),
+                        (Value::kw("font-style"), Value::str("normal")),
+                        (Value::kw("line-height"), Value::str("1.2")),
+                        (Value::kw("letter-spacing"), Value::str("0")),
+                        (Value::kw("text-transform"), Value::str("none")),
+                    ]),
+                )]),
+            ),
+            (
+                Value::kw("options"),
+                Value::map([
+                    (Value::kw("components-v2"), Value::Bool(true)),
+                    (Value::kw("base-font-size"), Value::str("16")),
+                ]),
+            ),
+            (Value::kw("tokens-source"), Value::Uuid(Uuid::from_u128(12))),
         ])
+    }
+
+    #[test]
+    fn a_color_needs_one_kind_and_a_unit_opacity() {
+        let mut data = valid_file();
+        let colors = Value::map([(
+            Value::Uuid(Uuid::from_u128(10)),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(10))),
+                (Value::kw("name"), Value::str("Red")),
+                (Value::kw("color"), Value::str("#ff0000")),
+                (Value::kw("gradient"), Value::map([])),
+                (Value::kw("opacity"), Value::Double(2.0)),
+            ]),
+        )]);
+        set_key(&mut data, "colors", colors);
+        let errors = validate_file_data(&data);
+        assert!(errors.iter().any(|error| error.contains("exactly one of")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("opacity is not between")));
+    }
+
+    #[test]
+    fn a_typography_missing_a_field_is_reported() {
+        let mut data = valid_file();
+        let typography = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(11))),
+            (Value::kw("name"), Value::str("Body")),
+            (Value::kw("font-family"), Value::str("sourcesanspro")),
+            (Value::kw("font-variant-id"), Value::str("regular")),
+            (Value::kw("font-size"), Value::str("16")),
+            (Value::kw("font-weight"), Value::str("400")),
+            (Value::kw("font-style"), Value::str("normal")),
+            (Value::kw("line-height"), Value::str("1.2")),
+            (Value::kw("letter-spacing"), Value::str("0")),
+            (Value::kw("text-transform"), Value::str("none")),
+        ]);
+        let typographies = Value::map([(Value::Uuid(Uuid::from_u128(11)), typography)]);
+        set_key(&mut data, "typographies", typographies);
+        let errors = validate_file_data(&data);
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("no string :font-id")));
+    }
+
+    #[test]
+    fn bad_options_and_tokens_source_are_reported() {
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "options",
+            Value::map([(Value::kw("components-v2"), Value::str("yes"))]),
+        );
+        set_key(&mut data, "tokens-source", Value::str("nope"));
+        let errors = validate_file_data(&data);
+        assert!(errors.iter().any(|error| error.contains("components-v2")));
+        assert!(errors.iter().any(|error| error.contains("tokens-source")));
+    }
+
+    #[test]
+    fn an_unknown_container_type_is_reported() {
+        let mut data = valid_file();
+        let pages = Value::map([(
+            Value::Uuid(Uuid::from_u128(1)),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+                (Value::kw("name"), Value::str("Page 1")),
+                (Value::kw("type"), Value::kw("board")),
+                (Value::kw("objects"), Value::map([])),
+            ]),
+        )]);
+        set_key(&mut data, "pages-index", pages);
+        let errors = validate_file_data(&data);
+        assert!(errors.iter().any(|error| error.contains("unknown :type")));
     }
 
     #[test]

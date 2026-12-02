@@ -2057,6 +2057,13 @@ realize/clean/prune 有变化时重新编码为 v4 blob，写入新对象并把
 GC。`server` 同时注入读端与写端，缺写端时维持内存视图。`file_gc`
 新增写回用例，pg 库 68 条、fmt 与 clippy 通过。已知偏差：无 live PG
 用例。
+M225 补资产与 options 的 schema 校验：`validate_file_data` 新增
+`colors`（键与 `:id`、`:name`、可选 `:path`/`:opacity`、三种颜色
+属性恰有一个）、`typographies`（`:id` 与十个必填字符串字段）、
+`options`（`:components-v2` 布尔、`:base-font-size` 字符串）与
+`tokens-source` 的 UUID 检查；容器 `:type` 限定 `:page`/`:component`。
+`file_schema` 9 条、rpc 全量 320 条、pg 库 68 条、fmt 与 clippy
+通过。已知偏差：图形与 token 库的完整 malli 结构未移植。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -945,6 +945,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   并把 `file_data.metadata.storage-ref-id` 指向它，旧对象交给
   touched-object GC；未配置写端时保持内存视图。`file_gc` 新增写回
   用例，pg 库 68 条、fmt 与 clippy 通过。已知偏差：无 live PG 用例。
+- M225 已有：资产与 options 的 schema 校验。`validate_file_data`
+  新增 `colors`（三种颜色属性恰有一个、`:opacity` 0–1）、
+  `typographies`（十个必填字符串字段）、`options` 与 `tokens-source`；
+  容器 `:type` 限定 `:page`/`:component`。`file_schema` 9 条、rpc
+  全量 320 条、pg 库 68 条、fmt 与 clippy 通过。已知偏差：图形与
+  token 库的完整 malli 结构未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
