@@ -1225,6 +1225,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `delete_non_member_invitations` 在单事务内重读邮箱并执行带
   `RETURNING email_to` 的删除。rpc management 30 条、nitrate 119 条
   通过；`management_live` 新增 1 条 `#[ignore]`。
+- M288 已有：管理端默认团队配额。
+  `notify-user-added-to-organization` 接可选 `QuoteChecker`，在建
+  `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
+  quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
+  偏差：未跑真实 PG/Redis 配额检查。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

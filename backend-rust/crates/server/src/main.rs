@@ -308,6 +308,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         profiles,
         logo_store,
         tempfile_store,
+        quotes.clone(),
     );
 
     let ws_router = ws_runtime::build_notifications_router(bus, &database, token.clone(), &cookie);
@@ -644,6 +645,7 @@ fn register_management_commands(
     profiles: Arc<PgProfileStore>,
     logos: Arc<dyn OrganizationLogoStore>,
     tempfiles: Arc<dyn TempfileStore>,
+    quotes: Option<Arc<QuoteChecker>>,
 ) {
     if !flags.contains("admin-console") {
         return;
@@ -668,6 +670,7 @@ fn register_management_commands(
         Arc::new(PgTeamStore::new(database.clone())),
         default_organization_team_features(config),
     )
+    .with_quotes(quotes)
     .with_logo_store(logos)
     .with_tempfile(tempfiles)
     .register(registry);

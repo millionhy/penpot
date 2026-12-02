@@ -32,6 +32,7 @@ use crate::commands::profile::{validate_props, ProfileSettingsStore, DEFAULT_PRO
 use crate::context::CommandContext;
 use crate::media::IMAGE_TYPES;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -145,6 +146,7 @@ pub struct ManagementCommands {
     default_team_features: Vec<String>,
     logos: Option<Arc<dyn OrganizationLogoStore>>,
     tempfiles: Option<Arc<dyn TempfileStore>>,
+    quotes: Option<Arc<QuoteChecker>>,
     clock: Clock,
     public_uri: String,
     flags: FlagSet,
@@ -167,6 +169,7 @@ impl ManagementCommands {
             default_team_features: Vec::new(),
             logos: None,
             tempfiles: None,
+            quotes: None,
             clock: Arc::new(system_now_ms),
             public_uri: public_uri.into(),
             flags,
@@ -202,6 +205,13 @@ impl ManagementCommands {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Wire the `teams-per-profile` check of `create-default-organization-team`.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
         self
     }
 
@@ -360,12 +370,14 @@ impl ManagementCommands {
         if let Some(organizations) = self.organizations.clone() {
             let features = self.default_team_features.clone();
             let clock = Arc::clone(&self.clock);
+            let quotes = self.quotes.clone();
             registry.register(
                 Command::new("notify-user-added-to-organization", move |ctx| {
                     notify_user_added_to_organization(
                         Arc::clone(&organizations),
                         features.clone(),
                         clock(),
+                        quotes.clone(),
                         ctx,
                     )
                 })
@@ -559,6 +571,7 @@ fn notify_user_added_to_organization(
     store: Arc<dyn NitrateOrganizationStore>,
     features: Vec<String>,
     now_ms: i64,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -571,6 +584,11 @@ fn notify_user_added_to_organization(
             .and_then(Value::as_uuid)
             .ok_or_else(params_validation)?;
         non_blank(&ctx, "role")?;
+        if let Some(quotes) = quotes.as_ref() {
+            quotes
+                .check(QuoteTarget::TeamsPerProfile, &QuoteRequest::new(profile_id))
+                .await?;
+        }
         let team_id = store
             .create_default_team(profile_id, &features, now_ms)
             .await?;

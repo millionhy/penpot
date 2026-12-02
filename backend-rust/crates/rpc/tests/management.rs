@@ -26,6 +26,7 @@ use rpc::commands::profile::{
     ProfileSettingsStore, SubscriptionEditor,
 };
 use rpc::errors::Cause;
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::{
     build_router, AppState, AuthOptions, AuthType, Identity, Registry, SessionRecord,
     SessionResolver, SessionStore, TokenResolver,
@@ -147,6 +148,23 @@ struct Store {
     logos: Mutex<Vec<StoredLogo>>,
     /// One row per stored temporary upload.
     tempfiles: Mutex<Vec<StoredTempfile>>,
+}
+
+struct QuotaStore;
+
+#[async_trait::async_trait]
+impl QuoteStore for QuotaStore {
+    async fn limit(
+        &self,
+        _target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(Some(0))
+    }
+
+    async fn usage(&self, _target: QuoteTarget, _request: &QuoteRequest) -> Result<i64, Cause> {
+        Ok(0)
+    }
 }
 
 impl Store {
@@ -410,6 +428,14 @@ fn app(air_gapped: bool) -> (Router, Arc<Store>) {
 }
 
 fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> (Router, Arc<Store>) {
+    app_with_shared_key_and_quotes(shared_key, air_gapped, None)
+}
+
+fn app_with_shared_key_and_quotes(
+    shared_key: Option<&str>,
+    air_gapped: bool,
+    quotes: Option<Arc<QuoteChecker>>,
+) -> (Router, Arc<Store>) {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -431,6 +457,7 @@ fn app_with_shared_key(shared_key: Option<&str>, air_gapped: bool) -> (Router, A
     )
     .with_profile_settings(store.clone(), 4096)
     .with_organization(store.clone(), vec!["fdata/objects-map".to_owned()])
+    .with_quotes(quotes)
     .with_logo_store(store.clone())
     .with_tempfile(store.clone())
     .with_clock(Arc::new(|| NOW))
@@ -1060,6 +1087,34 @@ async fn notify_user_added_creates_the_default_team_without_a_session() {
         store.calls(),
         vec![format!("default-team:{PROFILE}:{NOW}:fdata/objects-map")]
     );
+}
+
+#[tokio::test]
+async fn notify_user_added_checks_the_team_quota_before_creating() {
+    let (router, store) = app_with_shared_key_and_quotes(
+        Some(SHARED_KEY),
+        false,
+        Some(Arc::new(QuoteChecker::new(Arc::new(QuotaStore)))),
+    );
+    let response = send(
+        &router,
+        request(
+            Method::POST,
+            "notify-user-added-to-organization",
+            Some(SHARED_KEY),
+            None,
+            Some(Value::map([
+                (Value::kw("profile-id"), Value::Uuid(PROFILE)),
+                (Value::kw("organization-id"), Value::Uuid(ORGANIZATION)),
+                (Value::kw("role"), Value::str("owner")),
+            ])),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body(response).await), Some("max-quote-reached"));
+    assert!(store.calls().is_empty());
 }
 
 #[tokio::test]

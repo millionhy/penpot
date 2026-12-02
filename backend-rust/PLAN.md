@@ -2484,6 +2484,11 @@ M287 归并非成员邀请命令：检查发现 `ManagementCommands` 已有同�
 `RETURNING email_to` 的删除。rpc management 30 条、nitrate 119 条
 通过；`management_live` 新增 1 条 `#[ignore]`；fmt 与 clippy 通过。
 
+M288 补管理端默认团队配额：`ManagementCommands` 增加可选
+`QuoteChecker`，`notify-user-added-to-organization` 在建默认团队前检查
+`teams-per-profile`；server 共用同一个 quote checker。rpc management
+新增一条拒绝用例，31 条通过；fmt 与 clippy（rpc/pg/server）通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
