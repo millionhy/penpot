@@ -2927,6 +2927,14 @@ fragment 范围检查按 `bfc/get-file :read-only? true` 的口径先迁移、
 172 条通过；fmt 与 clippy 通过。已知偏差：复刻参考在迁移后丢失指针
 id、导致旧文件检查回 404 的行为。
 
+M361 补评论线程页面名：新增 `CommentFileData` 与 `FilePageNames`，
+走 `file_bundle` + `read_file_data_for_analytics`，与 `get-file` 共用
+迁移与指针解析口径。`NewThread`/`NewComment`/`CommentStore::update_comment`
+带 `page_name`；建线程、建评论、改评论都刷新线程缓存，PG 的 INSERT
+不再硬编码 `NULL`。rpc comments 14 条、rpc lib 355 条、pg lib 76 条
+通过；fmt 与 clippy 通过。已知偏差：查询与写入不在同一事务，未跑
+live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

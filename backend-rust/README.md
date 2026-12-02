@@ -1234,6 +1234,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   开关，fragment 范围检查按 `bfc/get-file :read-only? true` 先迁移、
   不主动 realize、不写回。rpc files 新增 1 条、fragment 4 条与全量
   172 条通过；fmt 与 clippy 通过。
+- M361 已有：评论线程页面名。新增 `CommentFileData`/`FilePageNames`，
+  走 `file_bundle` + `read_file_data_for_analytics`，与 `get-file`
+  共用迁移与指针解析。建线程、建评论、改评论都刷新线程的
+  `page_name`，PG 的 INSERT 不再硬编码 `NULL`。rpc comments 14 条、
+  rpc lib 355 条、pg lib 76 条通过；fmt 与 clippy 通过。已知偏差：
+  查询与写入不在同一事务，未跑 live PG。
 - M359 已有：缩略图 props 持久化。`create-file-thumbnail` 接受可选
   `props`，缺省为空 map；PG 用 verbose transit 写
   `file_thumbnail.props`，不再固定 `{}`。rpc files 新增 1 条、缩略图

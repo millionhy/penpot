@@ -11,9 +11,6 @@
 //! * share-link access. Every command here needs team membership, so a
 //!   `share-id` is accepted but does not grant access. Anonymous share links
 //!   are a separate slice of `verify-token` and the share-link cookie.
-//! * the cached `page-name` of a thread. It lives in `file.data`, which needs
-//!   the Fressian reader; new threads store `NULL` and the column stays as the
-//!   old Clojure rows wrote it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -32,6 +29,7 @@ use crate::response::CommandResult;
 
 use super::projects::RoleFlags;
 use super::{authentication_required, cause, not_found, params_validation};
+use super::{files, files::FileBlobStore, files::FileStore};
 
 /// `comment-max-length` of the Clojure schemas.
 pub const COMMENT_MAX_LENGTH: usize = 750;
@@ -131,6 +129,8 @@ pub struct NewThread<'a> {
     pub file_id: Uuid,
     pub owner_id: Uuid,
     pub page_id: Uuid,
+    /// Cached `pages-index[page-id].name`, read before the insert.
+    pub page_name: Option<&'a str>,
     pub frame_id: Uuid,
     pub position: (f64, f64),
     pub content: &'a str,
@@ -144,6 +144,8 @@ pub struct NewComment<'a> {
     pub id: Uuid,
     pub thread_id: Uuid,
     pub owner_id: Uuid,
+    /// Cached page name; the thread row is refreshed with it.
+    pub page_name: Option<&'a str>,
     pub content: &'a str,
     pub mentions: &'a [Uuid],
     pub now_ms: i64,
@@ -226,13 +228,15 @@ pub trait CommentStore: Send + Sync {
     ) -> Result<(), Cause>;
 
     /// Update the author's comment and merge the new mentions into the
-    /// thread. `false` means the row is not owned by `profile_id`.
+    /// thread, refreshing its cached page name. `false` means the row is not
+    /// owned by `profile_id`.
     async fn update_comment(
         &self,
         comment_id: Uuid,
         profile_id: Uuid,
         content: &str,
         mentions: &[Uuid],
+        page_name: Option<&str>,
         now_ms: i64,
     ) -> Result<bool, Cause>;
 
@@ -251,19 +255,69 @@ pub trait CommentStore: Send + Sync {
     ) -> Result<(), Cause>;
 }
 
+/// The file read path behind the cached `comment_thread.page_name`.
+///
+/// The reference comments commands call `bfc/get-file` (which migrates and
+/// persists outdated files, then resolves pointers) and read
+/// `[:pages-index page-id :name]` from the result.
+#[async_trait]
+pub trait CommentFileData: Send + Sync {
+    /// `None` when the file or page is gone, or the page carries no name.
+    async fn page_name(&self, file_id: Uuid, page_id: Uuid) -> Result<Option<String>, Cause>;
+}
+
+/// [`CommentFileData`] over the file commands' read path.
+pub struct FilePageNames {
+    store: Arc<dyn FileStore>,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+}
+
+impl FilePageNames {
+    #[must_use]
+    pub fn new(store: Arc<dyn FileStore>, blob_store: Option<Arc<dyn FileBlobStore>>) -> Self {
+        Self { store, blob_store }
+    }
+}
+
+#[async_trait]
+impl CommentFileData for FilePageNames {
+    async fn page_name(&self, file_id: Uuid, page_id: Uuid) -> Result<Option<String>, Cause> {
+        let Some(row) = self.store.file_bundle(file_id).await? else {
+            return Ok(None);
+        };
+        let data = files::read_file_data_for_analytics(
+            self.store.as_ref(),
+            self.blob_store.as_deref(),
+            &row,
+            file_id,
+        )
+        .await?;
+        Ok(page_name(&data, page_id))
+    }
+}
+
+/// `(get-in data [:pages-index page-id :name])`.
+fn page_name(data: &Value, page_id: Uuid) -> Option<String> {
+    let index = data.as_map()?.get_kw("pages-index")?.as_map()?;
+    let page = index.get(&Value::Uuid(page_id))?.as_map()?;
+    page.get_kw("name")?.as_str().map(str::to_owned)
+}
+
 /// Registers the M34 comment commands.
 #[derive(Clone)]
 pub struct CommentCommands {
     pub store: Arc<dyn CommentStore>,
+    files: Arc<dyn CommentFileData>,
     clock: Clock,
     quotes: Option<Arc<QuoteChecker>>,
 }
 
 impl CommentCommands {
     #[must_use]
-    pub fn new(store: Arc<dyn CommentStore>) -> Self {
+    pub fn new(store: Arc<dyn CommentStore>, files: Arc<dyn CommentFileData>) -> Self {
         Self {
             store,
+            files,
             clock: Arc::new(system_now_ms),
             quotes: None,
         }
@@ -503,6 +557,7 @@ impl CommentCommands {
 
     fn create_thread(&self, ctx: CommandContext) -> HandlerFuture {
         let store = Arc::clone(&self.store);
+        let files = Arc::clone(&self.files);
         let now = Arc::clone(&self.clock);
         let quotes = self.quotes.clone();
         Box::pin(async move {
@@ -526,6 +581,9 @@ impl CommentCommands {
             )
             .await?;
 
+            // `bfc/get-file` runs before the insert, so an outdated file is
+            // migrated before its page name is cached.
+            let page_name = files.page_name(file_id, page_id).await?;
             let thread = store
                 .create_thread(NewThread {
                     id: Uuid::new_v4(),
@@ -533,6 +591,7 @@ impl CommentCommands {
                     file_id,
                     owner_id: profile_id,
                     page_id,
+                    page_name: page_name.as_deref(),
                     frame_id,
                     position,
                     content: &content,
@@ -579,6 +638,7 @@ impl CommentCommands {
 
     fn create_comment(&self, ctx: CommandContext) -> HandlerFuture {
         let store = Arc::clone(&self.store);
+        let files = Arc::clone(&self.files);
         let now = Arc::clone(&self.clock);
         let quotes = self.quotes.clone();
         Box::pin(async move {
@@ -597,11 +657,13 @@ impl CommentCommands {
             )
             .await?;
 
+            let page_name = files.page_name(thread.file_id, thread.page_id).await?;
             let comment = store
                 .create_comment(NewComment {
                     id: Uuid::new_v4(),
                     thread_id,
                     owner_id: profile_id,
+                    page_name: page_name.as_deref(),
                     content: &content,
                     mentions: &mentions,
                     now_ms: now(),
@@ -613,6 +675,7 @@ impl CommentCommands {
 
     fn update_comment(&self, ctx: CommandContext) -> HandlerFuture {
         let store = Arc::clone(&self.store);
+        let files = Arc::clone(&self.files);
         let now = Arc::clone(&self.clock);
         Box::pin(async move {
             let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
@@ -621,8 +684,20 @@ impl CommentCommands {
             let mentions = mentions(&ctx);
             let comment = store.comment_ref(comment_id).await?.ok_or_else(not_found)?;
             check_comment_permissions(store.as_ref(), profile_id, comment.file_id).await?;
+            let thread = store
+                .thread_ref(comment.thread_id)
+                .await?
+                .ok_or_else(not_found)?;
+            let page_name = files.page_name(comment.file_id, thread.page_id).await?;
             if !store
-                .update_comment(comment_id, profile_id, &content, &mentions, now())
+                .update_comment(
+                    comment_id,
+                    profile_id,
+                    &content,
+                    &mentions,
+                    page_name.as_deref(),
+                    now(),
+                )
                 .await?
             {
                 return Err(not_allowed());
@@ -1011,5 +1086,20 @@ mod tests {
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&a));
         assert!(ids.contains(&b));
+    }
+
+    #[test]
+    fn page_name_reads_the_pages_index_by_uuid() {
+        let page = Uuid::from_u128(7);
+        let data = Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([(Value::kw("name"), Value::str("Page 1"))]),
+            )]),
+        )]);
+        assert_eq!(page_name(&data, page), Some("Page 1".to_owned()));
+        assert_eq!(page_name(&data, Uuid::from_u128(8)), None);
+        assert_eq!(page_name(&Value::Nil, page), None);
     }
 }

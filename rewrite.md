@@ -6032,6 +6032,32 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.456 本轮（2026-12-03，第四百五十五批：backend-rust M361 评论线程页面名）
+
+- 目标：补掉 M34 登记的偏差。Clojure 的评论命令先调
+  `bfc/get-file`，把 `[:pages-index page-id :name]` 缓存进
+  `comment_thread.page_name`；Rust 侧一直写 `NULL`。
+- rpc：新增 `CommentFileData` trait 与 `FilePageNames` 实现，内部走
+  `file_bundle` + `read_file_data_for_analytics`，与 `get-file`
+  共用迁移、写回与指针解析口径。`CommentCommands` 构造时接收该
+  依赖；`create-comment-thread` 在插入前取页面名，
+  `create-comment` 与 `update-comment` 在改线程时刷新它。
+  `NewThread`/`NewComment`/`CommentStore::update_comment` 增加
+  `page_name` 参数。
+- PG：线程 INSERT 从硬编码 `NULL` 改为绑定参数；创建评论与编辑
+  评论的线程 `UPDATE` 都写 `page_name`，与参考实现的
+  “同值也写”语义一致。
+- server：评论注册处额外构造一份配置了 writer 的 `PgFileStore`，
+  与文件命令共用同一读路径。
+- 测试：rpc comments 14 条（新增评论刷新页面名、页面名取值 2 条）、
+  rpc lib 355 条、pg lib 76 条通过；fmt 与 clippy（rpc/pg/server，
+  all targets，`-D warnings`）通过。
+- 已知偏差：`page-name` 查询与线程写入不在同一事务，与 Clojure
+  一样存在读后写窗口；未跑 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.455 本轮（2026-12-03，第四百五十四批：backend-rust M360 分享链接 fragment 迁移）
 
 - 目标：补掉 M357 登记的偏差。Clojure 的 `check-fragment-scope!` 先调

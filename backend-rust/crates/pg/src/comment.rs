@@ -325,13 +325,14 @@ impl CommentStore for PgCommentStore {
             "INSERT INTO comment_thread \
                 (id, file_id, page_name, page_id, owner_id, participants, \
                  created_at, modified_at, seqn, frame_id, position, mentions, is_resolved) \
-             VALUES ($1, $2, NULL, $3, $4, $5::text::jsonb, \
-                     to_timestamp($6::double precision / 1000.0), \
-                     to_timestamp($6::double precision / 1000.0), \
-                     $7, $8, point($9, $10), $11, false)",
+             VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, \
+                     to_timestamp($7::double precision / 1000.0), \
+                     to_timestamp($7::double precision / 1000.0), \
+                     $8, $9, point($10, $11), $12, false)",
         )
         .bind(input.id)
         .bind(input.file_id)
+        .bind(input.page_name)
         .bind(input.page_id)
         .bind(input.owner_id)
         .bind(transit::encode(&participants))
@@ -379,7 +380,7 @@ impl CommentStore for PgCommentStore {
             file_id: input.file_id,
             owner_id: input.owner_id,
             page_id: input.page_id,
-            page_name: None,
+            page_name: input.page_name.map(str::to_owned),
             frame_id: Some(input.frame_id),
             seqn,
             is_resolved: false,
@@ -434,13 +435,15 @@ impl CommentStore for PgCommentStore {
             "UPDATE comment_thread \
                 SET modified_at = to_timestamp($2::double precision / 1000.0), \
                     participants = $3::text::jsonb, \
-                    mentions = $4 \
+                    mentions = $4, \
+                    page_name = $5 \
               WHERE id = $1",
         )
         .bind(input.thread_id)
         .bind(input.now_ms)
         .bind(transit::encode(&participants))
         .bind(&mentions)
+        .bind(input.page_name)
         .execute(&mut *tx)
         .await
         .map_err(db::map_sqlx)?;
@@ -549,6 +552,7 @@ impl CommentStore for PgCommentStore {
         profile_id: Uuid,
         content: &str,
         mentions: &[Uuid],
+        page_name: Option<&str>,
         now_ms: i64,
     ) -> Result<bool, Cause> {
         let mut tx = self.database.begin().await?;
@@ -584,6 +588,7 @@ impl CommentStore for PgCommentStore {
         sqlx::query(
             "UPDATE comment_thread \
                 SET modified_at = to_timestamp($2::double precision / 1000.0), \
+                    page_name = $4, \
                     mentions = ARRAY(SELECT DISTINCT unnest(\
                         COALESCE(mentions, '{}') || $3::uuid[])) \
               WHERE id = $1",
@@ -591,6 +596,7 @@ impl CommentStore for PgCommentStore {
         .bind(thread_id)
         .bind(now_ms)
         .bind(sorted(mentions))
+        .bind(page_name)
         .execute(&mut *tx)
         .await
         .map_err(db::map_sqlx)?;

@@ -11,8 +11,8 @@ use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
 use rpc::commands::comments::{
-    CommentCommands, CommentRef, CommentRow, CommentStore, CommentThreadRow, CommentUserRow,
-    FileScope, NewComment, NewThread, ThreadRef,
+    CommentCommands, CommentFileData, CommentRef, CommentRow, CommentStore, CommentThreadRow,
+    CommentUserRow, FileScope, NewComment, NewThread, ThreadRef,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::errors::Cause;
@@ -88,6 +88,7 @@ enum Call {
     CreateThread {
         file_id: Uuid,
         page_id: Uuid,
+        page_name: Option<String>,
         frame_id: Uuid,
         position: (f64, f64),
         content: String,
@@ -96,6 +97,7 @@ enum Call {
     },
     CreateComment {
         thread_id: Uuid,
+        page_name: Option<String>,
         content: String,
         mentions: Vec<Uuid>,
         now_ms: i64,
@@ -121,6 +123,7 @@ enum Call {
     },
     UpdateComment {
         comment_id: Uuid,
+        page_name: Option<String>,
         content: String,
         mentions: Vec<Uuid>,
         now_ms: i64,
@@ -246,6 +249,7 @@ impl CommentStore for Store {
         self.calls.lock().expect("calls").push(Call::CreateThread {
             file_id: input.file_id,
             page_id: input.page_id,
+            page_name: input.page_name.map(str::to_owned),
             frame_id: input.frame_id,
             position: input.position,
             content: input.content.to_owned(),
@@ -257,7 +261,7 @@ impl CommentStore for Store {
             file_id: input.file_id,
             owner_id: input.owner_id,
             page_id: input.page_id,
-            page_name: None,
+            page_name: input.page_name.map(str::to_owned),
             frame_id: Some(input.frame_id),
             seqn: 4,
             is_resolved: false,
@@ -283,6 +287,7 @@ impl CommentStore for Store {
     async fn create_comment(&self, input: NewComment<'_>) -> Result<CommentRow, Cause> {
         self.calls.lock().expect("calls").push(Call::CreateComment {
             thread_id: input.thread_id,
+            page_name: input.page_name.map(str::to_owned),
             content: input.content.to_owned(),
             mentions: input.mentions.to_vec(),
             now_ms: input.now_ms,
@@ -360,11 +365,13 @@ impl CommentStore for Store {
         profile_id: Uuid,
         content: &str,
         mentions: &[Uuid],
+        page_name: Option<&str>,
         now_ms: i64,
     ) -> Result<bool, Cause> {
         assert_eq!(profile_id, PROFILE);
         self.calls.lock().expect("calls").push(Call::UpdateComment {
             comment_id,
+            page_name: page_name.map(str::to_owned),
             content: content.to_owned(),
             mentions: mentions.to_vec(),
             now_ms,
@@ -476,6 +483,17 @@ fn app(store: Arc<Store>) -> Router {
     app_with_quotes(store, None)
 }
 
+/// Stand-in for the `get-file` read path: the requests use one page.
+struct PageNames;
+
+#[async_trait::async_trait]
+impl CommentFileData for PageNames {
+    async fn page_name(&self, file_id: Uuid, page_id: Uuid) -> Result<Option<String>, Cause> {
+        assert_eq!(file_id, FILE);
+        Ok((page_id == PAGE).then(|| "Page 1".to_owned()))
+    }
+}
+
 fn app_with_quotes(store: Arc<Store>, quotes: Option<Arc<QuoteChecker>>) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -489,7 +507,7 @@ fn app_with_quotes(store: Arc<Store>, quotes: Option<Arc<QuoteChecker>>) -> Rout
         lockout: None,
     }
     .register(&mut registry);
-    CommentCommands::new(store)
+    CommentCommands::new(store, Arc::new(PageNames))
         .with_clock(Arc::new(|| NOW))
         .with_quotes(quotes)
         .register(&mut registry);
@@ -725,6 +743,7 @@ async fn create_comment_thread_forwards_the_position_and_mentions() {
         vec![Call::CreateThread {
             file_id: FILE,
             page_id: PAGE,
+            page_name: Some("Page 1".to_owned()),
             frame_id: FRAME,
             position: (10.0, 20.0),
             content: "Hello".to_owned(),
@@ -926,6 +945,37 @@ async fn update_and_delete_use_the_stored_ownership() {
 }
 
 #[tokio::test]
+async fn update_comment_refreshes_the_cached_page_name() {
+    let store = Arc::new(Store::member());
+    let router = app(Arc::clone(&store));
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-comment",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(COMMENT)),
+                (Value::kw("content"), Value::str("Edited")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::UpdateComment {
+            comment_id: COMMENT,
+            page_name: Some("Page 1".to_owned()),
+            content: "Edited".to_owned(),
+            mentions: Vec::new(),
+            now_ms: NOW,
+        }]
+    );
+}
+
+#[tokio::test]
 async fn status_and_position_writes_use_the_request_clock() {
     let store = Arc::new(Store::member());
     let router = app(Arc::clone(&store));
@@ -1033,6 +1083,7 @@ async fn create_comment_returns_the_author_fields() {
         store.calls(),
         vec![Call::CreateComment {
             thread_id: THREAD,
+            page_name: Some("Page 1".to_owned()),
             content: "Second".to_owned(),
             mentions: vec![MENTION],
             now_ms: NOW,

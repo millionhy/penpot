@@ -286,8 +286,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         &config,
         Arc::clone(&projects),
         deletion_delay,
-        blob_store,
-        file_data_writer,
+        Arc::clone(&blob_store),
+        Arc::clone(&file_data_writer),
         binfile_storage,
         binfile_import_storage,
         media_store,
@@ -304,7 +304,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_profile_commands(&mut registry, &database, &config, profile_media, &cookie);
     register_email_change_commands(&mut registry, &database, &config, token.clone());
     register_access_token_commands(&mut registry, &database, token.clone(), quotes.clone());
-    register_comment_commands(&mut registry, &database, quotes.clone());
+    register_comment_commands(
+        &mut registry,
+        &database,
+        &config,
+        blob_store,
+        file_data_writer,
+        quotes.clone(),
+    );
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
@@ -879,9 +886,23 @@ fn register_email_change_commands(
 fn register_comment_commands(
     registry: &mut Registry,
     database: &Database,
+    config: &Config,
+    blob_store: Arc<dyn FileBlobStore>,
+    file_data_writer: Arc<dyn FileDataWriter>,
     quotes: Option<Arc<QuoteChecker>>,
 ) {
-    CommentCommands::new(Arc::new(PgCommentStore::new(database.clone())))
+    // The cached thread `page-name` needs the same read path as `get-file`,
+    // so build a configured file store next to the comment store.
+    let file_store: Arc<dyn rpc::commands::files::FileStore> =
+        Arc::new(PgFileStore::new(database.clone()).with_file_data(
+            Arc::clone(&blob_store),
+            file_data_writer,
+            file_data_backend(config),
+        ));
+    let page_names: Arc<dyn rpc::commands::comments::CommentFileData> = Arc::new(
+        rpc::commands::comments::FilePageNames::new(file_store, Some(blob_store)),
+    );
+    CommentCommands::new(Arc::new(PgCommentStore::new(database.clone())), page_names)
         .with_quotes(quotes)
         .register(registry);
 }

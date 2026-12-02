@@ -106,6 +106,7 @@ async fn comments_round_trip() {
             file_id,
             owner_id,
             page_id,
+            page_name: Some("Page 1"),
             frame_id,
             position: (12.5, 30.0),
             content: "Hello",
@@ -115,7 +116,7 @@ async fn comments_round_trip() {
         .await
         .expect("create thread");
     assert_eq!(thread.seqn, 1);
-    assert_eq!(thread.page_name, None);
+    assert_eq!(thread.page_name.as_deref(), Some("Page 1"));
     assert_eq!(
         thread.participants,
         transit::Value::Set([transit::Value::Uuid(owner_id)].into_iter().collect())
@@ -152,6 +153,7 @@ async fn comments_round_trip() {
             id: second_comment_id,
             thread_id,
             owner_id: member_id,
+            page_name: Some("Page 1"),
             content: "Reply",
             mentions: &[owner_id],
             now_ms: later_ms,
@@ -179,7 +181,14 @@ async fn comments_round_trip() {
     assert_eq!(participants, BTreeSet::from([owner_id, member_id]));
 
     assert!(!store
-        .update_comment(second_comment_id, owner_id, "hijack", &[], later_ms)
+        .update_comment(
+            second_comment_id,
+            owner_id,
+            "hijack",
+            &[],
+            Some("Page 1"),
+            later_ms
+        )
         .await
         .expect("foreign update"));
     assert!(store
@@ -188,6 +197,7 @@ async fn comments_round_trip() {
             member_id,
             "Edited",
             &[owner_id],
+            Some("Renamed page"),
             later_ms
         )
         .await
