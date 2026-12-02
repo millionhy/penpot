@@ -2351,6 +2351,11 @@ set/ordered-set，nil 仍放行；vector 报 `is not a set`，非关键字条目
 继续逐项报错。夹具改成 set 并新增 vector 被拒断言。rpc lib 364 条
 通过，fmt 与 clippy 通过。
 
+M267 补 typography 附加字段：`check_typographies` 校验每条排版的
+`modified-at` 为 instant、`plugin-data` 为插件数据 map，错误标签带
+typography id。新增一条用例覆盖两种错误。rpc lib 365 条通过，fmt
+与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

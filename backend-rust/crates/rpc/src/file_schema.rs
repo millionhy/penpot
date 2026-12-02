@@ -2066,6 +2066,13 @@ fn check_typographies(typographies: Option<&Value>, errors: &mut Vec<String>) {
                 errors.push(format!("typography {id} :path is not a string"));
             }
         }
+        let label = format!("typography {id}");
+        check_optional_instant(typography, "modified-at", &label, errors);
+        check_plugin_data(
+            &format!("{label} :plugin-data"),
+            typography.get_kw("plugin-data"),
+            errors,
+        );
     }
 }
 
@@ -2750,6 +2757,49 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.contains("no string :font-id")));
+    }
+
+    #[test]
+    fn typography_optional_fields_are_checked() {
+        let mut data = valid_file();
+        let id = Uuid::from_u128(12);
+        let typography = Value::map([
+            (Value::kw("id"), Value::Uuid(id)),
+            (Value::kw("name"), Value::str("Body")),
+            (Value::kw("font-id"), Value::str("sourcesanspro")),
+            (Value::kw("font-family"), Value::str("sourcesanspro")),
+            (Value::kw("font-variant-id"), Value::str("regular")),
+            (Value::kw("font-size"), Value::str("16")),
+            (Value::kw("font-weight"), Value::str("400")),
+            (Value::kw("font-style"), Value::str("normal")),
+            (Value::kw("line-height"), Value::str("1.2")),
+            (Value::kw("letter-spacing"), Value::str("0")),
+            (Value::kw("text-transform"), Value::str("none")),
+            (Value::kw("modified-at"), Value::str("now")),
+            (
+                Value::kw("plugin-data"),
+                Value::map([(Value::str("bad"), Value::map([]))]),
+            ),
+        ]);
+        set_key(
+            &mut data,
+            "typographies",
+            Value::map([(Value::Uuid(id), typography)]),
+        );
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":modified-at is not an instant")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":plugin-data contains a non-keyword key")),
+            "{dump}"
+        );
     }
 
     #[test]
