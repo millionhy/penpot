@@ -2828,6 +2828,15 @@ update-file-data! 在 fmg/migrate-file libs 前解析库的顺序。rpc lib
 已知偏差：导入路径在参考实现里也是空库集合（relations 最后才写），
 get-file 读路径仍不迁移，未跑 live PG。
 
+M347 让读取时迁移：FileStore 新增 file_library_ids，PG 委托
+LibraryStore::library_dependencies 做递归库遍历；get-file 用
+need_migration 判断，旧文件先 decode_realized_file、补 :id，再按链接
+库调用 migrate_file_with_libraries，回写 data/version/migrations 与
+迁移带来的 features；当前版本文件仍按客户端 feature 决定 realize。
+解码与迁移分支抽成 read_file_data。rpc files 162 条、pg lib 76 条
+通过；fmt 与 clippy 通过。已知偏差：迁移只在内存返回，未写回
+file/file_data/file_migration；未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

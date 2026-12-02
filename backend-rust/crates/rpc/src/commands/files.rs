@@ -68,6 +68,8 @@ use uuid::Uuid;
 use crate::auth::Clock;
 use crate::climit::command_limits;
 use crate::context::CommandContext;
+use crate::file_migrations;
+use crate::file_validation::Libraries;
 use crate::media;
 use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -482,6 +484,14 @@ pub trait FileStore: Send + Sync {
 
     /// The `sql:files-with-data` row for one live file, `None` when absent.
     async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause>;
+
+    /// `get-file-libraries`: every direct or indirect library id.
+    ///
+    /// The default keeps fakes simple; the read-migration pass then sees no
+    /// linked libraries.
+    async fn file_library_ids(&self, _file_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        Ok(Vec::new())
+    }
 
     /// Stored `file_tagged_object_thumbnail` media ids of one file, keyed by
     /// the formatted object id (`<file>/<page>/<frame>/frame`).
@@ -1535,6 +1545,25 @@ pub(crate) async fn decode_realized_file(
     Ok(data)
 }
 
+/// `get-resolved-file-libraries` for the read-migration pass: every linked
+/// file decoded without its own migration pass, as the reference does.
+async fn load_read_libraries(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    file_id: Uuid,
+) -> Result<Libraries, Cause> {
+    let mut libraries = Libraries::new();
+    for id in store.file_library_ids(file_id).await? {
+        if id == file_id {
+            continue;
+        }
+        if let Some(row) = store.file_bundle(id).await? {
+            libraries.insert(id, decode_realized_file(store, blob_store, &row).await?);
+        }
+    }
+    Ok(libraries)
+}
+
 fn set_file_shared(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
@@ -1764,6 +1793,83 @@ pub(crate) fn check_file_features(
     Ok(())
 }
 
+struct ReadFileData {
+    data: Value,
+    version: Option<i32>,
+    migrations: Vec<String>,
+    features: Vec<String>,
+}
+
+/// Mirrors `bfc/get-file`: outdated files are realized and migrated before
+/// the feature checks, while current files only realize what the client
+/// cannot decode.
+async fn read_file_data(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    row: &FileBundleRow,
+    file_id: Uuid,
+    client_features: Option<&Value>,
+) -> Result<ReadFileData, Cause> {
+    let mut version = row.version;
+    let mut migrations = row.migrations.clone();
+    let mut features = row.features.clone();
+    let data = if file_migrations::need_migration(version.map(i64::from), &migrations) {
+        let mut data = decode_realized_file(store, blob_store, row).await?;
+        if let Value::Map(mut map) = data {
+            map.insert(Value::kw("id"), Value::Uuid(file_id));
+            data = Value::Map(map);
+        }
+        let libraries = load_read_libraries(store, blob_store, file_id).await?;
+        let outcome = file_migrations::migrate_file_with_libraries(
+            version.map(i64::from),
+            &migrations,
+            file_id,
+            &mut data,
+            &libraries,
+        )?;
+        version = Some(i32::try_from(outcome.version).map_err(|_| {
+            cause(
+                "internal",
+                "file-migration-version-invalid",
+                Some("the migration version does not fit the file column"),
+            )
+        })?);
+        migrations = outcome.migrations;
+        for feature in outcome.features {
+            if !features.contains(&feature) {
+                features.push(feature);
+            }
+        }
+        data
+    } else {
+        let mut data = decode_file_blob(
+            row.backend,
+            row.data.as_deref(),
+            row.storage_ref_id.as_deref(),
+            blob_store,
+        )
+        .await?;
+        if realize::needs_realize(&row.features, client_features, "fdata/pointer-map") {
+            let loader = FilePointers {
+                store,
+                blob_store,
+                file_id,
+            };
+            data = realize::realize_pointers(data, &loader).await?;
+        }
+        if realize::needs_realize(&row.features, client_features, "fdata/objects-map") {
+            data = realize::realize_objects(data);
+        }
+        data
+    };
+    Ok(ReadFileData {
+        data,
+        version,
+        migrations,
+        features,
+    })
+}
+
 fn get_file(
     store: Arc<dyn FileStore>,
     blob_store: Option<Arc<dyn FileBlobStore>>,
@@ -1791,27 +1897,22 @@ fn get_file(
         };
         let team_features = config::team_enabled_from(&enabled_features, &row.team_features);
         check_client_features(&team_features, ctx.param("features"))?;
-        check_file_features(&team_features, &row.features)?;
-        let mut data = decode_file_blob(
-            row.backend,
-            row.data.as_deref(),
-            row.storage_ref_id.as_deref(),
+        let client_features = ctx.param("features");
+        let ReadFileData {
+            data,
+            version,
+            migrations,
+            features: file_features,
+        } = read_file_data(
+            store.as_ref(),
             blob_store.as_deref(),
+            &row,
+            file_id,
+            client_features,
         )
         .await?;
-        let client_features = ctx.param("features");
-        if realize::needs_realize(&row.features, client_features, "fdata/pointer-map") {
-            let loader = FilePointers {
-                store: store.as_ref(),
-                blob_store: blob_store.as_deref(),
-                file_id,
-            };
-            data = realize::realize_pointers(data, &loader).await?;
-        }
-        if realize::needs_realize(&row.features, client_features, "fdata/objects-map") {
-            data = realize::realize_objects(data);
-        }
-        let features: BTreeSet<String> = row.features.into_iter().collect();
+        check_file_features(&team_features, &file_features)?;
+        let features: BTreeSet<String> = file_features.into_iter().collect();
         Ok(CommandResult::ok(Value::map([
             (Value::kw("id"), Value::Uuid(row.id)),
             (
@@ -1831,12 +1932,11 @@ fn get_file(
             (Value::kw("vern"), Value::Integer(i64::from(row.vern))),
             (
                 Value::kw("version"),
-                row.version
-                    .map_or(Value::Nil, |value| Value::Integer(i64::from(value))),
+                version.map_or(Value::Nil, |value| Value::Integer(i64::from(value))),
             ),
             (
                 Value::kw("migrations"),
-                Value::Set(row.migrations.into_iter().map(Value::str).collect()),
+                Value::Set(migrations.into_iter().map(Value::str).collect()),
             ),
             (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
             (Value::kw("is-shared"), Value::Bool(row.is_shared)),

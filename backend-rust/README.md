@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M346 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M347 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M347 已有：读取时迁移。`FileStore` 新增 `file_library_ids`，PG 委托
+  `LibraryStore::library_dependencies`；`get-file` 按
+  `need_migration` 判断，旧文件先 `decode_realized_file`、补 `:id`，
+  再带链接库跑 `file_migrations::migrate_file_with_libraries`，回写
+  `data`/`version`/`migrations` 与迁移 features；当前版本仍走
+  客户端 feature 决定的 realize。rpc files 162 条、pg lib 76 条通过。
+  已知偏差：迁移只在内存返回，未写回 `file`/`file_data`/
+  `file_migration`；未跑 live PG。
 - M346 已有：迁移读取链接库。`rpc::file_update::libraries_required`
   在迁移待执行或任一验证 flag 打开时要求加载库；PG 适配器先算
   `need_migration`，需要时调用 `load_libraries`，迁移与引用完整性校验

@@ -16,7 +16,7 @@ use rpc::commands::auth::{
 };
 use rpc::commands::dashboard::ProjectRow;
 use rpc::commands::file_create::{
-    CreateFileCommands, FileCreateStore, NewFile, AVAILABLE_MIGRATIONS,
+    CreateFileCommands, FileCreateStore, NewFile, AVAILABLE_MIGRATIONS, FILE_VERSION,
 };
 use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileCopy,
@@ -3211,11 +3211,14 @@ fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow 
         has_media_trimmed: false,
         revn: 7,
         vern: 3,
-        version: None,
+        version: Some(67),
         ignore_sync_until_ms: None,
         comment_thread_seqn: 2,
         features: vec!["components/v2".to_owned(), "components/v2".to_owned()],
-        migrations: Vec::new(),
+        migrations: AVAILABLE_MIGRATIONS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
         team_features: vec!["components/v2".to_owned()],
         backend,
         data,
@@ -3607,7 +3610,10 @@ async fn get_file_decodes_the_blob_and_reports_permissions() {
         Some(blob_v1(r#"["^ ","~:pages",["~#set",[]]]"#)),
     );
     bundle.version = Some(67);
-    bundle.migrations = vec!["0030-remove-stroke-per-side-attr".to_owned()];
+    bundle.migrations = AVAILABLE_MIGRATIONS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
     files.bundle = Some(bundle);
     let router = app(files, Projects::same_team());
     let cookie = login_cookie(&router).await;
@@ -3632,11 +3638,10 @@ async fn get_file_decodes_the_blob_and_reports_permissions() {
         .get_kw("migrations")
         .and_then(Value::items)
         .expect("migrations");
-    assert_eq!(migrations.len(), 1);
-    assert_eq!(
-        migrations[0].as_str(),
-        Some("0030-remove-stroke-per-side-attr")
-    );
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+    assert!(migrations
+        .iter()
+        .any(|value| value.as_str() == Some("0030-remove-stroke-per-side-attr")));
     assert_eq!(
         file.get_kw("comment-thread-seqn").and_then(Value::as_i64),
         Some(2)
@@ -3712,6 +3717,66 @@ async fn get_file_rejects_a_client_without_a_required_feature() {
         error.get_kw("feature").and_then(Value::as_str),
         Some("layout/grid")
     );
+}
+
+#[tokio::test]
+async fn get_file_migrates_an_outdated_file_on_read() {
+    let mut files = Files::editor();
+    let page = Uuid::from_u128(0x50a9e);
+    let data = Value::map([
+        (Value::kw("version"), Value::Integer(10)),
+        (Value::kw("pages"), Value::vector([Value::Uuid(page)])),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("name"), Value::str("Page")),
+                    (Value::kw("objects"), Value::map([])),
+                ]),
+            )]),
+        ),
+    ]);
+    let mut row = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
+    row.version = Some(10);
+    row.migrations = Vec::new();
+    row.team_features = vec![
+        "components/v2".to_owned(),
+        "fdata/path-data".to_owned(),
+        "fdata/shape-data-type".to_owned(),
+    ];
+    files.bundle = Some(row);
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file",
+            Some(&cookie),
+            get_file_params_with_features(&[
+                "fdata/pointer-map",
+                "components/v2",
+                "fdata/path-data",
+                "fdata/shape-data-type",
+            ]),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let file = body(response).await;
+    assert_eq!(status, StatusCode::OK, "{file:?}");
+    assert_eq!(
+        file.get_kw("version").and_then(Value::as_i64),
+        Some(FILE_VERSION)
+    );
+    let migrations = file
+        .get_kw("migrations")
+        .and_then(Value::items)
+        .expect("migrations");
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+    let data = file.get_kw("data").and_then(Value::as_map).expect("data");
+    assert_eq!(data.get_kw("id"), Some(&Value::Uuid(FILE_A)));
 }
 
 #[tokio::test]

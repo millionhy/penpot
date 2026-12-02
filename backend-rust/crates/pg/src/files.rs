@@ -971,6 +971,12 @@ impl FileStore for PgFileStore {
         }))
     }
 
+    /// `bfc/get-file-libraries`: the recursive relation walk used by the
+    /// read-migration pass.
+    async fn file_library_ids(&self, file_id: Uuid) -> Result<Vec<Uuid>, Cause> {
+        rpc::commands::libraries::LibraryStore::library_dependencies(self, &[file_id]).await
+    }
+
     async fn file_object_thumbnails(
         &self,
         file_id: Uuid,
