@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M360 已有：分享链接 fragment 迁移。`read_file_data` 增加 `realize`
+  开关，fragment 范围检查按 `bfc/get-file :read-only? true` 先迁移、
+  不主动 realize、不写回。rpc files 新增 1 条、fragment 4 条与全量
+  172 条通过；fmt 与 clippy 通过。
 - M359 已有：缩略图 props 持久化。`create-file-thumbnail` 接受可选
   `props`，缺省为空 map；PG 用 verbose transit 写
   `file_thumbnail.props`，不再固定 `{}`。rpc files 新增 1 条、缩略图

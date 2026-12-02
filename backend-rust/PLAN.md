@@ -2921,6 +2921,12 @@ M359 补缩略图 props：`create-file-thumbnail` 接受可选 `props`，缺省�
 `'{}'::jsonb`。rpc files 新增 1 条、缩略图 3 条与全量 171 条通过；
 fmt 与 clippy 通过。已知偏差：未跑 live PG。
 
+M360 补分享链接 fragment 迁移：`read_file_data` 增加 `realize` 开关，
+fragment 范围检查按 `bfc/get-file :read-only? true` 的口径先迁移、
+不主动 realize、也不写回。rpc files 新增 1 条、fragment 4 条与全量
+172 条通过；fmt 与 clippy 通过。已知偏差：复刻参考在迁移后丢失指针
+id、导致旧文件检查回 404 的行为。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

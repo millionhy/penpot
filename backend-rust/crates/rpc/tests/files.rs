@@ -7803,6 +7803,65 @@ async fn get_file_fragment_limits_share_links_to_their_pages() {
     }
 }
 
+#[tokio::test]
+async fn get_file_fragment_migrates_share_link_files_without_persisting() {
+    let page = Uuid::from_u128(245);
+    let fragment = Uuid::from_u128(246);
+    let share_id = Uuid::from_u128(247);
+    let mut files = Files::editor();
+    files.permissions = None;
+    files.share_links = vec![(share_id, FILE_A, vec![page])];
+    let mut bundle = bundle_with_pages(
+        &[page],
+        Value::map([(
+            Value::Uuid(page),
+            Value::Pointer {
+                id: Box::new(Value::Uuid(fragment)),
+                meta: None,
+            },
+        )]),
+    );
+    bundle.version = Some(10);
+    bundle.migrations = Vec::new();
+    bundle.features = vec!["components/v2".to_owned(), "fdata/pointer-map".to_owned()];
+    files.bundle = Some(bundle);
+    files.extra_fragments = Arc::new(BTreeMap::from([(
+        (FILE_A, fragment),
+        FileFragmentRow {
+            id: fragment,
+            file_id: FILE_A,
+            created_at_ms: NOW - 500,
+            backend: FileDataBackend::Db,
+            data: Some(blob_value(&page_with_objects(page, Value::map([])))),
+            storage_ref_id: None,
+        },
+    )]));
+    let calls = files.calls.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-fragment",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("fragment-id"), Value::Uuid(fragment)),
+                (Value::kw("share-id"), Value::Uuid(share_id)),
+            ]),
+        ),
+    )
+    .await;
+    // `check-fragment-scope!` runs after `bfc/get-file :read-only? true`
+    // migrated and realized the page pointers, so the reference sees no
+    // pointer ids and answers not-found. Mirror that order here.
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(
+        calls.lock().expect("calls").is_empty(),
+        "a share-link scope check must not persist its migration"
+    );
+}
+
 fn library_row() -> LibraryRow {
     LibraryRow {
         id: Uuid::from_u128(250),

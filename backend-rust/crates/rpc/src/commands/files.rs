@@ -1877,7 +1877,7 @@ async fn read_file_data_and_persist(
     file_id: Uuid,
     client_features: Option<&Value>,
 ) -> Result<ReadFileData, Cause> {
-    let read = read_file_data(store, blob_store, row, file_id, client_features).await?;
+    let read = read_file_data(store, blob_store, row, file_id, client_features, true).await?;
     if read.migrated {
         let version = read.version.ok_or_else(|| {
             cause(
@@ -1914,6 +1914,7 @@ async fn read_file_data(
     row: &FileBundleRow,
     file_id: Uuid,
     client_features: Option<&Value>,
+    realize: bool,
 ) -> Result<ReadFileData, Cause> {
     let mut version = row.version;
     let mut migrations = row.migrations.clone();
@@ -1954,16 +1955,18 @@ async fn read_file_data(
             blob_store,
         )
         .await?;
-        if realize::needs_realize(&row.features, client_features, "fdata/pointer-map") {
-            let loader = FilePointers {
-                store,
-                blob_store,
-                file_id,
-            };
-            data = realize::realize_pointers(data, &loader).await?;
-        }
-        if realize::needs_realize(&row.features, client_features, "fdata/objects-map") {
-            data = realize::realize_objects(data);
+        if realize {
+            if realize::needs_realize(&row.features, client_features, "fdata/pointer-map") {
+                let loader = FilePointers {
+                    store,
+                    blob_store,
+                    file_id,
+                };
+                data = realize::realize_pointers(data, &loader).await?;
+            }
+            if realize::needs_realize(&row.features, client_features, "fdata/objects-map") {
+                data = realize::realize_objects(data);
+            }
         }
         data
     };
@@ -2238,13 +2241,13 @@ async fn fragment_in_share_scope(
     let Some(row) = store.file_bundle(file_id).await? else {
         return Ok(false);
     };
-    let data = decode_file_blob(
-        row.backend,
-        row.data.as_deref(),
-        row.storage_ref_id.as_deref(),
-        blob_store,
-    )
-    .await?;
+    // `check-fragment-scope!` reads through `bfc/get-file :read-only? true`:
+    // outdated files migrate in memory but the result is not written back.
+    // A current file keeps its pointer maps, because Clojure does not ask for
+    // realization on this path.
+    let data = read_file_data(store, blob_store, &row, file_id, None, false)
+        .await?
+        .data;
     let Some(data) = data.as_map() else {
         return Ok(false);
     };
@@ -2311,6 +2314,7 @@ fn get_page(
             &row,
             file_id,
             ctx.param("features"),
+            true,
         )
         .await?;
         check_file_features(&team_features, &file_features)?;
