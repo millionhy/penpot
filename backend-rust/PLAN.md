@@ -1962,7 +1962,11 @@ tokens-lib 生成 tagged tokens-status。`file_migrations` 90 条测试
 M208 补 token 集 id 去重：`0014-fix-tokens-lib-duplicate-ids` 递归
 扫描 `:sets` 分组，保留首个 id，重复项换新 UUID，tagged 与 map 形态
 都原样保留。`file_migrations` 93 条测试通过；rpc 全量、fmt 与
-clippy 通过。已实现 79/86 条迁移，剩 7 条。
+clippy 通过。已实现 79/86 条迁移，剩 7 条。M209 补组件复制环：
+`legacy-62` 找 `:id` 等于 `:shape-ref` 的图形，定位所在实例头后摘除
+整段复制的组件链接；组件对象 map 变体不变。`file_migrations` 95 条
+测试通过；rpc 全量、fmt 与 clippy 通过。已实现 80/86 条迁移，
+剩 6 条。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

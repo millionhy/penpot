@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.304 为 M208（token 集 id 去重迁移）；§7.303 为 M207（页面位置与 token 状态迁移） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M208 已提交 |
+| 最新记录 | §7.305 为 M209（组件复制环迁移）；§7.304 为 M208（token 集 id 去重迁移） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M209 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -292,6 +292,7 @@
 | 阶段 B（M206） | **M206 ✅（2026-12-02）**：swap-slot 与页面选项迁移。`legacy-48` 只让 subcopy head 保留 swap-slot touched；`legacy-51` 过滤无效库颜色；`legacy-55` 把页面 options 的 grids/background/flows/guides/comment 位置迁到页面级；`legacy-56` 过滤 shape 与文本节点 fills，并删除 nil `shape-ref`。`file_migrations` 87 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.302。已实现 75/86 条迁移，剩 11 条 |
 | 阶段 B（M207） | **M207 ✅（2026-12-02）**：页面位置与 token 状态迁移。`legacy-57` 清理 nil 页面并规范 comment 位置；`0016` 从 position-data 恢复文本叶节点 fills；`0027` 从 legacy tokens-lib 生成 tagged tokens-status。`file_migrations` 90 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.303。已实现 78/86 条迁移，剩 8 条 |
 | 阶段 B（M208） | **M208 ✅（2026-12-02）**：token 集 id 去重迁移。`0014-fix-tokens-lib-duplicate-ids` 递归扫描 `:sets` 分组，保留首个 id，重复项换新 UUID；tagged token-set 与 map/list 形态原样保留。`file_migrations` 93 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.304。已实现 79/86 条迁移，剩 7 条 |
+| 阶段 B（M209） | **M209 ✅（2026-12-02）**：组件复制环迁移。`legacy-62` 找 `:id` 等于 `:shape-ref` 的图形，沿 parent-id 定位实例头后按 `ctk/detach-shape` 摘除整段复制，嵌套实例停止。`file_migrations` 95 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.305。已实现 80/86 条迁移，剩 6 条 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

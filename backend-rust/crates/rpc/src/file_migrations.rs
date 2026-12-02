@@ -74,6 +74,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-56",
     "legacy-57",
     "legacy-59",
+    "legacy-62",
     "legacy-65",
     "legacy-66",
     "legacy-67",
@@ -316,6 +317,10 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             update_pages(data, |page| Ok(fix_comment_thread_positions(page)))
         }
         "legacy-59" => update_containers(data, |shape| Ok(keywordize_touched(shape))),
+        "legacy-62" => {
+            detach_component_cycle_instances(data);
+            Ok(())
+        }
         "legacy-65" => {
             strip_plugin_data_nils_everywhere(data);
             Ok(())
@@ -2664,6 +2669,126 @@ fn fix_component_objects(data: &mut Value) {
         out
     });
     set_key(data, "components", updated);
+}
+
+/// legacy-62: a shape whose `:shape-ref` points at itself makes the copy
+/// graph cycle; detach the whole instance copy that contains it.
+fn detach_component_cycle_instances(data: &mut Value) {
+    let Some(components) = data.get_kw("components").cloned() else {
+        return;
+    };
+    if !components.is_map() {
+        return;
+    }
+    let updated = map_values_infallible(&components, fix_component_cycles);
+    set_key(data, "components", updated);
+}
+
+fn fix_component_cycles(component: &Value) -> Value {
+    let Some(objects) = component.get_kw("objects").cloned() else {
+        return component.clone();
+    };
+    let Some(map) = objects.as_map() else {
+        return component.clone();
+    };
+    let mut heads = std::collections::BTreeSet::new();
+    for (_, shape) in map.iter() {
+        let id = shape.get_kw("id").and_then(Value::as_uuid);
+        if id.is_some() && id == shape.get_kw("shape-ref").and_then(Value::as_uuid) {
+            if let Some(head_id) = head_shape(&objects, shape)
+                .and_then(|head| head.get_kw("id"))
+                .and_then(Value::as_uuid)
+            {
+                heads.insert(head_id);
+            }
+        }
+    }
+    if heads.is_empty() {
+        return component.clone();
+    }
+    let mut detach = std::collections::BTreeSet::new();
+    for head in heads {
+        let mut ancestors = Vec::new();
+        collect_instance_shape_ids(&objects, head, &mut ancestors, &mut detach);
+    }
+    let mut out = Map::new();
+    for (key, shape) in map.iter() {
+        let item = if key.as_uuid().is_some_and(|id| detach.contains(&id)) {
+            detach_component_shape(shape)
+        } else {
+            shape.clone()
+        };
+        out.insert(key.clone(), item);
+    }
+    with_key(component, "objects", rebuild_like(&objects, out))
+}
+
+/// `ctn/get-head-shape`: nearest ancestor that is an instance head, stopping
+/// at the page root or a shape outside a component copy.
+fn head_shape<'a>(objects: &'a Value, shape: &'a Value) -> Option<&'a Value> {
+    let mut current = shape;
+    loop {
+        let is_root = current.get_kw("type").and_then(Value::as_keyword) == Some("frame")
+            && current.get_kw("id").and_then(Value::as_uuid) == Some(Uuid::nil());
+        if is_root {
+            return None;
+        }
+        if current
+            .get_kw("component-id")
+            .is_some_and(|value| !value.is_nil())
+        {
+            return Some(current);
+        }
+        if current.get_kw("shape-ref").is_none_or(Value::is_nil) {
+            return None;
+        }
+        let parent = current.get_kw("parent-id").and_then(Value::as_uuid)?;
+        current = objects.get(&Value::Uuid(parent))?;
+    }
+}
+
+/// `ctn/get-children-in-instance`: walk down `:shapes` but stop at nested
+/// instance heads that are not the starting head.
+fn collect_instance_shape_ids(
+    objects: &Value,
+    id: Uuid,
+    ancestors: &mut Vec<Uuid>,
+    out: &mut std::collections::BTreeSet<Uuid>,
+) {
+    let Some(shape) = objects.get(&Value::Uuid(id)) else {
+        return;
+    };
+    let is_head = shape
+        .get_kw("component-id")
+        .is_some_and(|value| !value.is_nil());
+    if is_head && !ancestors.is_empty() {
+        return;
+    }
+    ancestors.push(id);
+    out.insert(id);
+    if let Some(children) = shape.get_kw("shapes").and_then(Value::items) {
+        for child in children.iter().filter_map(|child| child.as_uuid()) {
+            collect_instance_shape_ids(objects, child, ancestors, out);
+        }
+    }
+    ancestors.pop();
+}
+
+/// `ctk/detach-shape`.
+fn detach_component_shape(shape: &Value) -> Value {
+    let mut out = shape.clone();
+    for key in [
+        "component-id",
+        "component-file",
+        "component-root",
+        "main-instance",
+        "remote-synced",
+        "shape-ref",
+        "touched",
+    ] {
+        remove_key(&mut out, key);
+    }
+    out
 }
 
 /// legacy-41: shapes with a selrect but missing geometry copy it back.
@@ -9400,5 +9525,193 @@ mod tests {
         )
         .expect("migrate without sets");
         assert!(data.get_kw("tokens-lib").expect("lib").is_map());
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the fixture spells out every shape in the copy graph"
+    )]
+    fn migration_legacy_62_detaches_instance_with_self_shape_ref() {
+        let root = Uuid::nil();
+        let head = Uuid::from_u128(201);
+        let child = Uuid::from_u128(202);
+        let cycle = Uuid::from_u128(203);
+        let nested = Uuid::from_u128(204);
+        let nested_child = Uuid::from_u128(205);
+        let component_id = Uuid::from_u128(206);
+        let objects = object_map(vec![
+            (
+                root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                ]),
+            ),
+            (
+                head,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(head)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("parent-id"), Value::Uuid(root)),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("component-file"), Value::Uuid(component_id)),
+                    (Value::kw("component-root"), Value::Bool(true)),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(207))),
+                    (Value::kw("touched"), Value::Set(Set::new())),
+                    (Value::kw("shapes"), Value::List(vec![Value::Uuid(child)])),
+                ]),
+            ),
+            (
+                child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(head)),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(208))),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(cycle), Value::Uuid(nested)]),
+                    ),
+                ]),
+            ),
+            (
+                cycle,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(cycle)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(child)),
+                    (Value::kw("shape-ref"), Value::Uuid(cycle)),
+                ]),
+            ),
+            (
+                nested,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(nested)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(child)),
+                    (Value::kw("component-id"), Value::Uuid(Uuid::from_u128(209))),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(210))),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(nested_child)]),
+                    ),
+                ]),
+            ),
+            (
+                nested_child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(nested_child)),
+                    (Value::kw("parent-id"), Value::Uuid(nested)),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(211))),
+                ]),
+            ),
+        ]);
+        let mut data = Value::map([(
+            Value::kw("components"),
+            Value::map([(
+                Value::Uuid(component_id),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(component_id)),
+                    (Value::kw("deleted"), Value::Bool(true)),
+                    (Value::kw("objects"), Value::ObjectsMap(objects)),
+                ]),
+            )]),
+        )]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-62"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let component = data
+            .get_kw("components")
+            .and_then(|items| items.get(&Value::Uuid(component_id)))
+            .expect("component");
+        let objects = component.get_kw("objects").expect("objects");
+        assert!(matches!(objects, Value::ObjectsMap(_)));
+        for id in [head, child, cycle] {
+            let shape = objects.get(&Value::Uuid(id)).expect("detached shape");
+            for key in [
+                "component-id",
+                "component-file",
+                "component-root",
+                "main-instance",
+                "remote-synced",
+                "shape-ref",
+                "touched",
+            ] {
+                assert!(shape.get_kw(key).is_none(), "{key} stays detached");
+            }
+            assert_eq!(shape.get_kw("id").and_then(Value::as_uuid), Some(id));
+        }
+        let nested_shape = objects.get(&Value::Uuid(nested)).expect("nested head");
+        assert!(nested_shape.get_kw("component-id").is_some());
+        let nested_child_shape = objects
+            .get(&Value::Uuid(nested_child))
+            .expect("nested child");
+        assert!(nested_child_shape.get_kw("shape-ref").is_some());
+    }
+
+    #[test]
+    fn migration_legacy_62_keeps_acyclic_components() {
+        let component_id = Uuid::from_u128(221);
+        let head = Uuid::from_u128(222);
+        let child = Uuid::from_u128(223);
+        let objects = object_map(vec![
+            (
+                head,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(head)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(224))),
+                    (Value::kw("shapes"), Value::List(vec![Value::Uuid(child)])),
+                ]),
+            ),
+            (
+                child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(head)),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(225))),
+                ]),
+            ),
+        ]);
+        let before = Value::map([
+            (Value::kw("id"), Value::Uuid(component_id)),
+            (Value::kw("objects"), Value::ObjectsMap(objects.clone())),
+        ]);
+        let mut data = Value::map([(
+            Value::kw("components"),
+            Value::map([(Value::Uuid(component_id), before.clone())]),
+        )]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-62"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let component = data
+            .get_kw("components")
+            .and_then(|items| items.get(&Value::Uuid(component_id)))
+            .expect("component");
+        assert_eq!(component, &before);
+
+        let mut empty = Value::map([]);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-62"),
+            Uuid::nil(),
+            &mut empty,
+        )
+        .expect("migrate without components");
     }
 }
