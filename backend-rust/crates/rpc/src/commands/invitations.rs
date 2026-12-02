@@ -379,6 +379,7 @@ impl InvitationCommands {
             let public_uri = self.public_uri.clone();
             let queue = self.queue.clone();
             let clock = Arc::clone(&self.clock);
+            let quotes = self.quotes.clone();
             registry.register(
                 Command::new("create-team-access-request", move |ctx| {
                     create_team_access_request(
@@ -386,6 +387,7 @@ impl InvitationCommands {
                         public_uri.clone(),
                         queue.clone(),
                         Arc::clone(&clock),
+                        quotes.clone(),
                         ctx,
                     )
                 })
@@ -958,6 +960,25 @@ pub(crate) fn member_is_muted() -> Cause {
     )
 }
 
+/// The two access-request quotas, team first like `teams-invitations.clj`.
+async fn check_access_request_quotes(
+    quotes: Option<&QuoteChecker>,
+    profile_id: Uuid,
+    team_id: Uuid,
+) -> Result<(), Cause> {
+    let Some(quotes) = quotes else {
+        return Ok(());
+    };
+    let request = QuoteRequest::new(profile_id).with_team(team_id);
+    quotes
+        .check(QuoteTarget::TeamAccessRequestsPerTeam, &request)
+        .await?;
+    quotes
+        .check(QuoteTarget::TeamAccessRequestsPerRequester, &request)
+        .await?;
+    Ok(())
+}
+
 /// `create-team-access-request`: store the request row and mail the team
 /// owner.
 fn create_team_access_request(
@@ -965,6 +986,7 @@ fn create_team_access_request(
     public_uri: String,
     queue: String,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -990,6 +1012,8 @@ fn create_team_access_request(
             None => None,
         };
         let owner = store.team_owner(team.id).await?.ok_or_else(not_found)?;
+
+        check_access_request_quotes(quotes.as_deref(), profile_id, team.id).await?;
 
         if requester.is_muted {
             return Err(member_is_muted());

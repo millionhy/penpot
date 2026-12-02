@@ -1230,6 +1230,10 @@ impl TeamAccessStore for AccessStore {
 }
 
 fn app_with_access(access: Arc<AccessStore>) -> Router {
+    app_with_access_quotes(access, None)
+}
+
+fn app_with_access_quotes(access: Arc<AccessStore>, quotes: Option<Arc<QuoteChecker>>) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -1252,6 +1256,7 @@ fn app_with_access(access: Arc<AccessStore>) -> Router {
     )
     .with_team_access(access as Arc<dyn TeamAccessStore>)
     .with_clock(Arc::new(|| NOW))
+    .with_quotes(quotes)
     .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -1357,6 +1362,75 @@ async fn personal_file_request_uses_the_view_only_template() {
         .expect("text");
     assert!(text.contains("view-only access"));
     assert!(text.contains("page-id=00000000-0000-0000-0000-000000000009"));
+}
+
+#[tokio::test]
+async fn team_access_request_checks_the_team_quote() {
+    let access = Arc::new(AccessStore::team_request());
+    let quotes = Arc::new(Quotes {
+        limits: BTreeMap::from([(QuoteTarget::TeamAccessRequestsPerTeam, 1)]),
+        usage: BTreeMap::from([(QuoteTarget::TeamAccessRequestsPerTeam, 1)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_access_quotes(
+        Arc::clone(&access),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(Some(TEAM), None, false),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("team-access-requests-per-team")
+    );
+    assert!(access.upserts.lock().expect("upserts").is_empty());
+}
+
+#[tokio::test]
+async fn team_access_request_checks_the_requester_quote() {
+    let access = Arc::new(AccessStore::team_request());
+    let quotes = Arc::new(Quotes {
+        limits: BTreeMap::from([
+            (QuoteTarget::TeamAccessRequestsPerTeam, 10),
+            (QuoteTarget::TeamAccessRequestsPerRequester, 2),
+        ]),
+        usage: BTreeMap::from([(QuoteTarget::TeamAccessRequestsPerRequester, 2)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_access_quotes(
+        Arc::clone(&access),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(Some(TEAM), None, false),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("team-access-requests-per-requester")
+    );
+    assert!(access.upserts.lock().expect("upserts").is_empty());
 }
 
 #[tokio::test]

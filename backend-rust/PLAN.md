@@ -2432,6 +2432,12 @@ M279 补快照配额：`SnapshotCommands` 接 `snapshots-per-file` 与
 两条（file/team 目标拒绝），153 条通过；fmt 与 clippy 通过。已知偏差：
 `quotes` flag 关闭时仍用固定配置，剩余 4 个配额目标未接线。
 
+M280 补访问申请配额：`create-team-access-request` 在解析团队与 owner
+后、静音与邮件信誉检查前检查 `team-access-requests-per-team` 与
+`team-access-requests-per-requester`，检查抽成独立函数。邀请集成新增
+两条拒绝用例，32 条通过；fmt 与 clippy 通过。已知偏差：组织初始化
+未接，剩余 2 个配额目标未接线。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
