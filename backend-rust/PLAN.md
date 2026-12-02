@@ -2311,6 +2311,12 @@ container 的口径一致。既有颜色用例增加非 instant `modified-at` �
 非 map `plugin-data` 断言；rpc lib 362 条通过，fmt 与 clippy 通过。
 已知偏差：完整 malli `schema:data` 未逐项移植。
 
+M260 补几何原语数值范围：`check_rect` 要求 x/y/width/height 与
+x1/y1/x2/y2 都是安全数值，缺失同样报错；`check_point_at`、`check_matrix`
+与 rect/circle 的 rx/ry 也改走 `safe_number`。夹具补齐角点字段，
+既有断言改用新文案；rpc lib 362 条通过，fmt 与 clippy 通过。
+已知偏差：完整 malli `schema:data` 未逐项移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

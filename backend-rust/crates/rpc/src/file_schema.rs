@@ -407,8 +407,8 @@ fn require_shapes(id: Uuid, kind: &str, shape: &transit::Map, errors: &mut Vec<S
 /// `schema:rect-attrs` / `schema:circle-attrs`: legacy corner radii.
 fn check_radii(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
     let label = format!("shape {id}");
-    check_number(&label, shape, "rx", errors);
-    check_number(&label, shape, "ry", errors);
+    check_safe_number(&label, shape, "rx", errors);
+    check_safe_number(&label, shape, "ry", errors);
 }
 
 /// `schema:image-attrs`: the stored image metadata.
@@ -448,16 +448,18 @@ fn check_svg_raw(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
     }
 }
 
-/// `::grc/rect`: x/y/width/height are required numbers.
+/// `::grc/rect`: the four corners plus x/y/width/height are safe numbers.
 fn check_rect(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>) {
     let Some(map) = value.as_map() else {
         errors.push(format!("shape {shape} :{field} is not a map"));
         return;
     };
-    for key in ["x", "y", "width", "height"] {
+    for key in ["x", "y", "width", "height", "x1", "y1", "x2", "y2"] {
         match map.get_kw(key) {
-            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-            Some(_) => errors.push(format!("shape {shape} :{field} :{key} is not a number")),
+            Some(value) if safe_number(value) => {}
+            Some(_) => errors.push(format!(
+                "shape {shape} :{field} :{key} is not a safe number"
+            )),
             None => errors.push(format!("shape {shape} :{field} has no :{key}")),
         }
     }
@@ -471,7 +473,7 @@ fn check_point(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
     check_point_at(&format!("shape {shape} :points entry"), value, errors);
 }
 
-/// `::gpt/point`: x and y are required numbers.
+/// `::gpt/point`: x and y are required safe numbers.
 fn check_point_at(label: &str, value: &Value, errors: &mut Vec<String>) {
     let Some(map) = value.as_map() else {
         errors.push(format!("{label} is not a map"));
@@ -479,8 +481,8 @@ fn check_point_at(label: &str, value: &Value, errors: &mut Vec<String>) {
     };
     for key in ["x", "y"] {
         match map.get_kw(key) {
-            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-            Some(_) => errors.push(format!("{label} :{key} is not a number")),
+            Some(value) if safe_number(value) => {}
+            Some(_) => errors.push(format!("{label} :{key} is not a safe number")),
             None => errors.push(format!("{label} has no :{key}")),
         }
     }
@@ -683,8 +685,10 @@ fn check_matrix(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String
     };
     for key in ["a", "b", "c", "d", "e", "f"] {
         match map.get_kw(key) {
-            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-            Some(_) => errors.push(format!("shape {shape} :{field} :{key} is not a number")),
+            Some(value) if safe_number(value) => {}
+            Some(_) => errors.push(format!(
+                "shape {shape} :{field} :{key} is not a safe number"
+            )),
             None => errors.push(format!("shape {shape} :{field} has no :{key}")),
         }
     }
@@ -2532,6 +2536,10 @@ mod tests {
                     (Value::kw("y"), number(0.0)),
                     (Value::kw("width"), number(10.0)),
                     (Value::kw("height"), number(10.0)),
+                    (Value::kw("x1"), number(0.0)),
+                    (Value::kw("y1"), number(0.0)),
+                    (Value::kw("x2"), number(10.0)),
+                    (Value::kw("y2"), number(10.0)),
                 ]),
             ),
             (
@@ -3769,13 +3777,13 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":rx is not a number")),
+                .any(|error| error.contains(":rx is not a safe number")),
             "{dump}"
         );
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":ry is not a number")),
+                .any(|error| error.contains(":ry is not a safe number")),
             "{dump}"
         );
     }
@@ -4062,10 +4070,10 @@ mod tests {
         let dump = format!("{errors:?}");
         for fragment in [
             ":name is not a string",
-            ":selrect :x is not a number",
+            ":selrect :x is not a safe number",
             ":selrect has no :y",
-            ":points entry :y is not a number",
-            ":transform :a is not a number",
+            ":points entry :y is not a safe number",
+            ":transform :a is not a safe number",
             ":transform has no :b",
             ":parent-id is not a uuid",
             ":x is not a safe number",

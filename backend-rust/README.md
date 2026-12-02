@@ -1130,6 +1130,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   校验。rpc lib 362 条通过。
 - M259 已有：库颜色附加字段。每个库颜色都校验 `modified-at` 为
   instant、`plugin-data` 为插件数据 map。
+- M260 已有：几何原语数值范围。rect 的八个数值（含四个角点）、point
+  的 x/y、matrix 的 a–f 与 rect/circle 的 rx/ry 都按安全数值校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

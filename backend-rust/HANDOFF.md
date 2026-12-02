@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.354 为 M259（库颜色附加字段）；§7.353 为 M258（文本 fills 与 position-data）；§7.352 为 M257（shape 数值范围与 blur）；§7.351 为 M256（page 数值范围） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M259 已提交 |
+| 最新记录 | §7.355 为 M260（几何原语数值范围）；§7.354 为 M259（库颜色附加字段）；§7.353 为 M258（文本 fills 与 position-data）；§7.352 为 M257（shape 数值范围与 blur） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M260 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -349,6 +349,7 @@
 | 阶段 B（M257） | **M257 ✅（2026-12-02）**：shape 数值范围与 blur。几何、rotation、proportion、opacity、渐变几何、stroke 与 shadow 数值按安全数值校验，r1–r4、stroke-width 与 blur 值额外要求非负；shape `blur` 补齐 `schema:blur` 的 id/type/value/hidden。rpc lib 361 条通过；记录见 `rewrite.md` §7.352。已知偏差：text 专属数值字段未做范围检查 |
 | 阶段 B（M258） | **M258 ✅（2026-12-02）**：文本 fills 与 position-data。文本节点的 `:fills` 逐项按 fill schema 校验（标签带下标），position-data 的 x/y/width/height 改为安全数值。rpc lib 362 条通过；记录见 `rewrite.md` §7.353。已知偏差：`schema:fills` 向量上限未设 |
 | 阶段 B（M259） | **M259 ✅（2026-12-02）**：库颜色附加字段。每个库颜色都校验 `modified-at` 为 instant、`plugin-data` 为插件数据 map，与 typography、container 口径一致。rpc lib 362 条通过；记录见 `rewrite.md` §7.354。已知偏差：完整 malli `schema:data` 未逐项移植 |
+| 阶段 B（M260） | **M260 ✅（2026-12-02）**：几何原语数值范围。rect 的 x/y/width/height 与 x1/y1/x2/y2、point 的 x/y、matrix 的 a–f、rect/circle 的 rx/ry 都按安全数值校验，rect 缺角点也报错。rpc lib 362 条通过；记录见 `rewrite.md` §7.355。已知偏差：完整 malli `schema:data` 未逐项移植 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
