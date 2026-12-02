@@ -842,8 +842,16 @@ fn check_shape_generic(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>)
         "remote-synced",
         "collapsed",
         "fixed-scroll",
+        "hide-in-viewer",
     ] {
         check_bool(&label, shape, key, errors);
+    }
+    for key in ["svg-attrs", "svg-defs", "svg-transform", "svg-viewbox"] {
+        if let Some(value) = shape.get_kw(key) {
+            if value.as_map().is_none() {
+                errors.push(format!("{label} :{key} is not a map"));
+            }
+        }
     }
     check_number(&label, shape, "proportion", errors);
     check_one_of(&label, shape, "grow-type", &GROW_TYPES, errors);
@@ -2865,5 +2873,37 @@ mod tests {
             (Value::kw("flip-y"), Value::Nil),
         ]));
         assert!(validate_file_data(&data).is_empty());
+    }
+
+    #[test]
+    fn svg_provenance_and_viewer_flags_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("hide-in-viewer"), Value::str("yes")),
+            (Value::kw("svg-attrs"), Value::str("x")),
+            (Value::kw("svg-transform"), Value::map([])),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":hide-in-viewer is not a boolean")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":svg-attrs is not a map")),
+            "{dump}"
+        );
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.contains(":svg-transform is not a map")),
+            "{dump}"
+        );
     }
 }

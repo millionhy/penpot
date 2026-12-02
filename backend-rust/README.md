@@ -1041,6 +1041,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `rotation`、`flip-x`、`flip-y` 接受 nil。`file_schema` 28 条、rpc
   全量 341 条、fmt 与 clippy 通过。已知偏差：基础几何字段仍按存在
   才校验。
+- M240 已有：svg 溯源与 viewer 标记。`hide-in-viewer` 按布尔校验；
+  `svg-attrs`/`svg-defs`/`svg-transform`/`svg-viewbox` 存在时必须是
+  map，旧文件的普通 map 形态照旧接受。`file_schema` 29 条、rpc 全量
+  342 条、fmt 与 clippy 通过。已知偏差：`plugin-data` 未校验，图形
+  基础字段仍按存在才校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

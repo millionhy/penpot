@@ -2171,6 +2171,12 @@ M239 补枚举取值与可空字段：shape `:type` 按 `shape-types` 闭集校�
 `selrect`/`points`/`transform` 仍按存在才校验，interaction 的 action
 闭集未收紧。
 
+M240 补 svg 溯源与 viewer 标记：`hide-in-viewer` 进入通用布尔位；
+`svg-attrs`、`svg-defs`、`svg-transform`、`svg-viewbox` 存在时必须是
+map（旧文件的 transform/viewbox 是普通 map，检查停在 map 层）。
+`file_schema` 29 条、rpc 全量 342 条、fmt 与 clippy 通过。已知偏差：
+`plugin-data` 未校验，图形基础字段仍按存在才校验。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
