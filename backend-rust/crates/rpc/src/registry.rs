@@ -190,6 +190,19 @@ const WEBHOOK_COMMANDS: [&str; 23] = [
     "update-project-pin",
 ];
 
+/// Commands carrying `::audit/skip true` in the reference. The audit
+/// middleware writes one `audit_log` row per successful command, so these
+/// reads and thumbnail writes must stay out of it.
+const AUDIT_SKIP_COMMANDS: [&str; 7] = [
+    "create-file-object-thumbnail",
+    "create-file-thumbnail",
+    "delete-file-object-thumbnail",
+    "delete-file-object-thumbnails",
+    "get-enabled-flags",
+    "get-environment-data",
+    "push-audit-events",
+];
+
 impl Registry {
     #[must_use]
     pub fn new() -> Self {
@@ -200,6 +213,9 @@ impl Registry {
     pub fn register(&mut self, mut command: Command) {
         if WEBHOOK_COMMANDS.contains(&command.name.as_str()) {
             command.webhook = true;
+        }
+        if AUDIT_SKIP_COMMANDS.contains(&command.name.as_str()) {
+            command.audit = false;
         }
         self.commands
             .insert(command.name.clone(), Arc::new(command));
@@ -361,5 +377,23 @@ mod tests {
         assert_eq!(registry.len(), 1);
         assert!(registry.get("get-x").is_some());
         assert!(registry.get("get-y").is_none());
+    }
+
+    #[test]
+    fn registry_skips_audit_for_the_reference_commands() {
+        let mut registry = Registry::new();
+        for name in AUDIT_SKIP_COMMANDS {
+            registry.register(Command::new(name, |_| {
+                Box::pin(async { Ok(CommandResult::empty()) })
+            }));
+            assert!(
+                !registry.get(name).expect("registered").audit,
+                "{name} must skip audit"
+            );
+        }
+        registry.register(Command::new("create-file", |_| {
+            Box::pin(async { Ok(CommandResult::empty()) })
+        }));
+        assert!(registry.get("create-file").expect("registered").audit);
     }
 }

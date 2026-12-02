@@ -2910,6 +2910,11 @@ M357 让 `get-page` 对齐 `bfc/get-file :read-only? true`：旧文件迁移后
 新增 1 条、`get-page` 5 条与全量 170 条通过；fmt 与 clippy 通过。已知
 偏差：分享链接 fragment 范围检查未迁移，未跑 live PG。
 
+M358 补审计跳过清单：`registry` 按 `::audit/skip true` 把七个命令
+（环境探针、缩略图写入与 `push-audit-events`）标为不写 `audit_log`。
+registry 新增 1 条测试，rpc lib 354 条与 audit 5 条通过；fmt 与 clippy
+通过。已知偏差：只按命令名跳过，未建模 module 级审计元数据。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M358 已有：审计跳过清单。`registry` 按 Clojure 的
+  `::audit/skip` 把七个命令（两个环境探针、三个对象缩略图命令、
+  一个文件缩略图命令、`push-audit-events`）标为不写 `audit_log`。
+  registry 新增 1 条测试，rpc lib 354 条与 audit 5 条通过；fmt 与
+  clippy 通过。
 - M357 已有：页面读取只读迁移。`get-page` 改走 `read_file_data`，
   旧文件先迁移再取页但不写回，`check-file-features` 用迁移后的
   features。rpc files 新增 1 条、`get-page` 5 条与全量 170 条通过；
