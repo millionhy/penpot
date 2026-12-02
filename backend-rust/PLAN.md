@@ -2694,6 +2694,11 @@ M329 让 token-theme 的 :sets 对齐集合口径：check_token_theme_attrs 只
 pg 76 条、rpc lib 347 条通过；fmt 与 clippy 通过。已知偏差：token-set
 的 :tokens 仍接受普通 map，参考要求有序 map。
 
+M330 让 set-token-set 的 :tokens 对齐有序 map：check_token_set_attrs 只
+接受 Value::OrderedMap，普通 map 与标量报 is not an ordered map 并停止
+下钻；合法夹具改用 ordered map。changes 81 条（新增普通 map 拒绝）、
+pg 76 条、rpc lib 347 条、rpc 文件集成 159 条通过；fmt 与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -879,8 +879,8 @@ fn check_token_set_attrs(value: &Value, label: &str, errors: &mut Vec<String>) {
     check_optional_string(token_set, "description", label, errors);
     check_optional_instant(token_set, "modified-at", label, errors);
     if let Some(tokens) = token_set.get_kw("tokens") {
-        let Some(tokens) = tokens.as_map() else {
-            errors.push(format!("{label} :tokens is not a map"));
+        let Value::OrderedMap(tokens) = tokens else {
+            errors.push(format!("{label} :tokens is not an ordered map"));
             return;
         };
         for (key, token) in tokens.iter() {
@@ -5598,7 +5598,7 @@ mod tests {
                         (kw("name"), Value::str("Core")),
                         (
                             kw("tokens"),
-                            Value::map([(Value::str("color.primary"), token())]),
+                            Value::ordered_map([(Value::str("color.primary"), token())]),
                         ),
                     ]),
                 ),
@@ -5775,7 +5775,7 @@ mod tests {
                         ]),
                     ),
                 ]),
-                "set-token-set :attrs :tokens is not a map",
+                "set-token-set :attrs :tokens is not an ordered map",
             ),
             (
                 Value::map([
@@ -5788,7 +5788,28 @@ mod tests {
                             (kw("name"), Value::str("Core")),
                             (
                                 kw("tokens"),
-                                Value::map([(Value::str("color.primary"), Value::str("nope"))]),
+                                Value::map([(Value::str("color.primary"), Value::Nil)]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "set-token-set :attrs :tokens is not an ordered map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-set")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(P1)),
+                            (kw("name"), Value::str("Core")),
+                            (
+                                kw("tokens"),
+                                Value::ordered_map([(
+                                    Value::str("color.primary"),
+                                    Value::str("nope"),
+                                )]),
                             ),
                         ]),
                     ),
@@ -5996,7 +6017,7 @@ mod tests {
                     (kw("name"), Value::str("Core")),
                     (
                         kw("tokens"),
-                        Value::map([(Value::str("color.primary"), token)]),
+                        Value::ordered_map([(Value::str("color.primary"), token)]),
                     ),
                 ]),
             ),
