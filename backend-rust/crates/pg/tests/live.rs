@@ -1900,8 +1900,9 @@ async fn file_thumbnail_upsert_replaces_media_and_follows_the_file() {
     }
 
     let store = PgFileStore::new(database.clone());
+    let props = Value::map([(Value::kw("grid"), Value::Bool(true))]);
     assert!(store
-        .upsert_file_thumbnail(file, 3, first_media, now_ms)
+        .upsert_file_thumbnail(file, 3, first_media, &props, now_ms)
         .await
         .expect("insert thumbnail")
         .is_some());
@@ -1920,8 +1921,10 @@ async fn file_thumbnail_upsert_replaces_media_and_follows_the_file() {
         Some(first_media)
     );
     assert_eq!(
-        row.try_get::<Option<String>, _>("props").expect("props"),
-        Some("{}".to_owned())
+        row.try_get::<Option<String>, _>("props")
+            .expect("props")
+            .map(|text| transit::decode(&text).expect("props transit")),
+        Some(props.clone())
     );
     assert!(!row.try_get::<bool, _>("has_deleted").expect("deleted at"));
     assert_eq!(
@@ -1930,7 +1933,7 @@ async fn file_thumbnail_upsert_replaces_media_and_follows_the_file() {
     );
 
     assert!(store
-        .upsert_file_thumbnail(file, 3, second_media, now_ms + 1_000)
+        .upsert_file_thumbnail(file, 3, second_media, &props, now_ms + 1_000)
         .await
         .expect("replace thumbnail")
         .is_some());
@@ -1959,7 +1962,7 @@ async fn file_thumbnail_upsert_replaces_media_and_follows_the_file() {
     .await
     .expect("soft-delete file");
     assert!(store
-        .upsert_file_thumbnail(file, 4, second_media, now_ms + 3_000)
+        .upsert_file_thumbnail(file, 4, second_media, &props, now_ms + 3_000)
         .await
         .expect("deleted file thumbnail")
         .is_some());
@@ -1972,7 +1975,7 @@ async fn file_thumbnail_upsert_replaces_media_and_follows_the_file() {
     .expect("deleted thumbnail");
     assert!(deleted, "the thumbnail follows the file tombstone");
     assert!(store
-        .upsert_file_thumbnail(Uuid::new_v4(), 1, second_media, now_ms)
+        .upsert_file_thumbnail(Uuid::new_v4(), 1, second_media, &props, now_ms)
         .await
         .expect("missing file")
         .is_none());

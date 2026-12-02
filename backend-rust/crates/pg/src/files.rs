@@ -222,7 +222,7 @@ const SQL_UPSERT_FILE_THUMBNAIL: &str = "INSERT INTO file_thumbnail \
  SELECT f.id, $2, \
         to_timestamp($3::bigint::double precision / 1000.0), \
         to_timestamp($3::bigint::double precision / 1000.0), \
-        f.deleted_at, '{}'::jsonb, $4 \
+        f.deleted_at, $5::text::jsonb, $4 \
    FROM file AS f \
   WHERE f.id = $1 \
  ON CONFLICT (file_id, revn) DO UPDATE \
@@ -1252,6 +1252,7 @@ impl FileStore for PgFileStore {
         file_id: Uuid,
         revn: i64,
         media_id: Uuid,
+        props: &Value,
         now_ms: i64,
     ) -> Result<Option<()>, Cause> {
         let mut tx = self.database.begin().await?;
@@ -1290,6 +1291,7 @@ impl FileStore for PgFileStore {
             .bind(revn)
             .bind(now_ms)
             .bind(media_id)
+            .bind(transit::encode_verbose(props))
             .execute(&mut *tx)
             .await
             .map_err(db::map_sqlx)?;

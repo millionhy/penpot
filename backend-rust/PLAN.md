@@ -2915,6 +2915,12 @@ M358 补审计跳过清单：`registry` 按 `::audit/skip true` 把七个命令
 registry 新增 1 条测试，rpc lib 354 条与 audit 5 条通过；fmt 与 clippy
 通过。已知偏差：只按命令名跳过，未建模 module 级审计元数据。
 
+M359 补缩略图 props：`create-file-thumbnail` 接受可选 `props`，缺省为
+空 map；`FileStore::upsert_file_thumbnail` 带上 props，PG 用
+`transit::encode_verbose` 写 `file_thumbnail.props`，不再固定
+`'{}'::jsonb`。rpc files 新增 1 条、缩略图 3 条与全量 171 条通过；
+fmt 与 clippy 通过。已知偏差：未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

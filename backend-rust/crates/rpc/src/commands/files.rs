@@ -551,6 +551,7 @@ pub trait FileStore: Send + Sync {
         file_id: Uuid,
         revn: i64,
         media_id: Uuid,
+        props: &Value,
         now_ms: i64,
     ) -> Result<Option<()>, Cause>;
 
@@ -1057,6 +1058,7 @@ impl FileCommands {
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::required("revn", ParamKind::Int),
                 ParamSpec::required("media", ParamKind::Any),
+                ParamSpec::optional("props", ParamKind::Any),
             ]))
             .climits(command_limits("create-file-thumbnail"))
             .skip_audit(),
@@ -2483,6 +2485,10 @@ fn create_file_thumbnail(
             return Err(params_validation());
         };
         let upload = validate_thumbnail_upload(ctx.param("media"), media_max_file_size)?;
+        let props = match ctx.param("props") {
+            None | Some(Value::Nil) => Value::map([]),
+            Some(props) => props.clone(),
+        };
         match store.file_permissions(profile_id, file_id).await? {
             Some(flags) if flags.edits() => {}
             _ => return Err(not_found()),
@@ -2508,7 +2514,7 @@ fn create_file_thumbnail(
                 )
             })?;
         if store
-            .upsert_file_thumbnail(file_id, revn, media_id, clock())
+            .upsert_file_thumbnail(file_id, revn, media_id, &props, clock())
             .await?
             .is_none()
         {

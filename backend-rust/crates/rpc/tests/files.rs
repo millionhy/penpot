@@ -276,6 +276,7 @@ enum Call {
         file_id: Uuid,
         revn: i64,
         media_id: Uuid,
+        props: Value,
     },
     UpsertObjectThumbnail {
         file_id: Uuid,
@@ -991,6 +992,7 @@ impl FileStore for Files {
         file_id: Uuid,
         revn: i64,
         media_id: Uuid,
+        props: &Value,
         _now_ms: i64,
     ) -> Result<Option<()>, Cause> {
         if !self.file_alive {
@@ -1003,6 +1005,7 @@ impl FileStore for Files {
                 file_id,
                 revn,
                 media_id,
+                props: props.clone(),
             });
         Ok(Some(()))
     }
@@ -6326,6 +6329,65 @@ async fn create_file_thumbnail_stores_the_upload_and_answers_the_asset() {
             file_id: FILE_A,
             revn: 42,
             media_id: MEDIA,
+            props: Value::map([]),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn create_file_thumbnail_persists_props() {
+    const MEDIA: Uuid = Uuid::from_u128(902);
+    let files = Files::editor();
+    let observed = files.clone();
+    let media = Media::new(MEDIA);
+    let router = app_with_media(
+        files,
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media.clone())),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+    );
+    let cookie = login_cookie(&router).await;
+    let png = b"\x89PNG\r\n\x1a\nthumbnail";
+    let props = Value::map([
+        (Value::kw("grid"), Value::Bool(true)),
+        (Value::kw("width"), Value::Integer(252)),
+    ]);
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-thumbnail",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("file-id"), Value::Uuid(FILE_A)),
+                (Value::kw("revn"), Value::Integer(43)),
+                (
+                    Value::kw("media"),
+                    Value::map([
+                        (Value::kw("filename"), Value::str("grid.png")),
+                        (
+                            Value::kw("size"),
+                            Value::Integer(i64::try_from(png.len()).expect("size")),
+                        ),
+                        (Value::kw("mtype"), Value::str("image/png")),
+                        (Value::kw("path"), Value::Binary(png.to_vec())),
+                    ]),
+                ),
+                (Value::kw("props"), props.clone()),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        observed.calls(),
+        vec![Call::UpsertFileThumbnail {
+            file_id: FILE_A,
+            revn: 43,
+            media_id: MEDIA,
+            props,
         }]
     );
 }

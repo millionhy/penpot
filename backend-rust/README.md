@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M359 已有：缩略图 props 持久化。`create-file-thumbnail` 接受可选
+  `props`，缺省为空 map；PG 用 verbose transit 写
+  `file_thumbnail.props`，不再固定 `{}`。rpc files 新增 1 条、缩略图
+  3 条与全量 171 条通过；fmt 与 clippy 通过。
 - M358 已有：审计跳过清单。`registry` 按 Clojure 的
   `::audit/skip` 把七个命令（两个环境探针、三个对象缩略图命令、
   一个文件缩略图命令、`push-audit-events`）标为不写 `audit_log`。
