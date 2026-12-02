@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M201 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M202 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -812,6 +812,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   测试通过；rpc 全量、fmt 与 clippy 通过。已实现 55/86 条迁移。
   已知偏差：旧 segments 只读顶点 x/y，不还原控制点语义；其余 31 条
   变换未移植。
+- M202 已有：子引用与几何清洗。`legacy-11` 让 frame 丢掉不存在的
+  子 id；`legacy-18` 删除 text 的 `position-data`；`legacy-25` 规整
+  非根图形 selrect 并登记 `fdata/shape-data-type`；`legacy-33` 复用
+  根图形重建处理零 id 图形。`file_migrations` 71 条测试通过；rpc
+  全量、fmt 与 clippy 通过。已实现 59/86 条迁移。已知偏差：Rust
+  地图值不需要 `create-shape` 记录转换；其余 27 条变换未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

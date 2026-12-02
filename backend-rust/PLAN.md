@@ -1925,8 +1925,13 @@ selrect 仍用几何回退；其余 35 条变换未移植。M201 补旧路径与
 父级 shapes；`legacy-9` 在页面里删除空组和孤儿组。`file_migrations`
 67 条测试通过；rpc 全量、fmt 与 clippy 通过。已实现 55/86 条迁移。
 已知偏差：旧 segments 只读顶点 x/y，不还原控制点语义；其余 31 条
-变换未移植。下一步 M202：frame 子引用、文本 position-data 与旧几何
-清理（legacy-11/18/25/33）。
+变换未移植。M202 补子引用与几何清洗：`legacy-11` 让 frame 丢掉不
+存在的子 id；`legacy-18` 删除 text 的 `position-data`；`legacy-25`
+规整非根图形 selrect 并登记 `fdata/shape-data-type`；`legacy-33` 复用
+根图形重建处理零 id 图形。`file_migrations` 71 条测试通过；rpc 全量、
+fmt 与 clippy 通过。已实现 59/86 条迁移。已知偏差：Rust 地图值不需要
+`create-shape` 记录转换；其余 27 条变换未移植。下一步 M203：
+legacy-14/16/17/19（图片填充、颜色与文本位置数据校验）。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
