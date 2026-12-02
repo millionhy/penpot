@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M321 已有：update-file 默认 change schema 校验。`ValidationMode` 新增
+  `skip_changes`，由 `skip-validate` 填充；pg 默认严格校验，soft 模式记
+  日志，skip 模式跳过。changes 77 条、rpc lib 405 条、rpc 文件集成 159
+  条、pg 76 条通过。已知偏差：仍为 Rust 子集校验，完整 malli 对齐继续。
 - M320 已有：change schema 接入 `update-file`。`changes::check_changes`
   汇总逐条错误并返回 `change N:` hint；pg 在 schema strict/soft flag 下
   先校验再应用。token attrs 兼容 tagged 值。changes 77 条、rpc lib 405

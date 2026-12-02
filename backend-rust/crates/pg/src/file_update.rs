@@ -530,21 +530,23 @@ async fn build_data(
     })
 }
 
-/// The reference `process-changes` always verifies the incoming schema; here
-/// the existing file-schema flags gate the strict and soft passes.
+/// The reference `process-changes` always verifies the incoming schema.
+/// `skip-validate` opts out for repair flows and `soft-file-schema-validation`
+/// downgrades a failure to a log line.
 fn check_change_schema(input: &FileUpdateInput) -> Result<(), Cause> {
-    if !input.validation.schema_strict && !input.validation.schema_soft {
+    if input.validation.skip_changes {
         return Ok(());
     }
     if let Err(cause) = changes::check_changes(&input.changes) {
-        if input.validation.schema_strict {
-            return Err(cause);
+        if input.validation.schema_soft && !input.validation.schema_strict {
+            tracing::error!(
+                file_id = %input.file_id,
+                cause = ?cause,
+                "update-file change schema validation failed"
+            );
+            return Ok(());
         }
-        tracing::error!(
-            file_id = %input.file_id,
-            cause = ?cause,
-            "update-file change schema validation failed"
-        );
+        return Err(cause);
     }
     Ok(())
 }
@@ -1086,14 +1088,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn strict_schema_validation_rejects_malformed_changes() {
+    async fn change_schema_is_rejected_by_default() {
         let locked = locked_file(Value::map([]));
         let mut input = update_input();
         input.changes = vec![Value::map([(Value::kw("type"), Value::kw("del-page"))])];
-        input.validation = rpc::file_update::ValidationMode {
-            schema_strict: true,
-            ..rpc::file_update::ValidationMode::default()
-        };
         let Err(cause) = build_data(None, &locked, &input, false, &Libraries::new()).await else {
             panic!("schema error expected");
         };
@@ -1119,6 +1117,33 @@ mod tests {
         let built = build_data(None, &locked, &input, false, &Libraries::new())
             .await
             .expect("soft validation keeps going");
+        assert_eq!(
+            built
+                .updated
+                .get_kw("options")
+                .and_then(|options| options.get_kw("base-font-size")),
+            Some(&Value::Integer(18))
+        );
+    }
+
+    #[tokio::test]
+    async fn skip_changes_bypasses_the_schema_check() {
+        let locked = locked_file(Value::map([(
+            Value::kw("options"),
+            Value::Map(transit::Map::new()),
+        )]));
+        let mut input = update_input();
+        input.changes = vec![Value::map([
+            (Value::kw("type"), Value::kw("set-base-font-size")),
+            (Value::kw("base-font-size"), Value::Integer(18)),
+        ])];
+        input.validation = rpc::file_update::ValidationMode {
+            skip_changes: true,
+            ..rpc::file_update::ValidationMode::default()
+        };
+        let built = build_data(None, &locked, &input, false, &Libraries::new())
+            .await
+            .expect("skip-validate keeps going");
         assert_eq!(
             built
                 .updated

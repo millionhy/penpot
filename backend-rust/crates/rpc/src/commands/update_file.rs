@@ -286,6 +286,7 @@ fn update_file(
             soft: soft_file_validation,
             schema_strict: file_schema_validation && !skip_validate,
             schema_soft: soft_file_schema_validation,
+            skip_changes: skip_validate,
         };
         let features = file_features(&enabled, &file.features);
         let team_features = team_feature_update(&features, &file.team_features);

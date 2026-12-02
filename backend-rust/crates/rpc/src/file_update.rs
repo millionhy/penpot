@@ -80,6 +80,8 @@ pub struct ValidationMode {
     pub schema_strict: bool,
     /// `soft-file-schema-validation`: log schema errors and keep the update.
     pub schema_soft: bool,
+    /// `skip-validate`: bypass the change schema check for repair flows.
+    pub skip_changes: bool,
 }
 
 /// One `file_change` row newer than the caller's revision.

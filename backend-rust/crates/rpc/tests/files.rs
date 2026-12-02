@@ -4425,6 +4425,7 @@ async fn update_file_forwards_the_validation_flags() {
             soft: false,
             schema_strict: false,
             schema_soft: false,
+            skip_changes: false,
         },
     );
     let cookie = login_cookie(&router).await;
@@ -4445,6 +4446,7 @@ async fn update_file_forwards_the_validation_flags() {
             soft: false,
             schema_strict: false,
             schema_soft: false,
+            skip_changes: false,
         }
     );
 }
@@ -4461,6 +4463,7 @@ async fn update_file_forwards_the_schema_validation_flags() {
             soft: false,
             schema_strict: true,
             schema_soft: true,
+            skip_changes: false,
         },
     );
     let cookie = login_cookie(&router).await;
@@ -4481,6 +4484,7 @@ async fn update_file_forwards_the_schema_validation_flags() {
             soft: false,
             schema_strict: true,
             schema_soft: true,
+            skip_changes: false,
         }
     );
 }
@@ -4497,6 +4501,7 @@ async fn update_file_skip_validate_keeps_only_the_soft_pass() {
             soft: true,
             schema_strict: false,
             schema_soft: false,
+            skip_changes: false,
         },
     );
     let cookie = login_cookie(&router).await;
@@ -4521,6 +4526,7 @@ async fn update_file_skip_validate_keeps_only_the_soft_pass() {
             soft: true,
             schema_strict: false,
             schema_soft: false,
+            skip_changes: true,
         }
     );
 }

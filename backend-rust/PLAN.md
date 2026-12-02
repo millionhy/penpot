@@ -2640,6 +2640,12 @@ M320 把 change schema 接进 update-file：新增 `changes::check_changes`，
 pg 75 条通过；fmt 与 clippy 通过。已知偏差：参考实现总是校验，当前仍由
 file-schema flag 控制。
 
+M321 把 change schema 校验设为 update-file 默认路径：ValidationMode 新增
+skip_changes，由 skip-validate 参数填充；pg 默认严格校验，soft 模式只记
+日志，skip 模式跳过。新增默认拒绝、soft 放行与 skip 旁路测试；changes 77
+条、rpc lib 405 条、rpc 文件集成 159 条、pg 76 条通过；fmt 与 clippy 通过。
+已知偏差：变更校验仍是 Rust 自写子集，完整 malli 对齐继续。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
