@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M337 已有：tokens-lib 普通 map 深校验。`set-tokens-lib` 的 map 形态
+  改走 `check_tokens_lib_value`，要求 `:sets`/`:themes`/`:active-themes`
+  三字段并检查集合树与主题树叶子。changes 84 条、rpc lib 347 条通过。
+  已知偏差：参考实现是 TokensLib 记录谓词，DTCG JSON 解码未接。
 - M336 已有：建团队与邀请同事务。`create-team-with-invitations` 先选好
   `team_id`，`TeamCreationStore::create_team_with_invitations` 在一个事务
   里插团队、owner 关系、`Drafts` 项目与全部邀请行；`upsert_invitations`

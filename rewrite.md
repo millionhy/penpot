@@ -6031,6 +6031,23 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.432 本轮（2026-12-03，第四百三十一批：backend-rust M337 tokens-lib 普通 map 深校验）
+
+- 目标：关掉 M332/M333 登记的偏差——`set-tokens-lib` 的普通 map 形态只
+  通过外形，内部集合树没有检查。
+- 实现：`check_set_tokens_lib` 的 map 分支改为调用
+  `check_tokens_lib_value`，与 v1.4 标签载荷走同一套三字段与树检查；
+  缺 `:sets`/`:themes`/`:active-themes` 或叶子非法都会报错。
+- 测试：changes 84 条（新增 1 条普通 map 用例：合法三字段通过、缺
+  `:themes` 报错、集合树叶子非法报错；合法变更表改用三字段 map）、
+  rpc lib 347 条通过；fmt 与 clippy（changes/rpc，all targets，
+  `-D warnings`）通过。
+- 已知偏差：普通 map 仍要求三个字段齐全，参考实现是 TokensLib 记录
+  谓词；DTCG JSON 解码路径未接。`bigdec` 等 token value 细节不变。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.431 本轮（2026-12-03，第四百三十批：backend-rust M336 建团队与邀请同事务）
 
 - 目标：关掉 M335 登记的偏差——团队创建与邀请行写入分成两次事务，

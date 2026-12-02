@@ -794,7 +794,11 @@ fn check_set_tokens_lib(change: &Map, errors: &mut Vec<String>) {
                 "set-tokens-lib :tokens-lib has unsupported tag {tag}"
             ));
         }
-        Some(Value::Map(_) | Value::OrderedMap(_)) => {}
+        // The plain map form carries the same three fields as the tagged
+        // payload, so it gets the same tree checks.
+        Some(value @ (Value::Map(_) | Value::OrderedMap(_))) => {
+            check_tokens_lib_value(value, errors);
+        }
         Some(_) => {
             errors.push("set-tokens-lib :tokens-lib is not a tokens library or nil".to_owned());
         }
@@ -802,8 +806,7 @@ fn check_set_tokens_lib(change: &Map, errors: &mut Vec<String>) {
 }
 
 /// `schema:tokens-lib` wraps `[sets themes active-themes]`; the three fields
-/// are also accepted in map form. Plain maps stay open until the DTCG decode
-/// path lands, so only the tagged v1.4 payload is checked here.
+/// are also accepted in map form and checked the same way.
 fn check_tokens_lib_value(rep: &Value, errors: &mut Vec<String>) {
     match rep {
         Value::List(items) | Value::Array(items) => {
@@ -5722,7 +5725,11 @@ mod tests {
                 (kw("type"), kw("set-tokens-lib")),
                 (
                     kw("tokens-lib"),
-                    Value::map([(kw("sets"), Value::Map(Map::new()))]),
+                    Value::map([
+                        (kw("sets"), ordered_map_empty()),
+                        (kw("themes"), ordered_map_empty()),
+                        (kw("active-themes"), string_set(&[])),
+                    ]),
                 ),
             ]),
             Value::map([
@@ -5913,6 +5920,48 @@ mod tests {
             map.insert(key, value);
         }
         Value::OrderedMap(map)
+    }
+
+    #[test]
+    fn validate_change_checks_the_plain_tokens_library_map() {
+        let change =
+            |lib: Value| Value::map([(kw("type"), kw("set-tokens-lib")), (kw("tokens-lib"), lib)]);
+        let plain = |sets: Value, themes: Value, active: Value| {
+            Value::map([
+                (kw("sets"), sets),
+                (kw("themes"), themes),
+                (kw("active-themes"), active),
+            ])
+        };
+
+        let valid = plain(
+            ordered_map_empty(),
+            ordered_map_empty(),
+            string_set(&["/group/theme"]),
+        );
+        assert_eq!(validate_change(&change(valid)), Vec::<String>::new());
+
+        let errors = validate_change(&change(plain(
+            ordered_map_empty(),
+            Value::Nil,
+            string_set(&[]),
+        )));
+        assert!(
+            errors.iter().any(|error| error.contains(":themes")),
+            "expected a themes error in {errors:?}"
+        );
+
+        let errors = validate_change(&change(plain(
+            ordered_map(vec![(Value::str("G"), Value::str("nope"))]),
+            ordered_map_empty(),
+            string_set(&[]),
+        )));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":sets[G] is not a token set or group")),
+            "expected a set-tree error in {errors:?}"
+        );
     }
 
     fn token_set(id: Uuid, name: &str) -> Value {

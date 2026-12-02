@@ -2745,6 +2745,12 @@ InvitationStore 的 upsert_invitation 换成 upsert_invitations，整批一次
 347 条、pg lib 76 条通过；fmt 与 clippy（rpc/pg/server）通过。已知偏差：
 配额检查仍在事务外，并发请求仍可能同时通过；审计与 broadcast 未接。
 
+M337 让 set-tokens-lib 的普通 map 形态也做深校验：check_set_tokens_lib
+的 map 分支改走 check_tokens_lib_value，三字段齐全才通过，集合树与
+主题树叶子按同一套规则检查。changes 84 条（新增 1 条普通 map 用例）、
+rpc lib 347 条通过；fmt 与 clippy（changes/rpc）通过。已知偏差：普通
+map 仍要求三字段，参考实现是 TokensLib 记录谓词；DTCG JSON 解码未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
