@@ -2751,6 +2751,13 @@ M337 让 set-tokens-lib 的普通 map 形态也做深校验：check_set_tokens_l
 rpc lib 347 条通过；fmt 与 clippy（changes/rpc）通过。已知偏差：普通
 map 仍要求三字段，参考实现是 TokensLib 记录谓词；DTCG JSON 解码未接。
 
+M338 给组织团队变更补写入后通知：remove-team-from-organization 与
+add-team-to-organization 在 Nitrate 调用成功后向团队主题发布
+team-organization-change。移出带组织名与 team-no-longer-belong 通知，
+加入带团队 id 与 team-belong 通知。rpc nitrate 119 条、rpc lib 347 条
+通过；fmt 与 clippy（rpc）通过。已知偏差：加入通知只带 team.id，
+参考实现透传 Nitrate 返回的完整团队；未跑真实 Nitrate/Redis。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

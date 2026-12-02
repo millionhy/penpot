@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M338 已有：组织团队变更通知。`remove-team-from-organization` 与
+  `add-team-to-organization` 在 Nitrate 写入成功后向团队主题发布
+  `team-organization-change`；移出带组织名与 `team-no-longer-belong`
+  通知，加入带团队 id 与 `team-belong` 通知。rpc nitrate 119 条、rpc lib
+  347 条通过。已知偏差：加入通知只带 `team.id`，未跑真实 Nitrate/Redis。
 - M337 已有：tokens-lib 普通 map 深校验。`set-tokens-lib` 的 map 形态
   改走 `check_tokens_lib_value`，要求 `:sets`/`:themes`/`:active-themes`
   三字段并检查集合树与主题树叶子。changes 84 条、rpc lib 347 条通过。

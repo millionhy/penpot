@@ -1268,9 +1268,16 @@ impl NitrateCommands {
 
         let client = self.client.clone();
         let teams = Arc::clone(&self.teams);
+        let notifier = self.notifier.clone();
         registry.register(
             Command::new("remove-team-from-organization", move |ctx| {
-                remove_team_from_organization(enabled, client.clone(), Arc::clone(&teams), ctx)
+                remove_team_from_organization(
+                    enabled,
+                    client.clone(),
+                    Arc::clone(&teams),
+                    notifier.clone(),
+                    ctx,
+                )
             })
             .params(ParamSchema::new([
                 ParamSpec::required("team-id", ParamKind::Uuid),
@@ -1286,6 +1293,7 @@ impl NitrateCommands {
         let features = self.default_team_features.clone();
         let clock = Arc::clone(&self.clock);
         let quotes = self.quotes.clone();
+        let notifier = self.notifier.clone();
         registry.register(
             Command::new("add-team-to-organization", move |ctx| {
                 add_team_to_organization(
@@ -1294,6 +1302,7 @@ impl NitrateCommands {
                     Arc::clone(&teams),
                     Arc::clone(&profiles),
                     organizations.clone(),
+                    notifier.clone(),
                     &features,
                     Arc::clone(&clock),
                     quotes.clone(),
@@ -3087,6 +3096,7 @@ fn remove_team_from_organization(
     enabled: bool,
     client: Option<Arc<dyn NitrateClient>>,
     teams: Arc<dyn NitrateTeamStore>,
+    notifier: Option<Arc<dyn Notifier>>,
     ctx: crate::context::CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -3099,13 +3109,10 @@ fn remove_team_from_organization(
         let Some(organization_id) = ctx.param("organization-id").and_then(Value::as_uuid) else {
             return Err(params_validation());
         };
-        if ctx
-            .param("organization-name")
-            .and_then(Value::as_str)
-            .is_none()
-        {
-            return Err(params_validation());
-        }
+        let organization_name = match ctx.param("organization-name").and_then(Value::as_str) {
+            Some(name) => name.to_owned(),
+            None => return Err(params_validation()),
+        };
 
         let flags = teams.team_permissions(profile_id, team_id).await?;
         if !flags.is_some_and(|flags| flags.is_owner) {
@@ -3135,6 +3142,33 @@ fn remove_team_from_organization(
         client
             .remove_team_from_organization(organization_id, team_id)
             .await?;
+        if let Some(notifier) = notifier {
+            notifier
+                .publish(
+                    team_id,
+                    notify::message([
+                        (Value::kw("type"), Value::kw("team-organization-change")),
+                        (
+                            Value::kw("team"),
+                            Value::map([
+                                (Value::kw("id"), Value::Uuid(team_id)),
+                                (
+                                    Value::kw("organization"),
+                                    Value::map([(
+                                        Value::kw("name"),
+                                        Value::str(organization_name),
+                                    )]),
+                                ),
+                            ]),
+                        ),
+                        (
+                            Value::kw("notification"),
+                            Value::str("dashboard.team-no-longer-belong-organization"),
+                        ),
+                    ]),
+                )
+                .await;
+        }
         Ok(CommandResult::empty())
     })
 }
@@ -3300,6 +3334,7 @@ fn add_team_to_organization(
     teams: Arc<dyn NitrateTeamStore>,
     profiles: Arc<dyn NitrateProfileStore>,
     organizations: Option<Arc<dyn NitrateOrganizationStore>>,
+    notifier: Option<Arc<dyn Notifier>>,
     features: &[String],
     clock: Clock,
     quotes: Option<Arc<QuoteChecker>>,
@@ -3369,6 +3404,25 @@ fn add_team_to_organization(
         client
             .set_team_organization(organization_id, team_id)
             .await?;
+
+        if let Some(notifier) = notifier {
+            notifier
+                .publish(
+                    team_id,
+                    notify::message([
+                        (Value::kw("type"), Value::kw("team-organization-change")),
+                        (
+                            Value::kw("team"),
+                            Value::map([(Value::kw("id"), Value::Uuid(team_id))]),
+                        ),
+                        (
+                            Value::kw("notification"),
+                            Value::str("dashboard.team-belong-organization"),
+                        ),
+                    ]),
+                )
+                .await;
+        }
 
         let external_emails = external_invitation_emails(
             client.as_ref(),

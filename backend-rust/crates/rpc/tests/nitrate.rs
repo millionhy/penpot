@@ -3071,6 +3071,27 @@ fn moving_app(flags: Option<RoleFlags>, is_default: Option<bool>, client: Arc<Cl
     )
 }
 
+fn moving_app_notified(
+    flags: Option<RoleFlags>,
+    is_default: Option<bool>,
+    client: Arc<Client>,
+    notifier: Arc<RecordingNotifier>,
+) -> Router {
+    let mut registry = Registry::new();
+    NitrateCommands::new(
+        true,
+        Some(client as Arc<dyn NitrateClient>),
+        Arc::new(Profiles::default()),
+        Arc::new(MovingTeams { flags, is_default }),
+        "http://penpot.test/",
+        "test:default",
+        std::time::Duration::ZERO,
+    )
+    .with_notifier(notifier)
+    .register(&mut registry);
+    build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
+}
+
 #[tokio::test]
 async fn remove_team_from_organization_calls_nitrate() {
     let client = Arc::new(Client {
@@ -3078,7 +3099,13 @@ async fn remove_team_from_organization_calls_nitrate() {
         permissions: Some(move_permissions(None)),
         ..Client::default()
     });
-    let router = moving_app(Some(owner_flags()), Some(false), Arc::clone(&client));
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = moving_app_notified(
+        Some(owner_flags()),
+        Some(false),
+        Arc::clone(&client),
+        Arc::clone(&notifier),
+    );
     let response = send(
         &router,
         post_params(
@@ -3093,6 +3120,24 @@ async fn remove_team_from_organization_calls_nitrate() {
         client.removed_teams.lock().expect("removed").as_slice(),
         &[(ORGANIZATION, TEAM)]
     );
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0, TEAM);
+    let message = &published[0].1;
+    assert_eq!(
+        message.get_kw("notification"),
+        Some(&Value::str("dashboard.team-no-longer-belong-organization"))
+    );
+    let team = message
+        .get_kw("team")
+        .and_then(Value::as_map)
+        .expect("team");
+    assert_eq!(team.get_kw("id"), Some(&Value::Uuid(TEAM)));
+    let organization = team
+        .get_kw("organization")
+        .and_then(Value::as_map)
+        .expect("organization");
+    assert_eq!(organization.get_kw("name"), Some(&Value::str("Acme")));
 }
 
 #[tokio::test]
@@ -4206,7 +4251,7 @@ fn add_team_router(
     profiles: Arc<Profiles>,
     writes: Arc<OrganizationWrites>,
 ) -> Router {
-    add_team_router_quoted(enabled, client, teams, profiles, writes, None)
+    add_team_router_quoted(enabled, client, teams, profiles, writes, None, None)
 }
 
 fn add_team_router_quoted(
@@ -4216,9 +4261,10 @@ fn add_team_router_quoted(
     profiles: Arc<Profiles>,
     writes: Arc<OrganizationWrites>,
     quotes: Option<Arc<QuoteChecker>>,
+    notifier: Option<Arc<RecordingNotifier>>,
 ) -> Router {
     let mut registry = Registry::new();
-    NitrateCommands::new(
+    let commands = NitrateCommands::new(
         enabled,
         Some(client as Arc<dyn NitrateClient>),
         profiles,
@@ -4228,8 +4274,12 @@ fn add_team_router_quoted(
         std::time::Duration::ZERO,
     )
     .with_organizations(writes, vec!["components/v2".to_owned()])
-    .with_quotes(quotes)
-    .register(&mut registry);
+    .with_quotes(quotes);
+    let commands = match notifier {
+        Some(notifier) => commands.with_notifier(notifier),
+        None => commands,
+    };
+    commands.register(&mut registry);
     build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
 }
 
@@ -4271,12 +4321,15 @@ async fn add_team_attaches_it_and_prepares_new_members() {
         vec![(JOINING_MEMBER, organization_membership(false))],
     );
     let writes = Arc::new(OrganizationWrites::default());
-    let router = add_team_router(
+    let notifier = Arc::new(RecordingNotifier::default());
+    let router = add_team_router_quoted(
         true,
         Arc::clone(&client),
         owner_team_store(),
         Arc::new(Profiles::default()),
         Arc::clone(&writes),
+        None,
+        Some(Arc::clone(&notifier)),
     );
     let response = send(
         &router,
@@ -4302,6 +4355,20 @@ async fn add_team_attaches_it_and_prepares_new_members() {
         .lock()
         .expect("deleted")
         .is_empty());
+
+    let published = notifier.published.lock().expect("published");
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0, MOVED_TEAM);
+    let message = &published[0].1;
+    assert_eq!(
+        message.get_kw("notification"),
+        Some(&Value::str("dashboard.team-belong-organization"))
+    );
+    let team = message
+        .get_kw("team")
+        .and_then(Value::as_map)
+        .expect("team");
+    assert_eq!(team.get_kw("id"), Some(&Value::Uuid(MOVED_TEAM)));
 }
 
 #[derive(Default)]
@@ -4350,6 +4417,7 @@ async fn add_team_checks_the_default_team_quote() {
         Arc::new(Profiles::default()),
         Arc::clone(&writes),
         Some(quotes),
+        None,
     );
     let response = send(
         &router,
