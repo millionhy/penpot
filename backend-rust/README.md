@@ -917,6 +917,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   id 与组件引用判定因此能看到指针页里的图形。`file_gc` 17 条、pg
   库 67 条、fmt 与 clippy 通过。已知偏差：`storage` 后端的 realize
   结果不写回，只在本次 GC 的内存视图里生效。
+- M221 已有：通用审计中间件。`AuditRecorder` 在成功命令后写一行
+  `audit_log`：`type=action`、`source=backend`、管理端命令加
+  `management-` 前缀，匿名请求用零 profile 与 `0.0.0.0`；`props`
+  去掉 nil、限定键与密码/令牌等保留键，`context` 带 `request-id`。
+  `Command::skip_audit` 对应 `::audit/skip`，`server` 在
+  `audit-log` flag 下注入 `PgAuditStore`。router 33 条、rpc 全量
+  309 条、fmt 与 clippy 通过。已知偏差：telemetry 过滤、webhook
+  批量与更完整的 context 未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

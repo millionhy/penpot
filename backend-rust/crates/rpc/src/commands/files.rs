@@ -983,7 +983,8 @@ impl FileCommands {
                 ParamSpec::required("revn", ParamKind::Int),
                 ParamSpec::required("media", ParamKind::Any),
             ]))
-            .climits(command_limits("create-file-thumbnail")),
+            .climits(command_limits("create-file-thumbnail"))
+            .skip_audit(),
         );
 
         let store = Arc::clone(&self.store);
@@ -1006,7 +1007,8 @@ impl FileCommands {
                 ParamSpec::required("media", ParamKind::Any),
                 ParamSpec::optional("tag", ParamKind::Str),
             ]))
-            .climits(command_limits("create-file-object-thumbnail")),
+            .climits(command_limits("create-file-object-thumbnail"))
+            .skip_audit(),
         );
 
         let store = Arc::clone(&self.store);
@@ -1017,7 +1019,8 @@ impl FileCommands {
             .params(ParamSchema::new([
                 ParamSpec::required("file-id", ParamKind::Uuid),
                 ParamSpec::required("object-id", ParamKind::Str),
-            ])),
+            ]))
+            .skip_audit(),
         );
 
         let store = Arc::clone(&self.store);
@@ -1029,7 +1032,8 @@ impl FileCommands {
                 "object-ids",
                 ParamKind::Vec(Box::new(ParamKind::Str)),
             )]))
-            .climits(command_limits("delete-file-object-thumbnails")),
+            .climits(command_limits("delete-file-object-thumbnails"))
+            .skip_audit(),
         );
     }
 

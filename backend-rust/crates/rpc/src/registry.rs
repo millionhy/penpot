@@ -85,6 +85,8 @@ pub struct Command {
     /// `::climit/id` metadata, already in wrapping order (`get-limits`
     /// reverses a multi-limit vector, `wrap` prepends the root limits).
     pub climits: Vec<ClimitLimit>,
+    /// `::audit/skip` metadata: the middleware keeps no audit row.
+    pub audit: bool,
     pub handler: Handler,
 }
 
@@ -100,6 +102,7 @@ impl Command {
             params: None,
             transaction: false,
             climits: Vec::new(),
+            audit: true,
             handler: Arc::new(handler),
         }
     }
@@ -131,6 +134,13 @@ impl Command {
     #[must_use]
     pub fn climits(mut self, limits: impl IntoIterator<Item = ClimitLimit>) -> Self {
         self.climits = limits.into_iter().collect();
+        self
+    }
+
+    /// `::audit/skip true`: the audit middleware keeps no row.
+    #[must_use]
+    pub fn skip_audit(mut self) -> Self {
+        self.audit = false;
         self
     }
 }

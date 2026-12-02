@@ -9,6 +9,7 @@ use axum::extract::connect_info::ConnectInfo;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::{
     build_router, context_snapshot, AppState, AuthPolicy, AuthType, Command, CommandResult,
     HandlerFuture, Identity, Options, ParamKind, ParamSchema, ParamSpec, Registry, SessionResolver,
@@ -807,4 +808,59 @@ async fn doc_routes_redirect_to_the_public_uri() {
             format!("http://localhost:3449{target}")
         );
     }
+}
+
+struct RecordingAudit(std::sync::Mutex<Vec<AuditRow>>);
+
+#[async_trait::async_trait]
+impl AuditStore for RecordingAudit {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), rpc::errors::Cause> {
+        self.0.lock().expect("lock").extend(rows);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_successful_command_writes_one_audit_row() {
+    let store = Arc::new(RecordingAudit(std::sync::Mutex::new(Vec::new())));
+    let mut registry = Registry::new();
+    registry.register(
+        Command::new("echo", |ctx| {
+            Box::pin(async move { Ok(context_snapshot(&ctx)) })
+        })
+        .public(),
+    );
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(TestResolver))
+        .with_audit(Arc::new(rpc::AuditRecorder::new(
+            Arc::clone(&store) as Arc<dyn AuditStore>
+        )));
+    let (status, _, _) = send(&build_router(state), post("/api/rpc/command/echo", "{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = store.0.lock().expect("lock");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "echo");
+    assert_eq!(rows[0].kind, "action");
+    assert_eq!(rows[0].source, "backend");
+}
+
+#[tokio::test]
+async fn a_skipped_command_writes_no_audit_row() {
+    let store = Arc::new(RecordingAudit(std::sync::Mutex::new(Vec::new())));
+    let mut registry = Registry::new();
+    registry.register(
+        Command::new("echo", |ctx| {
+            Box::pin(async move { Ok(context_snapshot(&ctx)) })
+        })
+        .public()
+        .skip_audit(),
+    );
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(TestResolver))
+        .with_audit(Arc::new(rpc::AuditRecorder::new(
+            Arc::clone(&store) as Arc<dyn AuditStore>
+        )));
+    let (status, _, _) = send(&build_router(state), post("/api/rpc/command/echo", "{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(store.0.lock().expect("lock").is_empty());
 }

@@ -314,6 +314,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
             state = state.with_climiter(Arc::new(limiter));
         }
     }
+    if flags.contains("audit-log") {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(Arc::new(
+            PgAuditStore::new(database.clone()),
+        ))));
+    }
     if let Some(key) = admin_console_shared_key(&config, secret) {
         state = state.with_shared_key("admin-console", key);
     }

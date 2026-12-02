@@ -16,6 +16,7 @@ use tracing::Instrument as _;
 use transit::Value;
 use uuid::Uuid;
 
+use crate::audit_middleware::AuditRecorder;
 use crate::climit::ConcurrencyLimiter;
 use crate::context::{CommandContext, Identity, Module};
 use crate::params::{merge_params, parse_query, ValidationError};
@@ -105,6 +106,8 @@ pub struct AppState {
     pub transactions: Arc<dyn TransactionHook>,
     /// `app.rpc.climit`: `None` leaves the stage a no-op.
     pub climiter: Option<Arc<ConcurrencyLimiter>>,
+    /// `mw/wrap-audit`: `None` leaves the stage a no-op.
+    pub audit: Option<Arc<AuditRecorder>>,
     pub shared_keys: SharedKeys,
     pub public_uri: String,
     pub options: Options,
@@ -118,6 +121,7 @@ impl AppState {
             resolver: Arc::new(NoSessions),
             transactions: Arc::new(NoTransactions),
             climiter: None,
+            audit: None,
             shared_keys: SharedKeys::new(),
             public_uri: "http://localhost:3449".to_owned(),
             options: Options::default(),
@@ -139,6 +143,12 @@ impl AppState {
     #[must_use]
     pub fn with_climiter(mut self, climiter: Arc<ConcurrencyLimiter>) -> Self {
         self.climiter = Some(climiter);
+        self
+    }
+
+    #[must_use]
+    pub fn with_audit(mut self, audit: Arc<AuditRecorder>) -> Self {
+        self.audit = Some(audit);
         self
     }
 
@@ -312,7 +322,7 @@ async fn dispatch_inner(
     // Stage: db-transaction (placeholder).
     let future = (command.handler)(ctx.clone());
     let future = if command.transaction {
-        state.transactions.wrap(ctx, future)
+        state.transactions.wrap(ctx.clone(), future)
     } else {
         future
     };
@@ -340,6 +350,13 @@ async fn dispatch_inner(
         ok = result.is_ok(),
         "rpc finished"
     );
+    if result.is_ok() && command.audit {
+        if let Some(audit) = &state.audit {
+            if let Err(error) = audit.record(&ctx).await {
+                tracing::warn!(command = %name, ?error, "audit event could not be stored");
+            }
+        }
+    }
 
     let response = match result {
         Ok(result) => encode(&result, verbose),

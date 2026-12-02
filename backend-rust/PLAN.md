@@ -2025,6 +2025,15 @@ pointer id 后逐个解码（`storage` 行走 blob reader），
 与组件引用判定因此能看到指针页里的图形。`file_gc` 17 条、pg 库
 67 条、fmt 与 clippy 通过。已知偏差：`storage` 后端的 realize 结果
 不写回，只在本次 GC 的内存视图里生效。
+M221 补通用审计中间件：新增 `rpc::audit_middleware::AuditRecorder`
+与 `build_row`，成功命令写一行 `audit_log`（`type=action`、
+`source=backend`、管理端加 `management-` 前缀、匿名用零 profile 与
+`0.0.0.0`），`props` 去 nil、限定键与保留键，`context` 带
+`request-id`；路由在成功后写库，失败只 warn。`Command::skip_audit`
+对应 `::audit/skip`，已标 `push-audit-events` 与四条缩略图命令；
+`server` 在 `audit-log` flag 下注入 `PgAuditStore`。router 33 条、
+rpc 全量 309 条、fmt 与 clippy 通过。已知偏差：telemetry 过滤、
+webhook 批量与更完整的 context 未接。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

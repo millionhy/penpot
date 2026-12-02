@@ -45,6 +45,7 @@
 //!   (`event:` / `data:` with verbose transit) for a fixed list of events.
 //! * `Accept: application/json` responses. The skeleton always answers transit.
 
+pub mod audit_middleware;
 pub mod auth;
 pub mod binfile_import;
 pub mod climit;
@@ -61,6 +62,7 @@ pub mod response;
 mod router;
 pub mod webhook_events;
 
+pub use audit_middleware::AuditRecorder;
 pub use auth::{
     AccessTokenRecord, AccessTokenStore, AuthOptions, SessionRecord, SessionStore, TokenResolver,
 };

@@ -105,7 +105,8 @@ impl AuditCommands {
                 "events",
                 ParamKind::Vec(Box::new(ParamKind::Any)),
             )]))
-            .climits(command_limits("push-audit-events")),
+            .climits(command_limits("push-audit-events"))
+            .skip_audit(),
         );
     }
 }
