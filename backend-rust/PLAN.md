@@ -2546,6 +2546,11 @@ M306 补 rlimit 拒绝事件落库：`RateLimiter` 在 Blocked 时调用
 M307 补 rlimit mattermost 通知：`error-report-webhook` 配置存在时，
 `MattermostRateLimitReporter` 异步 POST 拒绝摘要；`FanoutReporter` 同时落库。
 
+M308 对齐 rlimit 事件与落库报告：`RateLimitEvent.method` 改用命令名，
+与 Clojure `::method` 一样不带模块前缀；`PgRateLimitReporter` 增加 host，
+context 按 sorted-map 顺序补 `:backend/host`。rpc rlimit 22 条、server
+24 条 + 2 条 ignored 通过；已知偏差：context/value 仍是单行手写布局。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

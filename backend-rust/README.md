@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M308 已有：rlimit 事件与落库报告对齐。`RateLimitEvent.method` 改用命令名
+  （无模块前缀），与 Clojure `::method` 一致；`server_error_report` 的
+  context 补 `:backend/host` 并按 sorted-map 顺序排列。已知偏差：仍是
+  单行手写布局，未复刻 `pp/pprint-str` 的换行。
 - M307 已有：rlimit mattermost 通知。配置 `PENPOT_ERROR_REPORT_WEBHOOK`
   后，拒绝事件异步 POST Markdown 摘要；未配置时不发。
 - M306 已有：rlimit 拒绝事件落库。每次 429 生成 `RateLimitEvent`，server

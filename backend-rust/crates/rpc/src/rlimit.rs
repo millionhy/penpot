@@ -240,7 +240,10 @@ pub struct LimitSample {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RateLimitEvent {
     pub id: Uuid,
-    /// Module and command joined with a dot, e.g. `main.get-file`.
+    /// Command name, e.g. `get-file`.
+    ///
+    /// Clojure builds `::rlimit/method` from the rejected limit's `:name`
+    /// command, which carries no module prefix.
     pub method: String,
     /// Profile id, client address, or the zero UUID.
     pub uid: String,
@@ -778,7 +781,7 @@ impl RateLimiter {
             if let Some(reporter) = &self.reporter {
                 reporter.report(RateLimitEvent {
                     id: Uuid::new_v4(),
-                    method: format!("{module}.{command}"),
+                    method: command.to_owned(),
                     uid: subject.to_owned(),
                     tenant: self.tenant.clone(),
                     results: outcome.samples.clone(),
@@ -1566,7 +1569,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].method, "main.x");
+        assert_eq!(events[0].method, "x");
         assert_eq!(events[0].uid, "a");
         assert_eq!(events[0].tenant, "default");
         assert_eq!(events[0].results.len(), 1);

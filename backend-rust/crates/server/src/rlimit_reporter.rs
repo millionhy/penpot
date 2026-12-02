@@ -19,6 +19,7 @@ const SOURCE: i32 = 5;
 /// Writes `server_error_report` rows behind the rate limiter.
 pub struct PgRateLimitReporter {
     database: Database,
+    host: String,
     tenant: String,
     public_uri: String,
     version: String,
@@ -28,12 +29,14 @@ impl PgRateLimitReporter {
     #[must_use]
     pub fn new(
         database: Database,
+        host: impl Into<String>,
         tenant: impl Into<String>,
         public_uri: impl Into<String>,
         version: impl Into<String>,
     ) -> Self {
         Self {
             database,
+            host: host.into(),
             tenant: tenant.into(),
             public_uri: public_uri.into(),
             version: version.into(),
@@ -44,11 +47,12 @@ impl PgRateLimitReporter {
 impl RateLimitReporter for PgRateLimitReporter {
     fn report(&self, event: RateLimitEvent) {
         let database = self.database.clone();
+        let host = self.host.clone();
         let tenant = self.tenant.clone();
         let public_uri = self.public_uri.clone();
         let version = self.version.clone();
         tokio::spawn(async move {
-            let content = report_json(&event, &tenant, &public_uri, &version);
+            let content = report_json(&event, &host, &tenant, &public_uri, &version);
             let result = db::sqlx::query(
                 "INSERT INTO server_error_report (id, source, version, content) \
                  VALUES ($1, $2, $3, $4::jsonb)",
@@ -144,11 +148,18 @@ impl RateLimitReporter for MattermostRateLimitReporter {
     }
 }
 
-fn report_json(event: &RateLimitEvent, tenant: &str, public_uri: &str, version: &str) -> String {
+fn report_json(
+    event: &RateLimitEvent,
+    host: &str,
+    tenant: &str,
+    public_uri: &str,
+    version: &str,
+) -> String {
     let hint = format!("Rate Limit Rejection: {} for {}", event.method, event.uid);
     let context = format!(
-        "{{:backend/public-uri \"{public_uri}\", :backend/tenant \"{tenant}\", \
-         :backend/version \"{version}\", :rlimit/method \"{}\", :rlimit/uid \"{}\"}}",
+        "{{:backend/host \"{host}\", :backend/public-uri \"{public_uri}\", \
+         :backend/tenant \"{tenant}\", :backend/version \"{version}\", \
+         :rlimit/method \"{}\", :rlimit/uid \"{}\"}}",
         event.method, event.uid
     );
     serde_json::json!({
@@ -221,7 +232,7 @@ mod tests {
     fn report_keeps_the_keys_the_error_list_reads() {
         let event = RateLimitEvent {
             id: Uuid::new_v4(),
-            method: "main.get-file".to_owned(),
+            method: "get-file".to_owned(),
             uid: "10.0.0.1".to_owned(),
             tenant: "team".to_owned(),
             results: vec![LimitSample {
@@ -232,20 +243,24 @@ mod tests {
                 reset_epoch_secs: 1_700_000_000,
             }],
         };
-        let parsed: serde_json::Value =
-            serde_json::from_str(&report_json(&event, "team", "https://penpot.test", "1.2.3"))
-                .expect("json");
+        let parsed: serde_json::Value = serde_json::from_str(&report_json(
+            &event,
+            "penpot.local",
+            "team",
+            "https://penpot.test",
+            "1.2.3",
+        ))
+        .expect("json");
         assert_eq!(
             parsed["~:hint"],
-            "Rate Limit Rejection: main.get-file for 10.0.0.1"
+            "Rate Limit Rejection: get-file for 10.0.0.1"
         );
         assert_eq!(parsed["~:tenant"], "team");
         assert_eq!(parsed["~:version"], "1.2.3");
         assert_eq!(parsed["~:href"], "https://penpot.test");
-        assert!(parsed["~:context"]
-            .as_str()
-            .expect("context")
-            .contains(":rlimit/uid \"10.0.0.1\""));
+        let context = parsed["~:context"].as_str().expect("context");
+        assert!(context.starts_with("{:backend/host \"penpot.local\""));
+        assert!(context.contains(":rlimit/uid \"10.0.0.1\""));
         assert!(parsed["~:value"]
             .as_str()
             .expect("value")

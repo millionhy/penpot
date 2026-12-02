@@ -507,6 +507,7 @@ async fn load_rate_limiter(
     let version = config::release_version().full.unwrap_or_default();
     let mut reporters: Vec<Arc<dyn RateLimitReporter>> = vec![Arc::new(PgRateLimitReporter::new(
         database.clone(),
+        config.host().to_owned(),
         config.tenant().to_owned(),
         config.public_uri().to_owned(),
         version.clone(),
