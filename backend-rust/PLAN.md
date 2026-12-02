@@ -2105,6 +2105,14 @@ realize 指针页后调用 `binfile::merge::absorb_assets`，按
 rpc `files` 151 条、fmt 与 clippy 通过。已知偏差：吸收前不跑
 文件迁移、指针页写回内联数据、无 live PG 实跑。
 
+M232 补文本与路径 schema：`check_text` 校验 root → paragraph-set →
+paragraph → 文本叶四层的 `:type`、非空 `:children`、字符串 `:text`、
+字体字段、typography UUID 引用与 `:fills`；`check_position_data`
+校验每项的几何数字、`:fills`、`rtl` 与文本属性；`check_path` 要求
+`:content` 为 packed path data。`file_schema` 14 条、rpc 全量
+327 条、fmt 与 clippy 通过。已知偏差：文本只校验结构，各图形
+专属字段未逐项移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

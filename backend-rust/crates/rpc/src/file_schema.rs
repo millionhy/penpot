@@ -208,6 +208,11 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
             None => errors.push(format!("shape {id} :points is not a collection")),
         }
     }
+    check_shape_scalars(id, shape, errors);
+    check_shape_specific(id, shape, errors);
+}
+
+fn check_shape_scalars(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
     for key in [
         "hidden",
         "blocked",
@@ -249,6 +254,14 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
     }
 }
 
+fn check_shape_specific(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    match shape.get_kw("type").and_then(Value::as_keyword) {
+        Some("text") => check_text(id, shape, errors),
+        Some("path") => check_path(id, shape, errors),
+        _ => {}
+    }
+}
+
 /// Check the `x`/`y`/`width`/`height` fields of one geometry map.
 fn check_geometry(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>) {
     let Some(map) = value.as_map() else {
@@ -279,6 +292,224 @@ fn check_blur(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
         if !matches!(amount, Value::Integer(_)) && amount.as_f64().is_none() {
             errors.push(format!("shape {shape} :blur :value is not a number"));
         }
+    }
+}
+
+/// `schema:text-attrs`: the paragraph tree and the optional position data.
+fn check_text(shape: Uuid, value: &transit::Map, errors: &mut Vec<String>) {
+    if let Some(content) = value.get_kw("content") {
+        if !content.is_nil() {
+            check_text_content(shape, content, errors);
+        }
+    }
+    if let Some(position) = value.get_kw("position-data") {
+        if !position.is_nil() {
+            check_position_data(shape, position, errors);
+        }
+    }
+}
+
+fn check_text_content(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
+    let Some(root) = value.as_map() else {
+        errors.push(format!("text shape {shape} :content is not a map"));
+        return;
+    };
+    check_text_type(shape, root, "root", errors);
+    check_optional_text_key(shape, root, errors);
+    let Some(sets) = root.get_kw("children").and_then(Value::items) else {
+        errors.push(format!(
+            "text shape {shape} :content :children is not a collection"
+        ));
+        return;
+    };
+    if sets.is_empty() {
+        errors.push(format!("text shape {shape} :content :children is empty"));
+    }
+    for set in sets {
+        let Some(set) = set.as_map() else {
+            errors.push(format!(
+                "text shape {shape} :content has a non-map paragraph set"
+            ));
+            continue;
+        };
+        check_text_type(shape, set, "paragraph-set", errors);
+        check_optional_text_key(shape, set, errors);
+        let Some(paragraphs) = set.get_kw("children").and_then(Value::items) else {
+            errors.push(format!(
+                "text shape {shape} paragraph set has no :children collection"
+            ));
+            continue;
+        };
+        if paragraphs.is_empty() {
+            errors.push(format!(
+                "text shape {shape} paragraph set :children is empty"
+            ));
+        }
+        for paragraph in paragraphs {
+            let Some(paragraph) = paragraph.as_map() else {
+                errors.push(format!(
+                    "text shape {shape} paragraph set has a non-map paragraph"
+                ));
+                continue;
+            };
+            check_text_type(shape, paragraph, "paragraph", errors);
+            check_optional_text_key(shape, paragraph, errors);
+            check_text_attrs(shape, paragraph, errors);
+            let Some(leaves) = paragraph.get_kw("children").and_then(Value::items) else {
+                errors.push(format!(
+                    "text shape {shape} paragraph has no :children collection"
+                ));
+                continue;
+            };
+            if leaves.is_empty() {
+                errors.push(format!("text shape {shape} paragraph :children is empty"));
+            }
+            for leaf in leaves {
+                let Some(leaf) = leaf.as_map() else {
+                    errors.push(format!(
+                        "text shape {shape} paragraph has a non-map text node"
+                    ));
+                    continue;
+                };
+                check_optional_text_key(shape, leaf, errors);
+                check_text_attrs(shape, leaf, errors);
+                if leaf.get_kw("text").and_then(Value::as_str).is_none() {
+                    errors.push(format!(
+                        "text shape {shape} text node :text is not a string"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn check_text_type(shape: Uuid, node: &transit::Map, expected: &str, errors: &mut Vec<String>) {
+    match node.get_kw("type").and_then(Value::as_str) {
+        Some(kind) if kind == expected => {}
+        Some(kind) => errors.push(format!(
+            "text shape {shape} node :type is {kind}, expected {expected}"
+        )),
+        None => errors.push(format!("text shape {shape} node :type is not {expected}")),
+    }
+}
+
+fn check_optional_text_key(shape: Uuid, node: &transit::Map, errors: &mut Vec<String>) {
+    if let Some(key) = node.get_kw("key") {
+        if key.as_str().is_none() {
+            errors.push(format!("text shape {shape} node :key is not a string"));
+        }
+    }
+}
+
+fn check_text_attrs(shape: Uuid, node: &transit::Map, errors: &mut Vec<String>) {
+    for key in [
+        "font-family",
+        "font-size",
+        "font-style",
+        "font-weight",
+        "direction",
+        "text-decoration",
+        "text-transform",
+    ] {
+        if let Some(value) = node.get_kw(key) {
+            if !value.is_nil() && value.as_str().is_none() {
+                errors.push(format!("text shape {shape} node :{key} is not a string"));
+            }
+        }
+    }
+    for key in ["typography-ref-id", "typography-ref-file"] {
+        if let Some(value) = node.get_kw(key) {
+            if !value.is_nil() && value.as_uuid().is_none() {
+                errors.push(format!("text shape {shape} node :{key} is not a uuid"));
+            }
+        }
+    }
+    if let Some(fills) = node.get_kw("fills") {
+        check_maybe_paints(shape, "text", fills, errors);
+    }
+}
+
+fn check_position_data(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
+    let Some(items) = value.items() else {
+        errors.push(format!(
+            "text shape {shape} :position-data is not a collection"
+        ));
+        return;
+    };
+    for item in items {
+        let Some(item) = item.as_map() else {
+            errors.push(format!(
+                "text shape {shape} :position-data has a non-map entry"
+            ));
+            continue;
+        };
+        for key in ["x", "y", "width", "height"] {
+            match item.get_kw(key) {
+                Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+                Some(_) => errors.push(format!(
+                    "text shape {shape} :position-data :{key} is not a number"
+                )),
+                None => errors.push(format!("text shape {shape} :position-data has no :{key}")),
+            }
+        }
+        match item.get_kw("fills") {
+            Some(fills) => check_maybe_paints(shape, "position-data", fills, errors),
+            None => errors.push(format!("text shape {shape} :position-data has no :fills")),
+        }
+        if let Some(rtl) = item.get_kw("rtl") {
+            if !matches!(rtl, Value::Bool(_)) {
+                errors.push(format!(
+                    "text shape {shape} :position-data :rtl is not a boolean"
+                ));
+            }
+        }
+        for key in [
+            "text",
+            "font-family",
+            "font-size",
+            "font-style",
+            "font-weight",
+            "text-decoration",
+            "text-transform",
+        ] {
+            if let Some(value) = item.get_kw(key) {
+                if !value.is_nil() && value.as_str().is_none() {
+                    errors.push(format!(
+                        "text shape {shape} :position-data :{key} is not a string"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn check_maybe_paints(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>) {
+    if value.is_nil() {
+        return;
+    }
+    match value.items() {
+        Some(items) => {
+            if items.iter().any(|item| item.as_map().is_none()) {
+                errors.push(format!(
+                    "text shape {shape} :{field} :fills has a non-map entry"
+                ));
+            }
+        }
+        None => errors.push(format!(
+            "text shape {shape} :{field} :fills is not a collection"
+        )),
+    }
+}
+
+/// `schema:path-attrs`: `:content` is the packed path segment blob.
+fn check_path(shape: Uuid, value: &transit::Map, errors: &mut Vec<String>) {
+    match value.get_kw("content") {
+        Some(Value::PathData(_)) => {}
+        Some(other) if other.is_nil() => {
+            errors.push(format!("path shape {shape} :content is nil"));
+        }
+        Some(_) => errors.push(format!("path shape {shape} :content is not path data")),
+        None => errors.push(format!("path shape {shape} has no :content")),
     }
 }
 
@@ -423,6 +654,27 @@ mod tests {
             panic!("file data is a map");
         };
         map.insert(Value::kw(key), value);
+    }
+
+    fn file_with_shape(shape: Value) -> Value {
+        let page = Uuid::from_u128(1);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("name"), Value::str("Page 1")),
+                    (
+                        Value::kw("objects"),
+                        Value::map([(Value::Uuid(Uuid::from_u128(2)), shape)]),
+                    ),
+                ]),
+            )]),
+        );
+        data
     }
 
     fn valid_file() -> Value {
@@ -769,6 +1021,116 @@ mod tests {
             .any(|error| error.contains(":opacity is not a number")));
         assert!(errors.iter().any(|error| error.contains(":blur :type")));
         assert!(errors.iter().any(|error| error.contains(":blur :value")));
+    }
+
+    #[test]
+    fn bad_text_trees_and_position_data_are_reported() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("text")),
+            (
+                Value::kw("content"),
+                Value::map([
+                    (Value::kw("type"), Value::str("paragraph-set")),
+                    (Value::kw("key"), Value::Integer(1)),
+                    (
+                        Value::kw("children"),
+                        Value::vector([Value::map([
+                            (Value::kw("type"), Value::str("paragraph-set")),
+                            (
+                                Value::kw("children"),
+                                Value::vector([Value::map([
+                                    (Value::kw("type"), Value::str("paragraph")),
+                                    (
+                                        Value::kw("children"),
+                                        Value::vector([Value::map([
+                                            (Value::kw("text"), Value::Integer(3)),
+                                            (Value::kw("typography-ref-id"), Value::str("body")),
+                                            (Value::kw("fills"), Value::str("red")),
+                                        ])]),
+                                    ),
+                                ])]),
+                            ),
+                        ])]),
+                    ),
+                ]),
+            ),
+            (
+                Value::kw("position-data"),
+                Value::vector([Value::map([
+                    (Value::kw("x"), Value::str("0")),
+                    (Value::kw("y"), Value::Integer(0)),
+                    (Value::kw("width"), Value::Double(10.0)),
+                    (Value::kw("height"), Value::Double(10.0)),
+                    (Value::kw("rtl"), Value::str("no")),
+                ])]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:#?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("node :type is paragraph-set, expected root")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("node :key is not a string")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("text node :text is not a string")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":typography-ref-id is not a uuid")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":fills is not a collection")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":position-data :x is not a number")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":position-data has no :fills")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":position-data :rtl is not a boolean")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn a_path_shape_needs_packed_path_data() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("path")),
+            (Value::kw("content"), Value::str("M0 0")),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(errors
+            .iter()
+            .any(|error| error.contains(":content is not path data")));
     }
 
     #[test]

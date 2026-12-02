@@ -985,6 +985,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   都会先吸收；后者在 savepoint 内执行，失败只警告。pg 库 70 条、
   rpc `files` 151 条、fmt 与 clippy 通过。已知偏差：吸收前不跑迁移、
   指针页写回内联数据、无 live PG 实跑。
+- M232 已有：文本与路径 schema。`check_text` 校验 root →
+  paragraph-set → paragraph → 文本叶四层的类型、非空子级、文本与
+  字体字段、typography UUID 引用与 `:fills`；`check_position_data`
+  校验几何、`:fills`、`rtl` 与文本属性；`check_path` 要求 packed
+  `path-data`。`file_schema` 14 条、rpc 全量 327 条、fmt 与
+  clippy 通过。已知偏差：文本只校验结构，各图形专属字段未逐项移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
