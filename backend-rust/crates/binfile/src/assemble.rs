@@ -6,9 +6,8 @@
 //! intermediate tree with kebab-case keys, so the later transit encoder can
 //! turn it into keywords without another rename pass.
 //!
-//! Deferred: `tokens-status` name resolution against the tokens library,
-//! `fix-root-shape` (`setup-shape`), and the schema checks malli does on
-//! every decoded document.
+//! Deferred: `fix-root-shape` (`setup-shape`) and the schema checks malli
+//! does on every decoded document.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +33,7 @@ pub struct ImportedFile {
     pub typographies: BTreeMap<Uuid, Json>,
     pub components: BTreeMap<Uuid, Json>,
     pub tokens_lib: Option<Value>,
-    pub tokens_status: Option<Json>,
+    pub tokens_status: Option<Value>,
     pub plugin_data: Option<Json>,
 }
 
@@ -90,7 +89,8 @@ pub fn assemble_file(
         .as_deref()
         .map(|path| import_tokens(entries, path))
         .transpose()?;
-    let tokens_status = assemble_optional(entries, file.tokens_status.as_deref())?;
+    let tokens_status = assemble_optional(entries, file.tokens_status.as_deref())?
+        .map(|status| resolve_tokens_status(tokens_lib.as_ref(), &status));
     let plugin_data = assemble_optional(entries, file.plugin_data.as_deref())?;
 
     Ok(ImportedFile {
@@ -112,7 +112,6 @@ pub fn assemble_file(
 /// tokens and plugin data. Empty categories become `nil`, as `not-empty`
 /// does in Clojure.
 ///
-/// Deferred: `tokens-status` keeps names until `names->ids` is ported.
 #[must_use]
 pub fn file_data(file: &ImportedFile) -> Value {
     let mut pages = Vec::with_capacity(file.pages.len());
@@ -137,7 +136,7 @@ pub fn file_data(file: &ImportedFile) -> Value {
     );
     map.insert(
         Value::kw("tokens-status"),
-        optional_value(file.tokens_status.as_ref()),
+        file.tokens_status.clone().unwrap_or(Value::Nil),
     );
     map.insert(Value::kw("components"), category_value(&file.components));
     map.insert(
@@ -197,10 +196,6 @@ fn category_value(categories: &BTreeMap<Uuid, Json>) -> Value {
         map.insert(Value::Uuid(*id), value_from_json(value));
     }
     Value::Map(map)
-}
-
-fn optional_value(value: Option<&Json>) -> Value {
-    value.map_or(Value::Nil, value_from_json)
 }
 
 fn import_tokens(entries: &BTreeMap<String, Vec<u8>>, path: &str) -> Result<Value, ImportError> {
@@ -345,6 +340,142 @@ fn document_error(path: &str, error: DocumentError) -> ImportError {
     ImportError::Document {
         path: path.to_owned(),
         error,
+    }
+}
+
+/// `cfo/names->ids`: turn the DTCG theme paths and set names from
+/// `tokens-status.json` into the internal id sets.
+fn resolve_tokens_status(library: Option<&Value>, status: &Json) -> Value {
+    let names = |key: &str, kebab: &str| -> Vec<String> {
+        status
+            .get(key)
+            .or_else(|| status.get(kebab))
+            .and_then(Json::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Json::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut theme_ids: Vec<Uuid> = Vec::new();
+    let mut set_ids: Vec<Uuid> = Vec::new();
+    if let Some((sets, themes)) = library.and_then(library_parts) {
+        for path in names("activeThemes", "active-themes") {
+            if let Some(id) = theme_id_by_path(themes, &path) {
+                if !theme_ids.contains(&id) {
+                    theme_ids.push(id);
+                }
+            }
+        }
+        for name in names("activeSets", "active-sets") {
+            if let Some(id) = set_id_by_name(sets, &name) {
+                if !set_ids.contains(&id) {
+                    set_ids.push(id);
+                }
+            }
+        }
+    }
+    Value::tagged(
+        "penpot/tokens-status/v1",
+        Value::List(vec![Value::map([
+            (
+                Value::kw("active-theme-ids"),
+                Value::Set(theme_ids.into_iter().map(Value::Uuid).collect()),
+            ),
+            (
+                Value::kw("active-set-ids"),
+                Value::Set(set_ids.into_iter().map(Value::Uuid).collect()),
+            ),
+        ])]),
+    )
+}
+
+/// The sets and themes of a tagged or plain token library.
+fn library_parts(library: &Value) -> Option<(&Value, &Value)> {
+    let rep = match library {
+        Value::Tagged { tag, rep } if tag.starts_with("penpot/tokens-lib") => rep.as_ref(),
+        Value::Tagged { .. } => return None,
+        other => other,
+    };
+    if let Some(items) = rep.items() {
+        if items.len() >= 2 {
+            return Some((items[0], items[1]));
+        }
+        return None;
+    }
+    let map = rep.as_map()?;
+    Some((map.get_kw("sets")?, map.get_kw("themes")?))
+}
+
+fn theme_id_by_path(themes: &Value, path: &str) -> Option<Uuid> {
+    let parts: Vec<&str> = path
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (name, group) = parts.split_last()?;
+    let group = group.join("/");
+    let groups = themes.as_map()?;
+    for (_, group_value) in groups.iter() {
+        let Some(group_map) = group_value.as_map() else {
+            continue;
+        };
+        for (_, theme) in group_map.iter() {
+            let Some(theme) = tag_payload(theme, "penpot/token-theme") else {
+                continue;
+            };
+            let Some(theme) = theme.as_map() else {
+                continue;
+            };
+            if theme.get_kw("name").and_then(Value::as_str) != Some(*name) {
+                continue;
+            }
+            let theme_group = theme.get_kw("group").and_then(Value::as_str).unwrap_or("");
+            if theme_group == group.as_str() {
+                return theme.get_kw("id").and_then(Value::as_uuid);
+            }
+        }
+    }
+    None
+}
+
+fn set_id_by_name(sets: &Value, name: &str) -> Option<Uuid> {
+    find_set_id(sets.as_map()?, name, 0)
+}
+
+fn find_set_id(sets: &TransitMap, name: &str, depth: usize) -> Option<Uuid> {
+    if depth > 64 {
+        return None;
+    }
+    for (_, node) in sets.iter() {
+        let Some(node) = tag_payload(node, "penpot/token-set") else {
+            continue;
+        };
+        let Some(node) = node.as_map() else {
+            continue;
+        };
+        if node.get_kw("id").is_some() {
+            if node.get_kw("name").and_then(Value::as_str) == Some(name) {
+                return node.get_kw("id").and_then(Value::as_uuid);
+            }
+        } else if let Some(id) = find_set_id(node, name, depth + 1) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn tag_payload<'a>(value: &'a Value, prefix: &str) -> Option<&'a Value> {
+    match value {
+        Value::Tagged { tag, rep } if tag.starts_with(prefix) => match rep.items() {
+            Some(items) if items.len() == 1 => Some(items[0]),
+            _ => None,
+        },
+        Value::Tagged { .. } => None,
+        other => Some(other),
     }
 }
 
@@ -715,6 +846,141 @@ mod tests {
             panic!("expected plugin entry")
         };
         assert_eq!(entry.get(&Value::str("value")), Some(&Value::Integer(1)));
+    }
+
+    fn token_set(id: Uuid, name: &str) -> Value {
+        Value::tagged(
+            "penpot/token-set/v2",
+            Value::List(vec![Value::map([
+                (Value::kw("id"), Value::Uuid(id)),
+                (Value::kw("name"), Value::str(name)),
+                (Value::kw("tokens"), Value::map([])),
+            ])]),
+        )
+    }
+
+    fn token_theme(id: Uuid, group: &str, name: &str) -> Value {
+        Value::tagged(
+            "penpot/token-theme/v1",
+            Value::List(vec![Value::map([
+                (Value::kw("id"), Value::Uuid(id)),
+                (Value::kw("group"), Value::str(group)),
+                (Value::kw("name"), Value::str(name)),
+            ])]),
+        )
+    }
+
+    fn status_payload(status: &Value) -> &TransitMap {
+        let Value::Tagged { tag, rep } = status else {
+            panic!("expected tagged tokens status")
+        };
+        assert_eq!(tag, "penpot/tokens-status/v1");
+        match &**rep {
+            Value::List(items) => items[0].as_map().expect("status payload"),
+            other => other.as_map().expect("status payload"),
+        }
+    }
+
+    fn status_ids(status: &Value, key: &str) -> Vec<Uuid> {
+        status_payload(status)
+            .get_kw(key)
+            .and_then(Value::items)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .into_iter()
+            .filter_map(Value::as_uuid)
+            .collect()
+    }
+
+    #[test]
+    fn resolves_tokens_status_names_to_ids() {
+        let core = Uuid::from_u128(0xc0);
+        let nested = Uuid::from_u128(0x11);
+        let theme = Uuid::from_u128(0x7e);
+        let mut sets = TransitMap::new();
+        sets.insert(Value::str("S-core"), token_set(core, "core"));
+        let mut group = TransitMap::new();
+        group.insert(Value::str("S-nested"), token_set(nested, "group/nested"));
+        sets.insert(Value::str("G-group"), Value::OrderedMap(group));
+        let mut themes = TransitMap::new();
+        let mut brand = TransitMap::new();
+        brand.insert(Value::str("Dark"), token_theme(theme, "Brand", "Dark"));
+        themes.insert(Value::str("Brand"), Value::OrderedMap(brand));
+        let library = Value::tagged(
+            "penpot/tokens-lib/v1.4",
+            Value::List(vec![
+                Value::OrderedMap(sets),
+                Value::OrderedMap(themes),
+                Value::Set(transit::Set::new()),
+            ]),
+        );
+
+        let status = resolve_tokens_status(
+            Some(&library),
+            &serde_json::json!({
+                "activeThemes": [" Brand / Dark ", "Missing/Theme", "Brand/Dark"],
+                "activeSets": ["core", "group/nested", "missing", "core"]
+            }),
+        );
+
+        assert_eq!(status_ids(&status, "active-theme-ids"), vec![theme]);
+        assert_eq!(status_ids(&status, "active-set-ids"), vec![core, nested]);
+
+        let empty = resolve_tokens_status(None, &serde_json::json!({}));
+        assert!(status_ids(&empty, "active-theme-ids").is_empty());
+        assert!(status_ids(&empty, "active-set-ids").is_empty());
+    }
+
+    #[test]
+    fn resolves_tokens_status_from_the_imported_library() {
+        const THEME: &str = "77777777-7777-7777-7777-777777777777";
+        let mut entries = sample();
+        insert(
+            &mut entries,
+            format!("files/{FILE}/tokens.json"),
+            serde_json::json!({
+                "$themes": [
+                    {
+                        "id": THEME,
+                        "name": "Dark",
+                        "group": "Brand",
+                        "selectedTokenSets": {"core": "enabled"}
+                    }
+                ],
+                "$metadata": {
+                    "tokenSetOrder": ["core", "group/nested"],
+                    "activeSets": ["core"]
+                },
+                "core": {
+                    "colors": {
+                        "red": {"$value": "#ff0000", "$type": "color"}
+                    }
+                },
+                "group/nested": {
+                    "colors": {
+                        "blue": {"$value": "#0000ff", "$type": "color"}
+                    }
+                }
+            }),
+        );
+        insert(
+            &mut entries,
+            format!("files/{FILE}/tokens-status.json"),
+            serde_json::json!({
+                "activeThemes": ["Brand/Dark"],
+                "activeSets": ["core", "group/nested", "missing"]
+            }),
+        );
+
+        let file = assemble(&entries);
+        let Value::Map(data) = file_data(&file) else {
+            panic!("expected file data")
+        };
+        let status = data.get_kw("tokens-status").expect("tokens status");
+        assert_eq!(status_ids(status, "active-theme-ids"), vec![uuid(THEME)]);
+        let set_ids = status_ids(status, "active-set-ids");
+        assert_eq!(set_ids.len(), 2);
+        assert!(set_ids.iter().all(|id| !id.is_nil()));
+        assert_ne!(set_ids[0], set_ids[1]);
     }
 
     #[test]

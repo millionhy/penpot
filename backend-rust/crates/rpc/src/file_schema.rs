@@ -2057,12 +2057,16 @@ fn check_tokens_status(value: Option<&Value>, errors: &mut Vec<String>) {
         return;
     }
     let rep = match value {
-        Value::Tagged { tag, rep } if tag == "penpot/tokens-status" => rep.as_ref(),
+        Value::Tagged { tag, rep } if tag.starts_with("penpot/tokens-status") => rep.as_ref(),
         Value::Tagged { tag, .. } => {
             errors.push(format!("tokens-status has an unexpected tag {tag}"));
             return;
         }
         other => other,
+    };
+    let rep = match rep.items() {
+        Some(items) if items.len() == 1 => items[0],
+        _ => rep,
     };
     let Some(map) = rep.as_map() else {
         errors.push("tokens-status is not a map".to_owned());

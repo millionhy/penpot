@@ -5146,8 +5146,8 @@ fn separate_tokens_status(data: &mut Value) {
         .filter_map(|name| set_ids.get(name).copied())
         .collect();
     let status = Value::tagged(
-        "penpot/tokens-status",
-        Value::map([
+        "penpot/tokens-status/v1",
+        Value::List(vec![Value::map([
             (
                 Value::kw("active-theme-ids"),
                 Value::Set(Set::from_iter(
@@ -5158,7 +5158,7 @@ fn separate_tokens_status(data: &mut Value) {
                 Value::kw("active-set-ids"),
                 Value::Set(Set::from_iter(active_set_ids.into_iter().map(Value::Uuid))),
             ),
-        ]),
+        ])]),
     );
     set_key(data, "tokens-status", status);
 }
@@ -10254,17 +10254,28 @@ mod tests {
         .expect("migrate");
 
         let status = data.get_kw("tokens-status").expect("tokens-status");
-        assert_eq!(status.tag(), Some("penpot/tokens-status"));
-        let theme_ids = status
+        assert_eq!(status.tag(), Some("penpot/tokens-status/v1"));
+        let payload = status_fields(status);
+        let theme_ids = payload
             .get_kw("active-theme-ids")
             .and_then(Value::items)
             .expect("theme ids");
         assert_eq!(theme_ids, [&Value::Uuid(theme_id)]);
-        let set_ids = status
+        let set_ids = payload
             .get_kw("active-set-ids")
             .and_then(Value::items)
             .expect("set ids");
         assert_eq!(set_ids, [&Value::Uuid(set_id)]);
+    }
+
+    fn status_fields(value: &Value) -> &Map {
+        let Value::Tagged { rep, .. } = value else {
+            panic!("tokens status must stay tagged");
+        };
+        let Value::List(items) = &**rep else {
+            panic!("tokens status rep must be a list");
+        };
+        items[0].as_map().expect("tokens status payload")
     }
 
     fn token_set(name: &str, id: Uuid) -> Value {

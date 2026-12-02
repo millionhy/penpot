@@ -2250,6 +2250,14 @@ M250 补 shape 引用与 touched：`check_shape_refs` 统一校验
 keyword 集合。`file_schema` 42 条、rpc 全量 355 条、fmt 与 clippy
 通过。已知偏差：`touched` 未校验允许的关键字闭集。
 
+M251 补 tokens-status 名称解析：`assemble_file` 读 `tokens-status.json`
+后按 tokens-lib 的主题路径与集合全名换成 id，未知名称丢弃、重复只留
+一次，无库时两个集合为空。输出 `penpot/tokens-status/v1` tagged 值，
+与 Clojure Fressian handler 一致；`check_tokens_status` 兼容带版本
+标签与单字段列表，迁移 0027 的标签也改成 `/v1`。binfile 110 条、
+rpc lib 355 条与全量集成测试通过，fmt 与 clippy 通过。已知偏差：
+`$extensions` 与 token 引用解析未移植；无真实老 binfile 语料。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
