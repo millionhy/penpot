@@ -2299,6 +2299,12 @@ r1–r4、stroke-width 与四边、shadow/blur 的 blur 值改为非负安全数
 `shape_numbers_keep_safe_ranges`，rpc lib 361 条通过，fmt 与 clippy
 通过。已知偏差：text 专属数值字段未做范围检查。
 
+M258 补文本 fills 与 position-data：`check_maybe_paints` 逐项调用
+`check_fill`，标签带 `:fills[index]`，不再只看条目是否为 map；
+position-data 的 x/y/width/height 改用 `safe_number`。新增
+`text_node_fills_are_validated`，rpc lib 362 条通过，fmt 与 clippy
+通过。已知偏差：`schema:fills` 向量上限未设。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

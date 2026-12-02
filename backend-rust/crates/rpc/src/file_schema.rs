@@ -1846,9 +1846,9 @@ fn check_position_data(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
         };
         for key in ["x", "y", "width", "height"] {
             match item.get_kw(key) {
-                Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+                Some(value) if safe_number(value) => {}
                 Some(_) => errors.push(format!(
-                    "text shape {shape} :position-data :{key} is not a number"
+                    "text shape {shape} :position-data :{key} is not a safe number"
                 )),
                 None => errors.push(format!("text shape {shape} :position-data has no :{key}")),
             }
@@ -1890,10 +1890,19 @@ fn check_maybe_paints(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<
     }
     match value.items() {
         Some(items) => {
-            if items.iter().any(|item| item.as_map().is_none()) {
-                errors.push(format!(
-                    "text shape {shape} :{field} :fills has a non-map entry"
-                ));
+            for (index, item) in items.iter().enumerate() {
+                match item.as_map() {
+                    Some(fill) => {
+                        check_fill(
+                            &format!("text shape {shape} :{field} :fills[{index}]"),
+                            fill,
+                            errors,
+                        );
+                    }
+                    None => errors.push(format!(
+                        "text shape {shape} :{field} :fills has a non-map entry"
+                    )),
+                }
             }
         }
         None => errors.push(format!(
@@ -3041,7 +3050,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":position-data :x is not a number")),
+                .any(|error| error.contains(":position-data :x is not a safe number")),
             "{dump}"
         );
         assert!(
@@ -3055,6 +3064,51 @@ mod tests {
                 .iter()
                 .any(|error| error.contains(":position-data :rtl is not a boolean")),
             "{dump}"
+        );
+    }
+
+    #[test]
+    fn text_node_fills_are_validated() {
+        let shape = Uuid::from_u128(2);
+        let content = Value::map([
+            (Value::kw("type"), Value::str("root")),
+            (
+                Value::kw("children"),
+                Value::vector([Value::map([
+                    (Value::kw("type"), Value::str("paragraph-set")),
+                    (
+                        Value::kw("children"),
+                        Value::vector([Value::map([
+                            (Value::kw("type"), Value::str("paragraph")),
+                            (
+                                Value::kw("children"),
+                                Value::vector([Value::map([
+                                    (Value::kw("text"), Value::str("Hello")),
+                                    (
+                                        Value::kw("fills"),
+                                        Value::vector([Value::map([
+                                            (Value::kw("fill-color"), Value::str("#ff0000")),
+                                            (Value::kw("fill-opacity"), Value::Double(2.0)),
+                                        ])]),
+                                    ),
+                                ])]),
+                            ),
+                        ])]),
+                    ),
+                ])]),
+            ),
+        ]);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("text")),
+            (Value::kw("content"), content),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":fills[0] :fill-opacity is not between 0 and 1")),
+            "{errors:?}"
         );
     }
 
