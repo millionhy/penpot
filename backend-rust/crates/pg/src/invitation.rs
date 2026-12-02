@@ -273,17 +273,33 @@ impl InvitationStore for PgInvitationStore {
         })
     }
 
-    async fn upsert_invitation(
+    async fn upsert_invitations(
         &self,
-        invitation: NewInvitation,
+        invitations: Vec<NewInvitation>,
         queue: &str,
-    ) -> Result<StoredInvitation, Cause> {
+    ) -> Result<Vec<StoredInvitation>, Cause> {
         let mut tx = self.database.begin().await?;
+        let stored = upsert_invitations_tx(&mut tx, invitations, queue).await?;
+        tx.commit().await.map_err(db::map_sqlx)?;
+        Ok(stored)
+    }
+}
 
+/// Upsert every invitation row and enqueue its `sendmail` inside `tx`.
+///
+/// Both `create-team-invitations` and `create-team-with-invitations` use it
+/// so a batch commits as one transaction, like Clojure's `db/tx-run!`.
+pub(crate) async fn upsert_invitations_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    invitations: Vec<NewInvitation>,
+    queue: &str,
+) -> Result<Vec<StoredInvitation>, Cause> {
+    let mut stored = Vec::with_capacity(invitations.len());
+    for invitation in invitations {
         let recent = sqlx::query(SQL_RECENT_INVITATION)
             .bind(invitation.team_id)
             .bind(&invitation.email)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(db::map_sqlx)?
             .is_some();
@@ -295,21 +311,21 @@ impl InvitationStore for PgInvitationStore {
             .bind(invitation.created_by)
             .bind(invitation.role.name())
             .bind(invitation.valid_until_ms)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db::map_sqlx)?;
 
         if let Some(mail) = invitation.mail {
             if !recent {
-                task::enqueue_sendmail(&mut tx, &mail, queue, invitation.now_ms)
+                task::enqueue_sendmail(tx, &mail, queue, invitation.now_ms)
                     .await
                     .map_err(db::map_sqlx)?;
             }
         }
 
-        tx.commit().await.map_err(db::map_sqlx)?;
-        Ok(StoredInvitation { recent })
+        stored.push(StoredInvitation { recent });
     }
+    Ok(stored)
 }
 
 /// `allow-invitation-emails?`: a missing profile or an unreadable props

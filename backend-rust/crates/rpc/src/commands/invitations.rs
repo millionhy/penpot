@@ -19,11 +19,11 @@
 //!   (the `is_muted` column of both the inviter and the invitee, and the
 //!   global bounce/complaint report checks, are ported).
 //!
-//! Each invitation row and its mail task commit together. A batch is not one
-//! transaction, unlike Clojure's `db/tx-run!`, so a failure halfway through
-//! leaves the earlier rows in place. Duplicate addresses in the `invitations`
-//! vector collapse into one row and one token here; Clojure writes the row
-//! twice and returns two tokens.
+//! Each batch of invitation rows and their mail tasks commit in one
+//! transaction, like Clojure's `db/tx-run!`, and
+//! `create-team-with-invitations` creates the team in that same transaction.
+//! Duplicate addresses in the `invitations` vector collapse into one row and
+//! one token here; Clojure writes the row twice and returns two tokens.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -148,26 +148,31 @@ pub trait InvitationStore: Send + Sync {
     /// `global_complaint_report` counts for the address.
     async fn email_reports(&self, email: &str) -> Result<EmailReports, Cause>;
 
-    /// Upsert the row and, when `mail` is set, enqueue `sendmail` in the same
+    /// Upsert every row and, when `mail` is set, enqueue its `sendmail` in one
     /// transaction.
-    async fn upsert_invitation(
+    async fn upsert_invitations(
         &self,
-        invitation: NewInvitation,
+        invitations: Vec<NewInvitation>,
         queue: &str,
-    ) -> Result<StoredInvitation, Cause>;
+    ) -> Result<Vec<StoredInvitation>, Cause>;
 }
 
 /// The team creation `create-team-with-invitations` needs. Kept apart from
 /// [`crate::commands::teams::TeamStore`] so this module depends on one write.
 #[async_trait]
 pub trait TeamCreationStore: Send + Sync {
-    async fn create_team(
+    /// Insert the team, its owner relation, the `Drafts` project and every
+    /// invitation row in one transaction. The caller chooses `team_id` so the
+    /// invitation tokens can name the team before the insert.
+    async fn create_team_with_invitations(
         &self,
         profile_id: Uuid,
+        team_id: Uuid,
         name: &str,
         features: &[String],
-        is_default: bool,
         now_ms: i64,
+        invitations: Vec<NewInvitation>,
+        queue: &str,
     ) -> Result<CreatedTeam, Cause>;
 }
 
@@ -466,9 +471,7 @@ fn create_team_invitations(
 }
 
 /// `create-team-with-invitations`: run the invitation checks for a team with
-/// no members yet, create the team, then store the rows. Clojure keeps the
-/// whole command in one transaction; here only a database error while storing
-/// the batch can still leave the team behind.
+/// no members yet, then create the team and its rows in one transaction.
 fn create_team_with_invitations(
     teams: Arc<dyn TeamCreationStore>,
     invitations: Arc<dyn InvitationStore>,
@@ -518,12 +521,12 @@ fn create_team_with_invitations(
         // A brand new team has no members, so the invitee checks can run
         // before the insert and a rejected batch cannot leave an orphan.
         let pending = pending_invitations(invitations.as_ref(), None, pairs).await?;
-        let created = teams
-            .create_team(profile_id, &name, &features, false, now_ms)
-            .await?;
+        // Choose the id here: the invitation claims and mail tokens name the
+        // team, and the adapter inserts it under the same id.
+        let team_id = Uuid::new_v4();
         let invite_team = InviteTeam {
-            id: created.id,
-            name: created.name.clone(),
+            id: team_id,
+            name: name.clone(),
         };
         let batch = Batch::new(
             &token,
@@ -531,11 +534,16 @@ fn create_team_with_invitations(
             &invite_team,
             &public_uri,
             &queue,
-            created.id,
+            team_id,
             profile_id,
             now_ms,
         )?;
-        store_batch(invitations.as_ref(), &batch, pending).await?;
+        let (rows, _tokens) = prepare_batch(invitations.as_ref(), &batch, pending).await?;
+        let created = teams
+            .create_team_with_invitations(
+                profile_id, team_id, &name, &features, now_ms, rows, &queue,
+            )
+            .await?;
         Ok(CommandResult::ok(created_team_map(&created)))
     })
 }
@@ -677,12 +685,13 @@ impl<'a> Batch<'a> {
     }
 }
 
-/// Encode one invitation token per row and store the row with its mail task.
-async fn store_batch(
+/// Encode one invitation token per row and build the rows the store writes.
+async fn prepare_batch(
     store: &dyn InvitationStore,
     batch: &Batch<'_>,
     pending: Vec<PendingInvitation>,
-) -> Result<BTreeSet<String>, Cause> {
+) -> Result<(Vec<NewInvitation>, BTreeSet<String>), Cause> {
+    let mut rows = Vec::with_capacity(pending.len());
     let mut tokens = BTreeSet::new();
     for PendingInvitation { pair, invitee } in pending {
         let existing = store.invitation(batch.team_id, &pair.email).await?;
@@ -727,23 +736,29 @@ async fn store_batch(
             None
         };
 
-        store
-            .upsert_invitation(
-                NewInvitation {
-                    id: Uuid::new_v4(),
-                    team_id: batch.team_id,
-                    email: pair.email,
-                    role: pair.role,
-                    created_by,
-                    valid_until_ms: batch.valid_until_ms,
-                    now_ms: batch.now_ms,
-                    mail,
-                },
-                batch.queue,
-            )
-            .await?;
+        rows.push(NewInvitation {
+            id: Uuid::new_v4(),
+            team_id: batch.team_id,
+            email: pair.email,
+            role: pair.role,
+            created_by,
+            valid_until_ms: batch.valid_until_ms,
+            now_ms: batch.now_ms,
+            mail,
+        });
         tokens.insert(invitation_token);
     }
+    Ok((rows, tokens))
+}
+
+/// Encode one invitation token per row and store the rows in one transaction.
+async fn store_batch(
+    store: &dyn InvitationStore,
+    batch: &Batch<'_>,
+    pending: Vec<PendingInvitation>,
+) -> Result<BTreeSet<String>, Cause> {
+    let (rows, tokens) = prepare_batch(store, batch, pending).await?;
+    store.upsert_invitations(rows, batch.queue).await?;
     Ok(tokens)
 }
 

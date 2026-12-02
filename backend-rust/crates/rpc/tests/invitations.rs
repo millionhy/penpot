@@ -177,7 +177,8 @@ impl InvitationStore for Store {
         team_id: Uuid,
         email: &str,
     ) -> Result<Option<InvitationDetails>, Cause> {
-        assert!(team_id == TEAM || team_id == NEW_TEAM);
+        // `create-team-with-invitations` names the new team with a fresh id.
+        assert_ne!(team_id, Uuid::nil());
         Ok(self.existing.get(email).cloned())
     }
 
@@ -193,28 +194,33 @@ impl InvitationStore for Store {
         }))
     }
 
-    async fn upsert_invitation(
+    async fn upsert_invitations(
         &self,
-        invitation: NewInvitation,
+        invitations: Vec<NewInvitation>,
         _queue: &str,
-    ) -> Result<StoredInvitation, Cause> {
-        assert!(invitation.team_id == TEAM || invitation.team_id == NEW_TEAM);
-        assert_eq!(invitation.valid_until_ms, NOW + INVITATION_LIFETIME_MS);
-        self.calls.lock().expect("calls").push(Call::Upsert {
-            email: invitation.email,
-            role: invitation.role,
-            mails: invitation.mail.is_some(),
-        });
-        Ok(StoredInvitation { recent: false })
+    ) -> Result<Vec<StoredInvitation>, Cause> {
+        let mut stored = Vec::with_capacity(invitations.len());
+        for invitation in invitations {
+            assert_ne!(invitation.team_id, Uuid::nil());
+            assert_eq!(invitation.valid_until_ms, NOW + INVITATION_LIFETIME_MS);
+            self.calls.lock().expect("calls").push(Call::Upsert {
+                email: invitation.email,
+                role: invitation.role,
+                mails: invitation.mail.is_some(),
+            });
+            stored.push(StoredInvitation { recent: false });
+        }
+        Ok(stored)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CreatedTeamCall {
+    id: Uuid,
     name: String,
     features: Vec<String>,
-    is_default: bool,
     now_ms: i64,
+    invitations: Vec<(String, TeamRole, bool)>,
 }
 
 #[derive(Default)]
@@ -230,24 +236,30 @@ impl NewTeams {
 
 #[async_trait::async_trait]
 impl TeamCreationStore for NewTeams {
-    async fn create_team(
+    async fn create_team_with_invitations(
         &self,
         _profile_id: Uuid,
+        team_id: Uuid,
         name: &str,
         features: &[String],
-        is_default: bool,
         now_ms: i64,
+        invitations: Vec<NewInvitation>,
+        _queue: &str,
     ) -> Result<CreatedTeam, Cause> {
         self.calls.lock().expect("calls").push(CreatedTeamCall {
+            id: team_id,
             name: name.to_owned(),
             features: features.to_vec(),
-            is_default,
             now_ms,
+            invitations: invitations
+                .into_iter()
+                .map(|row| (row.email, row.role, row.mail.is_some()))
+                .collect(),
         });
         Ok(CreatedTeam {
-            id: NEW_TEAM,
+            id: team_id,
             name: name.to_owned(),
-            is_default,
+            is_default: false,
             features: features.to_vec(),
             photo_id: None,
             created_at_ms: now_ms,
@@ -1023,7 +1035,9 @@ async fn create_team_with_invitations_creates_the_team_and_rows() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let data = body(response).await;
-    assert_eq!(data.get_kw("id"), Some(&Value::Uuid(NEW_TEAM)));
+    let calls = teams.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(data.get_kw("id"), Some(&Value::Uuid(calls[0].id)));
     assert_eq!(data.get_kw("name").and_then(Value::as_str), Some("Studio"));
     assert_eq!(data.get_kw("is-default"), Some(&Value::Bool(false)));
     assert_eq!(
@@ -1035,26 +1049,18 @@ async fn create_team_with_invitations_creates_the_team_and_rows() {
         Some(vec![&Value::str("design")])
     );
 
+    // Invitation rows travel with the team insert, so the invitation store
+    // sees no per-row call.
+    assert!(store.calls().is_empty());
     assert_eq!(
-        store.calls(),
+        calls[0].invitations,
         vec![
-            Call::Upsert {
-                email: "a@example.com".to_owned(),
-                role: TeamRole::Editor,
-                mails: true,
-            },
-            Call::Upsert {
-                email: "b@example.com".to_owned(),
-                role: TeamRole::Editor,
-                mails: true,
-            },
+            ("a@example.com".to_owned(), TeamRole::Editor, true),
+            ("b@example.com".to_owned(), TeamRole::Editor, true),
         ]
     );
-    let calls = teams.calls();
-    assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].name, "Studio");
     assert_eq!(calls[0].features, vec!["design".to_owned()]);
-    assert!(!calls[0].is_default);
     assert_eq!(calls[0].now_ms, NOW);
 }
 

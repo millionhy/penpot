@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
-use rpc::commands::invitations::TeamCreationStore;
+use rpc::commands::invitations::{NewInvitation, TeamCreationStore};
 use rpc::commands::nitrate::{NitrateTeamMemberRow, NitrateTeamRow, NitrateTeamStore};
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{
@@ -980,14 +980,68 @@ impl NitrateTeamStore for PgTeamStore {
 
 #[async_trait]
 impl TeamCreationStore for PgTeamStore {
-    async fn create_team(
+    async fn create_team_with_invitations(
         &self,
         profile_id: Uuid,
+        team_id: Uuid,
         name: &str,
         features: &[String],
-        is_default: bool,
         now_ms: i64,
+        invitations: Vec<NewInvitation>,
+        queue: &str,
     ) -> Result<CreatedTeam, Cause> {
-        <Self as TeamStore>::create_team(self, profile_id, name, features, is_default, now_ms).await
+        let mut tx = self.database.begin().await?;
+        let row = sqlx::query(SQL_INSERT_TEAM)
+            .bind(team_id)
+            .bind(name)
+            .bind(features)
+            .bind(false)
+            .bind(now_ms)
+            .bind(now_ms)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        sqlx::query(SQL_INSERT_TEAM_OWNER)
+            .bind(Uuid::new_v4())
+            .bind(team_id)
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(SQL_INSERT_DEFAULT_PROJECT)
+            .bind(project_id)
+            .bind(team_id)
+            .bind(now_ms)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        sqlx::query(SQL_INSERT_PROJECT_OWNER)
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+
+        crate::invitation::upsert_invitations_tx(&mut tx, invitations, queue).await?;
+
+        tx.commit().await.map_err(db::map_sqlx)?;
+
+        let stored: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
+        Ok(CreatedTeam {
+            id: row.try_get("id").map_err(db::map_sqlx)?,
+            name: row.try_get("name").map_err(db::map_sqlx)?,
+            is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
+            features: stored.unwrap_or_default(),
+            photo_id: row.try_get("photo_id").map_err(db::map_sqlx)?,
+            created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+            default_project_id: project_id,
+        })
     }
 }

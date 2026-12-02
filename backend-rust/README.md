@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M336 已有：建团队与邀请同事务。`create-team-with-invitations` 先选好
+  `team_id`，`TeamCreationStore::create_team_with_invitations` 在一个事务
+  里插团队、owner 关系、`Drafts` 项目与全部邀请行；`upsert_invitations`
+  让整批邀请（含 `sendmail` 任务）一次提交。invitations 34 条、rpc lib
+  347 条、pg lib 76 条通过。已知偏差：配额检查仍在事务外。
 - M335 已有：建团队邀请预检。`create-team-with-invitations` 在
   `create_team` 之前检查静音的邀请人与被邀请人、bounce 与 complaint；
   `pending_invitations` 的 `team_id` 改为可选，新团队跳过成员表查询，

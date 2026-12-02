@@ -176,13 +176,14 @@ async fn check_opted_out_invitee(store: &PgInvitationStore, fixture: &Fixture) {
 
 async fn upsert_twice(store: &PgInvitationStore, fixture: &Fixture) {
     let first = store
-        .upsert_invitation(
-            fixture.invitation(TeamRole::Editor, Some(fixture.mail())),
+        .upsert_invitations(
+            vec![fixture.invitation(TeamRole::Editor, Some(fixture.mail()))],
             &fixture.queue,
         )
         .await
         .expect("first upsert");
-    assert!(!first.recent);
+    assert_eq!(first.len(), 1);
+    assert!(!first[0].recent);
 
     let details = store
         .invitation(fixture.team_id, &fixture.invitee_email)
@@ -194,13 +195,14 @@ async fn upsert_twice(store: &PgInvitationStore, fixture: &Fixture) {
 
     // The second call inside five minutes refreshes the row without mailing.
     let second = store
-        .upsert_invitation(
-            fixture.invitation(TeamRole::Viewer, Some(fixture.mail())),
+        .upsert_invitations(
+            vec![fixture.invitation(TeamRole::Viewer, Some(fixture.mail()))],
             &fixture.queue,
         )
         .await
         .expect("second upsert");
-    assert!(second.recent);
+    assert_eq!(second.len(), 1);
+    assert!(second[0].recent);
 
     let role: String =
         sqlx::query_scalar("SELECT role FROM team_invitation WHERE team_id = $1 AND email_to = $2")

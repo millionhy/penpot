@@ -2737,6 +2737,14 @@ team_id 改为 Option<Uuid>，新团队传 None 跳过成员表查询；静音�
 347 条通过；fmt 与 clippy 通过。已知偏差：团队与邀请行仍是两次事务，
 批量写库失败仍可能留下团队；审计与 broadcast 未接。
 
+M336 把团队创建与邀请行合成一个事务：命令先选好 team_id，
+TeamCreationStore 的 create_team 换成 create_team_with_invitations，PG
+在同一事务里插 team、owner 关系、Drafts 项目、项目 owner 与全部邀请行；
+InvitationStore 的 upsert_invitation 换成 upsert_invitations，整批一次
+提交，create-team-invitations 也改为原子写。invitations 34 条、rpc lib
+347 条、pg lib 76 条通过；fmt 与 clippy（rpc/pg/server）通过。已知偏差：
+配额检查仍在事务外，并发请求仍可能同时通过；审计与 broadcast 未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

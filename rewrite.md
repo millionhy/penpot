@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.431 本轮（2026-12-03，第四百三十批：backend-rust M336 建团队与邀请同事务）
+
+- 目标：关掉 M335 登记的偏差——团队创建与邀请行写入分成两次事务，
+  批量写库失败会留下空团队。
+- 实现：`TeamCreationStore` 的 `create_team` 换成
+  `create_team_with_invitations`，由命令先选好 `team_id`，适配层在同一
+  事务里插 `team`、owner 关系、`Drafts` 项目、项目 owner 与全部邀请行；
+  邀请令牌因此能在插入前就带上团队 id。
+- 复用：`InvitationStore::upsert_invitation` 改成 `upsert_invitations`，
+  PG 用 `upsert_invitations_tx` 一次提交整批，`create-team-invitations`
+  也改为整批原子写，对齐参考的 `db/tx-run!`。
+- 测试：invitations 34 条（建团队用例外改为断言邀请行随团队写入一次
+  调用、邀请存储零行级调用）、rpc lib 347 条、pg lib 76 条通过；fmt
+  与 clippy（rpc/pg/server，all targets，`-D warnings`）通过。
+- 已知偏差：`create-team-with-invitations` 的配额检查仍在事务外，并发
+  请求仍可能同时通过；审计与 broadcast 未接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.430 本轮（2026-12-03，第四百二十九批：backend-rust M335 建团队邀请预检）
 
 - 目标：`create-team-with-invitations` 的邀请人检查（静音、bounce、
