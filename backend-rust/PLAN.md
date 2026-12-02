@@ -2853,6 +2853,16 @@ no-team-inheritable-features、无事可做回 None）。PG create_file 在锁
 create_file 18 条、rpc files 全量 163 条通过；fmt 与 clippy 通过。
 已知偏差：审计事件与 webhook 未接，未跑 live PG。
 
+M350 让复制文件走迁移：`FileCopy` 新增完整迁移集合；
+`prepare_file_copy` 在解码后按 `need_migration` 判断，旧文件加载
+链接库并调用 `migrate_file_with_libraries`，回写版本、迁移与迁移
+features，再重链 id 和编码；`duplicate-project` 复用同一准备函数。
+PG `insert_file_copy` 在同一事务按 `unnest(text[])` 写
+`file_migration`，与读时迁移共用去重插入语句。rpc files 新增 1 条
+旧版本复制用例，`duplicate_file` 5 条与 files 全量 164 条通过；
+fmt 与 clippy 通过。已知偏差：缩略图重建、审计与 webhook 未接，
+`storage` 复制未补写入口，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

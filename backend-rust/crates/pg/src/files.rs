@@ -58,8 +58,8 @@ const SQL_LOCK_READ_MIGRATION: &str = "SELECT f.version, \
 /// row; the rest of the record is untouched.
 const SQL_UPDATE_READ_MIGRATION: &str = "UPDATE file SET version = $2, features = $3 WHERE id = $1";
 
-/// `fmigr/upsert-migrations!` inside the read-migration transaction.
-const SQL_INSERT_READ_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) \
+/// `fmigr/upsert-migrations!` used by read migrations and file copies.
+const SQL_INSERT_FILE_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) \
  SELECT $1, unnest($2::text[]) \
  ON CONFLICT DO NOTHING";
 
@@ -587,6 +587,14 @@ pub(crate) async fn insert_file_copy(
         .execute(&mut **tx)
         .await
         .map_err(db::map_sqlx)?;
+    if !copy.migrations.is_empty() {
+        sqlx::query(SQL_INSERT_FILE_MIGRATIONS)
+            .bind(copy.id)
+            .bind(&copy.migrations)
+            .execute(&mut **tx)
+            .await
+            .map_err(db::map_sqlx)?;
+    }
     sqlx::query(SQL_INSERT_DUPLICATED_DATA)
         .bind(copy.id)
         .bind(&copy.data)
@@ -1051,7 +1059,7 @@ impl FileStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?;
         if !migrations.is_empty() {
-            sqlx::query(SQL_INSERT_READ_MIGRATIONS)
+            sqlx::query(SQL_INSERT_FILE_MIGRATIONS)
                 .bind(file_id)
                 .bind(migrations)
                 .execute(&mut *tx)

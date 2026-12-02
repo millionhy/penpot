@@ -1230,6 +1230,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M350 已有：复制文件迁移。`FileCopy` 带完整迁移集合；
+  `prepare_file_copy` 对旧文件先加载链接库、跑
+  `migrate_file_with_libraries`，回写版本、迁移与迁移 features 后再
+  重链 id 并编码；PG `insert_file_copy` 在同一事务写
+  `file_migration`。旧版本复制用例断言副本为当前版本、86 条迁移齐全；
+  rpc files 164 条通过。已知偏差：缩略图重建、审计与 webhook 未接，
+  未跑 live PG。
 - M349 已有：建文件团队特性回写。`NewFile` 带 `team_id`；
   `update_file::team_feature_update` 公开复用，缺什么补什么并排除
   `no-team-inheritable-features`。PG `create_file` 在锁项目后锁团队

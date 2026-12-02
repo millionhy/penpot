@@ -138,6 +138,8 @@ enum Call {
         source_id: Uuid,
         name: String,
         media: usize,
+        version: Option<i32>,
+        migrations: Vec<String>,
         data: Vec<u8>,
     },
     DeletedFiles {
@@ -1052,6 +1054,8 @@ impl FileStore for Files {
             source_id: copy.source_id,
             name: copy.name.clone(),
             media: copy.media.len(),
+            version: copy.version,
+            migrations: copy.migrations.clone(),
             data: copy.data.clone(),
         });
         Ok(())
@@ -2634,6 +2638,7 @@ fn duplicate_media_row(id: Uuid) -> FileMediaObjectRow {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one end-to-end copy assertion")]
 async fn duplicate_file_copies_the_data_and_remaps_media() {
     let media = Uuid::from_u128(300);
     let mut files = Files::editor();
@@ -2678,7 +2683,9 @@ async fn duplicate_file_copies_the_data_and_remaps_media() {
         source_id,
         name,
         media: media_count,
+        migrations,
         data,
+        ..
     }) = calls.first()
     else {
         panic!("expected duplicate call: {calls:?}");
@@ -2687,7 +2694,7 @@ async fn duplicate_file_copies_the_data_and_remaps_media() {
     assert_eq!(*source_id, FILE_A);
     assert_eq!(name, "Landing Copy");
     assert_eq!(*media_count, 1);
-
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
     let copied = fdata::decode(data, &fdata::Limits::default()).expect("copied blob");
     assert_eq!(copied.get_kw("id").and_then(Value::as_uuid), Some(new_id));
     assert!(copied.get_kw("recent-colors").is_none());
@@ -2737,6 +2744,72 @@ async fn duplicate_file_copies_the_data_and_remaps_media() {
             .and_then(Value::as_uuid),
         Some(new_media)
     );
+}
+
+#[tokio::test]
+async fn duplicate_file_migrates_an_outdated_source() {
+    let page = Uuid::from_u128(0x50a9f);
+    let data = Value::map([
+        (Value::kw("version"), Value::Integer(10)),
+        (Value::kw("pages"), Value::vector([Value::Uuid(page)])),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("name"), Value::str("Page")),
+                    (Value::kw("objects"), Value::map([])),
+                ]),
+            )]),
+        ),
+    ]);
+    let mut files = Files::editor();
+    let mut row = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
+    row.version = Some(10);
+    row.migrations = Vec::new();
+    files.bundle = Some(row);
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-file",
+            Some(&cookie),
+            duplicate_file_params(Some("Landing Copy")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let summary = body(response).await;
+    let new_id = summary
+        .get_kw("id")
+        .and_then(Value::as_uuid)
+        .expect("new id");
+
+    let calls = files.calls();
+    let Some(Call::DuplicateFile {
+        version,
+        migrations,
+        data,
+        ..
+    }) = calls.first()
+    else {
+        panic!("expected duplicate call: {calls:?}");
+    };
+    assert_eq!(
+        *version,
+        Some(i32::try_from(FILE_VERSION).expect("version"))
+    );
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+    assert!(migrations
+        .iter()
+        .any(|name| name == "0030-remove-stroke-per-side-attr"));
+
+    let copied = fdata::decode(data, &fdata::Limits::default()).expect("copied blob");
+    assert_eq!(copied.get_kw("id").and_then(Value::as_uuid), Some(new_id));
+    assert!(copied.get_kw("version").is_none());
 }
 
 #[tokio::test]

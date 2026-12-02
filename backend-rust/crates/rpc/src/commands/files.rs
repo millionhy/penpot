@@ -228,6 +228,8 @@ pub struct FileCopy {
     pub revn: i64,
     pub vern: i32,
     pub version: Option<i32>,
+    /// The full `file_migration` set the copy records.
+    pub migrations: Vec<String>,
     pub is_shared: bool,
     pub features: Vec<String>,
     pub has_media_trimmed: bool,
@@ -1476,7 +1478,33 @@ pub(crate) async fn prepare_file_copy(
     now_ms: i64,
 ) -> Result<FileCopy, Cause> {
     let file_id = row.id;
-    let data = decode_realized_file(store, blob_store, &row).await?;
+    let mut data = decode_realized_file(store, blob_store, &row).await?;
+    let mut version = row.version;
+    let mut migrations = row.migrations.clone();
+    let mut features = row.features.clone();
+    if file_migrations::need_migration(version.map(i64::from), &migrations) {
+        let libraries = load_read_libraries(store, blob_store, file_id).await?;
+        let outcome = file_migrations::migrate_file_with_libraries(
+            version.map(i64::from),
+            &migrations,
+            file_id,
+            &mut data,
+            &libraries,
+        )?;
+        version = Some(i32::try_from(outcome.version).map_err(|_| {
+            cause(
+                "internal",
+                "file-migration-version-invalid",
+                Some("the migration version does not fit the file column"),
+            )
+        })?);
+        migrations = outcome.migrations;
+        for feature in outcome.features {
+            if !features.contains(&feature) {
+                features.push(feature);
+            }
+        }
+    }
 
     let media_ids: Vec<Uuid> = collect_used_media(&data).into_iter().collect();
     let media_rows = store.file_media_objects(&media_ids).await?;
@@ -1514,9 +1542,10 @@ pub(crate) async fn prepare_file_copy(
         name: name.unwrap_or_else(|| row.name.clone()),
         revn: row.revn,
         vern: row.vern,
-        version: row.version,
+        version,
+        migrations,
         is_shared: if reset_shared { false } else { row.is_shared },
-        features: row.features,
+        features,
         has_media_trimmed: row.has_media_trimmed,
         comment_thread_seqn: row.comment_thread_seqn,
         data: encoded,
