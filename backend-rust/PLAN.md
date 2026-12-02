@@ -2579,6 +2579,12 @@ offset-x/offset-y/blur/spread/color 完整，blur 与 spread 非负。
 rpc lib 404 条通过；fmt 与 clippy 通过。已知偏差：不是完整 malli
 运行时移植，错误文案未接 i18n。
 
+M313 补 file metadata schema：`file_schema::validate_file_metadata`
+接受开放 map，`storage-ref-id` 为 UUID，`generated-by` 与 `referer`
+为字符串，未知键允许；keyword 与字符串键都能读取。新增空 map、完整
+map、错误类型与非 map 四条断言，rpc lib 405 条通过；fmt 与 clippy
+通过。已知偏差：尚未接完整 `check-file` 入口，留给 M8。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

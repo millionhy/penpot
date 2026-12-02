@@ -52,6 +52,37 @@ pub fn validate_file_data(data: &Value) -> Vec<String> {
     errors
 }
 
+/// Validate `ctf/schema:file-metadata` and return one message per problem.
+///
+/// The schema is open: unknown keys stay allowed. Every field is optional,
+/// but when present it must have the declared type.
+#[must_use]
+pub fn validate_file_metadata(metadata: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(map) = metadata.as_map() else {
+        errors.push("file metadata is not a map".to_owned());
+        return errors;
+    };
+    if let Some(value) = metadata_value(map, "storage-ref-id") {
+        if value.as_uuid().is_none() {
+            errors.push("file metadata :storage-ref-id is not a uuid".to_owned());
+        }
+    }
+    for key in ["generated-by", "referer"] {
+        if let Some(value) = metadata_value(map, key) {
+            if value.as_str().is_none() {
+                errors.push(format!("file metadata :{key} is not a string"));
+            }
+        }
+    }
+    errors
+}
+
+fn metadata_value<'a>(map: &'a Map, key: &str) -> Option<&'a Value> {
+    map.get(&Value::kw(key))
+        .or_else(|| map.get(&Value::str(key)))
+}
+
 /// `:assertion/:data-validation`, hint `invalid file data`.
 #[must_use]
 pub fn schema_invalid(file_id: Uuid, errors: Vec<String>) -> Cause {
@@ -3111,6 +3142,42 @@ mod tests {
     #[test]
     fn a_well_formed_file_passes() {
         assert!(validate_file_data(&valid_file()).is_empty());
+    }
+
+    #[test]
+    fn file_metadata_fields_are_checked() {
+        let valid = Value::map([
+            (
+                Value::kw("storage-ref-id"),
+                Value::Uuid(Uuid::from_u128(0x61)),
+            ),
+            (Value::kw("generated-by"), Value::str("penpot/2.18.0")),
+            (Value::kw("referer"), Value::str("workspace")),
+            (Value::kw("future-key"), Value::str("allowed")),
+        ]);
+        assert!(validate_file_metadata(&valid).is_empty());
+        assert!(validate_file_metadata(&Value::map([])).is_empty());
+
+        let invalid = Value::map([
+            (Value::kw("storage-ref-id"), Value::str("not-a-uuid")),
+            (Value::kw("generated-by"), Value::Integer(1)),
+            (Value::kw("referer"), Value::Bool(true)),
+        ]);
+        let errors = validate_file_metadata(&invalid);
+        for needle in [
+            ":storage-ref-id is not a uuid",
+            ":generated-by is not a string",
+            ":referer is not a string",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+        assert_eq!(
+            validate_file_metadata(&Value::str("nope")),
+            vec!["file metadata is not a map".to_owned()]
+        );
     }
 
     #[test]
