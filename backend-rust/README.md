@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M335 已有：建团队邀请预检。`create-team-with-invitations` 在
+  `create_team` 之前检查静音的邀请人与被邀请人、bounce 与 complaint；
+  `pending_invitations` 的 `team_id` 改为可选，新团队跳过成员表查询，
+  被拒时不再创建团队。invitations 34 条、rpc lib 347 条通过。已知偏差：
+  团队与邀请行仍是两次事务，写库失败仍可能留下团队。
 - M334 已有：库摘要 Redis 缓存。`SummaryCache` trait +
   `file_summary_cache_key`（`penpot.library-summary.<tenant>.<id>`，30 天），
   `get-team-shared-files` 命中缓存直接回摘要，未命中计算并写回，

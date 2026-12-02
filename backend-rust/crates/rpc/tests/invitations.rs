@@ -1059,6 +1059,34 @@ async fn create_team_with_invitations_creates_the_team_and_rows() {
 }
 
 #[tokio::test]
+async fn create_team_with_invitations_checks_invitees_before_creating() {
+    let mut store = Store::owner();
+    store.profiles.insert(
+        "muted@example.com".to_owned(),
+        InviteeProfile {
+            is_muted: true,
+            ..invitee("muted@example.com", true)
+        },
+    );
+    let teams = Arc::new(NewTeams::default());
+    let router = app_with_teams(store.clone(), Arc::clone(&teams));
+    let cookie = login_cookie(&router).await;
+    assert_error(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request(&["muted@example.com"], "editor"),
+        ),
+        StatusCode::BAD_REQUEST,
+        "member-is-muted",
+    )
+    .await;
+    assert!(teams.calls().is_empty());
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
 async fn create_team_with_invitations_rejects_too_many_emails() {
     let store = Store::owner();
     let teams = Arc::new(NewTeams::default());

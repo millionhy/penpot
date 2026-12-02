@@ -448,7 +448,7 @@ fn create_team_invitations(
             .team(team_id)
             .await?
             .ok_or_else(insufficient_permissions)?;
-        let pending = pending_invitations(store.as_ref(), team_id, pairs).await?;
+        let pending = pending_invitations(store.as_ref(), Some(team_id), pairs).await?;
         let now_ms = (clock)();
         let batch = Batch::new(
             &token,
@@ -465,10 +465,10 @@ fn create_team_invitations(
     })
 }
 
-/// `create-team-with-invitations`: create the team, then run the same
-/// invitation pipeline as `create-team-invitations`. The team transaction in
-/// Clojure also covers the invitations; here the team is created first and a
-/// later failure leaves it in place.
+/// `create-team-with-invitations`: run the invitation checks for a team with
+/// no members yet, create the team, then store the rows. Clojure keeps the
+/// whole command in one transaction; here only a database error while storing
+/// the batch can still leave the team behind.
 fn create_team_with_invitations(
     teams: Arc<dyn TeamCreationStore>,
     invitations: Arc<dyn InvitationStore>,
@@ -515,6 +515,9 @@ fn create_team_with_invitations(
                 .await?;
             quotes.check(QuoteTarget::ProfilesPerTeam, &request).await?;
         }
+        // A brand new team has no members, so the invitee checks can run
+        // before the insert and a rejected batch cannot leave an orphan.
+        let pending = pending_invitations(invitations.as_ref(), None, pairs).await?;
         let created = teams
             .create_team(profile_id, &name, &features, false, now_ms)
             .await?;
@@ -522,7 +525,6 @@ fn create_team_with_invitations(
             id: created.id,
             name: created.name.clone(),
         };
-        let pending = pending_invitations(invitations.as_ref(), created.id, pairs).await?;
         let batch = Batch::new(
             &token,
             &inviter,
@@ -594,10 +596,13 @@ struct PendingInvitation {
 /// leave a partial batch.
 async fn pending_invitations(
     store: &dyn InvitationStore,
-    team_id: Uuid,
+    team_id: Option<Uuid>,
     pairs: Vec<InvitationPair>,
 ) -> Result<Vec<PendingInvitation>, Cause> {
-    let existing_members = store.member_emails(team_id).await?;
+    let existing_members = match team_id {
+        Some(team_id) => store.member_emails(team_id).await?,
+        None => BTreeSet::new(),
+    };
     let mut pending = Vec::with_capacity(pairs.len());
     let mut seen = BTreeSet::new();
     for pair in pairs {

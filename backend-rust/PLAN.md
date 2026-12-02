@@ -2730,6 +2730,13 @@ trait 与 file_summary_cache_key（penpot.library-summary.<tenant>.<id>，
 通过；fmt 与 clippy 通过。已知偏差：无真实 Redis live 用例，缓存只靠
 30 天 TTL，与参考一致。
 
+M335 修 create-team-with-invitations 的预检顺序：pending_invitations 的
+team_id 改为 Option<Uuid>，新团队传 None 跳过成员表查询；静音、bounce
+与 complaint 检查移到 create_team 之前，被拒时不再留下孤儿团队。邀请
+34 条（新增 1 条：静音邀请人被拒时团队创建与邀请写入均为零）、rpc lib
+347 条通过；fmt 与 clippy 通过。已知偏差：团队与邀请行仍是两次事务，
+批量写库失败仍可能留下团队；审计与 broadcast 未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
