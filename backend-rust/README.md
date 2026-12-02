@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M292 已有：订阅保留期接入 delete-team。`TeamStore::team_subscription` 默认
+  `None`，`PgTeamStore` 按团队 owner 的 props 查询；`TeamCommands::with_subscriptions`
+  由 server 按 flag 打开，`delete-team` 用套餐延迟写 `deleted_at`。teams 集成
+  37 条通过。已知偏差：项目、快照与字体删除仍用全局延迟；未跑 live PG。
 - M291 已有：订阅保留期接入 delete-file。`rpc::logical_deletion` 集中
   `TeamSubscription` 与 `deletion_delay_ms`（unlimited 30 天，
   enterprise/nitrate 90 天，canceled/unpaid 回全局值），pg 的自动快照

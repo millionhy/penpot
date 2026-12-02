@@ -148,6 +148,7 @@ struct Store {
     stats: TeamStats,
     member_teams: Vec<MemberTeam>,
     owned_teams: Vec<OwnedTeam>,
+    subscription: Option<rpc::logical_deletion::TeamSubscription>,
     photo: Arc<Mutex<Option<Uuid>>>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
@@ -181,6 +182,7 @@ impl Store {
             },
             member_teams: Vec::new(),
             owned_teams: Vec::new(),
+            subscription: None,
             photo: Arc::new(Mutex::new(None)),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -232,6 +234,15 @@ impl TeamStore for Store {
 
     async fn team_for_file(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
         Ok((file_id == FILE).then_some(self.file_team).flatten())
+    }
+
+    async fn team_subscription(
+        &self,
+        team_id: Uuid,
+    ) -> Result<Option<rpc::logical_deletion::TeamSubscription>, Cause> {
+        Ok((team_id == TEAM)
+            .then(|| self.subscription.clone())
+            .flatten())
     }
 
     async fn teams_for_profile(&self, profile_id: Uuid) -> Result<Vec<TeamDetail>, Cause> {
@@ -465,19 +476,23 @@ impl Notifier for Published {
 }
 
 fn app(store: Store) -> Router {
-    app_with(store, Arc::new(NoopNotifier), None, None)
+    app_with(store, Arc::new(NoopNotifier), None, None, false)
 }
 
 fn app_with_notifier(store: Store, notifier: Arc<dyn Notifier>) -> Router {
-    app_with(store, notifier, None, None)
+    app_with(store, notifier, None, None, false)
 }
 
 fn app_with_media(store: Store, media: Arc<dyn ProfileMediaStore>) -> Router {
-    app_with(store, Arc::new(NoopNotifier), Some(media), None)
+    app_with(store, Arc::new(NoopNotifier), Some(media), None, false)
 }
 
 fn app_with_quotes(store: Store, quotes: Arc<QuoteChecker>) -> Router {
-    app_with(store, Arc::new(NoopNotifier), None, Some(quotes))
+    app_with(store, Arc::new(NoopNotifier), None, Some(quotes), false)
+}
+
+fn app_with_subscriptions(store: Store) -> Router {
+    app_with(store, Arc::new(NoopNotifier), None, None, true)
 }
 
 fn app_with(
@@ -485,6 +500,7 @@ fn app_with(
     notifier: Arc<dyn Notifier>,
     media: Option<Arc<dyn ProfileMediaStore>>,
     quotes: Option<Arc<QuoteChecker>>,
+    subscriptions: bool,
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -502,6 +518,7 @@ fn app_with(
     let mut teams = TeamCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
         .with_clock(Arc::new(|| NOW))
         .with_notifier(notifier)
+        .with_subscriptions(subscriptions)
         .with_quotes(quotes);
     if let Some(media) = media {
         teams = teams.with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE);
@@ -994,6 +1011,89 @@ async fn delete_team_guards_owner_and_default_team() {
             now_ms: NOW,
             queue: format!("{TENANT}:default"),
         }]
+    );
+}
+
+#[tokio::test]
+async fn delete_team_uses_the_owner_plan_retention() {
+    let plan = |status: &str| {
+        Some(rpc::logical_deletion::TeamSubscription {
+            kind: "unlimited".to_owned(),
+            status: status.to_owned(),
+        })
+    };
+
+    let mut store = Store::owner();
+    store.subscription = plan("active");
+    let router = app_with_subscriptions(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Delete {
+            team_id: TEAM,
+            deleted_at_ms: NOW + 30 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+
+    let mut store = Store::owner();
+    store.subscription = plan("canceled");
+    let router = app_with_subscriptions(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Delete {
+            team_id: TEAM,
+            deleted_at_ms: NOW + 7 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+
+    let mut store = Store::owner();
+    store.subscription = plan("active");
+    let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Delete {
+            team_id: TEAM,
+            deleted_at_ms: NOW + 7 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }],
+        "flag off keeps the global delay"
     );
 }
 

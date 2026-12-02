@@ -241,6 +241,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Arc::clone(&bus),
         Arc::clone(&profile_media),
         quotes.clone(),
+        flags.contains("subscriptions"),
     );
     register_invitation_commands(
         &mut registry,
@@ -988,6 +989,7 @@ fn register_team_commands(
     bus: Arc<dyn ws::RedisBus>,
     media: Arc<dyn ProfileMediaStore>,
     quotes: Option<Arc<QuoteChecker>>,
+    subscriptions: bool,
 ) {
     TeamCommands::new(
         Arc::new(PgTeamStore::new(database.clone())),
@@ -997,6 +999,7 @@ fn register_team_commands(
     .with_media(media, rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE)
     .with_notifier(Arc::new(ws_runtime::BusNotifier::new(bus)))
     .with_quotes(quotes)
+    .with_subscriptions(subscriptions)
     .register(registry);
 }
 

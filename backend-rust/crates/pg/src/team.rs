@@ -54,6 +54,22 @@ const SQL_TEAM_FOR_FILE: &str = "SELECT t.id \
   WHERE f.id = $1 \
     AND t.deleted_at IS NULL";
 
+/// The owner-derived subscription of one team, as `teams/get-team` builds it
+/// when the `subscriptions` flag is on.
+const SQL_TEAM_SUBSCRIPTION: &str = "SELECT jsonb_build_object( \
+                'type', COALESCE(op.props->'~:subscription'->>'~:type', 'professional'), \
+                'status', CASE COALESCE(op.props->'~:subscription'->>'~:type', 'professional') \
+                            WHEN 'professional' THEN 'active' \
+                            ELSE COALESCE(op.props->'~:subscription'->>'~:status', 'incomplete') \
+                          END)::text AS subscription \
+          FROM team AS t \
+          JOIN team_profile_rel AS tpr \
+            ON (tpr.team_id = t.id AND tpr.is_owner IS true) \
+          JOIN profile AS op ON (op.id = tpr.profile_id) \
+         WHERE t.id = $1 \
+           AND t.deleted_at IS NULL \
+         LIMIT 1";
+
 /// `sql:get-teams-with-permissions` narrowed to one team, with `is_default`
 /// computed against the profile's default team.
 const SQL_TEAM_DETAIL: &str = "SELECT t.id, t.name, t.features, t.photo_id, \
@@ -323,6 +339,24 @@ impl TeamStore for PgTeamStore {
             is_default: row.try_get("is_default").map_err(db::map_sqlx)?,
             features: features.unwrap_or_default(),
         }))
+    }
+
+    async fn team_subscription(
+        &self,
+        team_id: Uuid,
+    ) -> Result<Option<rpc::logical_deletion::TeamSubscription>, Cause> {
+        let row = sqlx::query(SQL_TEAM_SUBSCRIPTION)
+            .bind(team_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(row
+            .and_then(|row| {
+                row.try_get::<Option<String>, _>("subscription")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|raw| rpc::logical_deletion::TeamSubscription::parse(&raw)))
     }
 
     async fn team_detail(
