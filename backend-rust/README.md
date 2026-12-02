@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M203 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M204 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -824,6 +824,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   相交的 position-data。`file_migrations` 75 条测试通过；rpc 全量、
   fmt 与 clippy 通过。已实现 63/86 条迁移。已知偏差：颜色统一转
   大写，position-data 缺 points 时按不相交处理；其余 23 条变换未移植。
+- M204 已有：父链与文本节点清洗。`legacy-28` 沿 parent-id 找最近
+  frame 并重算 frame-id；`legacy-29` 清理文本节点里非 UUID 的引用 id；
+  `legacy-43` 过滤文本 fills 并把数字字体属性转字符串；`legacy-44`
+  把字符串阴影颜色转成 map 并过滤无效阴影。`file_migrations` 79 条
+  测试通过；rpc 全量、fmt 与 clippy 通过。已实现 67/86 条迁移。
+  已知偏差：paragraph-set 不处理，阴影校验复用已有近似实现；其余
+  19 条变换未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

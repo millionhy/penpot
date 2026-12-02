@@ -1937,7 +1937,13 @@ legacy-14/16/17/19（图片填充、颜色与文本位置数据校验）。M203 
 `legacy-19` 删除不与文本包围盒相交的 position-data。`file_migrations`
 75 条测试通过；rpc 全量、fmt 与 clippy 通过。已实现 63/86 条迁移。
 已知偏差：颜色统一转大写，position-data 缺 points 时按不相交处理；
-其余 23 条变换未移植。下一步 M204：legacy-28/29/43/44。
+其余 23 条变换未移植。M204 补父链与文本节点清洗：`legacy-28` 沿
+parent-id 找最近 frame 并重算 frame-id；`legacy-29` 清理文本节点里
+非 UUID 的引用 id；`legacy-43` 过滤文本 fills 并把数字字体属性转
+字符串；`legacy-44` 把字符串阴影颜色转成 map 并过滤无效阴影。
+`file_migrations` 79 条测试通过；rpc 全量、fmt 与 clippy 通过。
+已实现 67/86 条迁移。已知偏差：paragraph-set 不处理，阴影校验复用
+已有近似实现；其余 19 条变换未移植。下一步 M205：legacy-45/46/47/48。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

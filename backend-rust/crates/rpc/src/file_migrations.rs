@@ -46,6 +46,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-25",
     "legacy-26",
     "legacy-27",
+    "legacy-28",
+    "legacy-29",
     "legacy-31",
     "legacy-32",
     "legacy-33",
@@ -57,6 +59,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-40",
     "legacy-41",
     "legacy-42",
+    "legacy-43",
+    "legacy-44",
     "legacy-52",
     "legacy-53",
     "legacy-54",
@@ -250,6 +254,13 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         "legacy-25" => update_containers(data, |shape| Ok(normalize_shape_selrect(shape))),
         "legacy-26" => update_containers(data, |shape| Ok(fix_nil_transforms(shape))),
         "legacy-27" => update_containers(data, |shape| Ok(rename_component_flags(shape))),
+        "legacy-28" => update_container_maps(data, |container| {
+            let Some(objects) = container.get_kw("objects") else {
+                return Ok(container.clone());
+            };
+            update_objects(container, move |shape| Ok(fix_frame_id(shape, objects)))
+        }),
+        "legacy-29" => update_containers(data, |shape| Ok(fix_text_reference_ids(shape))),
         "legacy-31" => update_containers(data, |shape| Ok(rename_thumbnail_flag(shape))),
         "legacy-32" => update_containers(data, |shape| Ok(fix_svg_attrs(shape))),
         "legacy-33" => update_pages(data, |page| {
@@ -266,6 +277,8 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         "legacy-40" => update_containers(data, |shape| Ok(fix_frame_with_content(shape))),
         "legacy-41" => update_containers(data, |shape| Ok(repair_geometry(shape))),
         "legacy-42" => update_containers(data, |shape| Ok(add_empty_children(shape))),
+        "legacy-43" => update_containers(data, |shape| Ok(fix_text_node_attrs(shape))),
+        "legacy-44" => update_containers(data, |shape| Ok(fix_string_shadow_colors(shape))),
         "legacy-52" => update_pages(data, |page| {
             update_objects(page, |shape| Ok(rename_wrap_type(shape)))
         }),
@@ -3492,6 +3505,154 @@ fn drop_invalid_position_data(shape: &Value) -> Value {
     }
     let mut out = shape.clone();
     remove_key(&mut out, "position-data");
+    out
+}
+
+/// legacy-28: recompute frame-id from the nearest frame ancestor.
+fn fix_frame_id(shape: &Value, objects: &Value) -> Value {
+    let Some(id) = shape.get_kw("id").and_then(Value::as_uuid) else {
+        return shape.clone();
+    };
+    let mut current = id;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut calculated = None;
+    while seen.insert(current) {
+        let Some(parent_id) = objects
+            .get(&Value::Uuid(current))
+            .and_then(|item| item.get_kw("parent-id"))
+            .and_then(Value::as_uuid)
+        else {
+            break;
+        };
+        if parent_id == current {
+            break;
+        }
+        if let Some(parent) = objects.get(&Value::Uuid(parent_id)) {
+            if parent.get_kw("type").and_then(Value::as_keyword) == Some("frame") {
+                calculated = Some(parent_id);
+                break;
+            }
+        }
+        current = parent_id;
+    }
+    let frame_id = calculated.or_else(|| shape.get_kw("frame-id").and_then(Value::as_uuid));
+    let mut out = shape.clone();
+    set_key(
+        &mut out,
+        "frame-id",
+        frame_id.map_or(Value::Nil, Value::Uuid),
+    );
+    out
+}
+
+fn is_text_content_node(node: &Value) -> bool {
+    if node.as_map().is_none() {
+        return false;
+    }
+    match node.get_kw("type") {
+        None => node.get_kw("text").and_then(Value::as_str).is_some(),
+        Some(value) if value.is_nil() => node.get_kw("text").and_then(Value::as_str).is_some(),
+        Some(value) => matches!(value.as_str(), Some("root" | "paragraph")),
+    }
+}
+
+/// legacy-29: text nodes may carry non-UUID reference ids.
+fn fix_text_reference_ids(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let Some(content) = shape.get_kw("content") else {
+        return shape.clone();
+    };
+    let updated = postwalk(content, &mut |item| {
+        if is_text_content_node(item) {
+            clear_invalid_text_refs(item)
+        } else {
+            item.clone()
+        }
+    });
+    with_key(shape, "content", updated)
+}
+
+fn clear_invalid_text_refs(node: &Value) -> Value {
+    let mut out = node.clone();
+    for key in [
+        "typography-ref-file",
+        "typography-ref-id",
+        "fill-color-ref-file",
+        "fill-color-ref-id",
+    ] {
+        if let Some(value) = node.get_kw(key) {
+            if !value.is_nil() && value.as_uuid().is_none() {
+                set_key(&mut out, key, Value::Nil);
+            }
+        }
+    }
+    out
+}
+
+/// legacy-43: normalize legacy numeric text attrs and fill lists.
+fn fix_text_node_attrs(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let Some(content) = shape.get_kw("content") else {
+        return shape.clone();
+    };
+    let updated = postwalk(content, &mut |item| {
+        if is_text_content_node(item) {
+            fix_legacy_text_node(item)
+        } else {
+            item.clone()
+        }
+    });
+    with_key(shape, "content", updated)
+}
+
+fn fix_legacy_text_node(node: &Value) -> Value {
+    let mut out = node.clone();
+    if let Some(fills) = node.get_kw("fills") {
+        let filtered =
+            filter_sequence(fills, valid_fill).unwrap_or_else(|| Value::Array(Vec::new()));
+        set_key(&mut out, "fills", filtered);
+    }
+    for key in ["font-size", "font-weight"] {
+        if let Some(value) = node.get_kw(key) {
+            if let Some(number) = value.as_f64() {
+                set_key(&mut out, key, Value::str(number.to_string()));
+            }
+        }
+    }
+    drop_nil_entries(&out)
+}
+
+/// legacy-44: shadow colors used to be plain strings.
+fn fix_string_shadow_colors(shape: &Value) -> Value {
+    let Some(shadows) = shape.get_kw("shadow") else {
+        return shape.clone();
+    };
+    let Some(items) = shadows.items() else {
+        return shape.clone();
+    };
+    let fixed: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            let mut out = (**item).clone();
+            let color = match item.get_kw("color") {
+                Some(Value::Str(value)) => Value::map([
+                    (Value::kw("color"), Value::Str(value.clone())),
+                    (Value::kw("opacity"), Value::Integer(1)),
+                ]),
+                Some(value) => drop_nil_entries(value),
+                None => Value::Map(Map::new()),
+            };
+            set_key(&mut out, "color", color);
+            out
+        })
+        .filter(valid_shadow)
+        .collect();
+    let mut out = shape.clone();
+    set_key(&mut out, "shadow", Value::Array(fixed));
     out
 }
 
@@ -7394,5 +7555,259 @@ mod tests {
             .expect("outside")
             .get_kw("position-data")
             .is_none());
+    }
+
+    #[test]
+    fn legacy_28_recomputes_frame_ids_from_parents() {
+        let frame = Uuid::from_u128(10);
+        let group = Uuid::from_u128(11);
+        let child = Uuid::from_u128(12);
+        let wrong = Uuid::from_u128(99);
+        let data = page_with(object_map(vec![
+            (
+                Uuid::nil(),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("parent-id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("frame-id"), Value::Uuid(Uuid::nil())),
+                ]),
+            ),
+            (
+                frame,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(frame)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("parent-id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("frame-id"), Value::Uuid(Uuid::nil())),
+                ]),
+            ),
+            (
+                group,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(group)),
+                    (Value::kw("type"), Value::kw("group")),
+                    (Value::kw("parent-id"), Value::Uuid(frame)),
+                    (Value::kw("frame-id"), Value::Uuid(frame)),
+                ]),
+            ),
+            (
+                child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(group)),
+                    (Value::kw("frame-id"), Value::Uuid(wrong)),
+                ]),
+            ),
+        ]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-28"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let objects = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .expect("objects");
+        assert_eq!(
+            objects
+                .get(&Value::Uuid(child))
+                .expect("child")
+                .get_kw("frame-id")
+                .and_then(Value::as_uuid),
+            Some(frame)
+        );
+    }
+
+    #[test]
+    fn legacy_29_clears_invalid_text_reference_ids() {
+        let text = Uuid::from_u128(7);
+        let file_id = Uuid::from_u128(50);
+        let content = Value::map([
+            (Value::kw("type"), Value::str("root")),
+            (
+                Value::kw("children"),
+                Value::Array(vec![Value::map([
+                    (Value::kw("type"), Value::str("paragraph")),
+                    (Value::kw("typography-ref-file"), Value::str("bad")),
+                    (
+                        Value::kw("children"),
+                        Value::Array(vec![Value::map([
+                            (Value::kw("text"), Value::str("hi")),
+                            (Value::kw("typography-ref-id"), Value::str("bad")),
+                            (Value::kw("fill-color-ref-file"), Value::Uuid(file_id)),
+                        ])]),
+                    ),
+                ])]),
+            ),
+        ]);
+        let data = page_with(object_map(vec![(
+            text,
+            Value::map([
+                (Value::kw("id"), Value::Uuid(text)),
+                (Value::kw("type"), Value::kw("text")),
+                (Value::kw("content"), content),
+            ]),
+        )]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-29"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let content = shape_in(&data).get_kw("content").expect("content");
+        let paragraph = content
+            .get_kw("children")
+            .and_then(Value::items)
+            .and_then(|items| items.first().copied())
+            .expect("paragraph");
+        assert_eq!(paragraph.get_kw("typography-ref-file"), Some(&Value::Nil));
+        let leaf = paragraph
+            .get_kw("children")
+            .and_then(Value::items)
+            .and_then(|items| items.first().copied())
+            .expect("leaf");
+        assert_eq!(leaf.get_kw("typography-ref-id"), Some(&Value::Nil));
+        assert_eq!(
+            leaf.get_kw("fill-color-ref-file").and_then(Value::as_uuid),
+            Some(file_id)
+        );
+    }
+
+    #[test]
+    fn legacy_43_filters_fills_and_stringifies_text_numbers() {
+        let text = Uuid::from_u128(7);
+        let content = Value::map([
+            (Value::kw("type"), Value::str("root")),
+            (
+                Value::kw("children"),
+                Value::Array(vec![Value::map([
+                    (Value::kw("type"), Value::str("paragraph")),
+                    (
+                        Value::kw("children"),
+                        Value::Array(vec![Value::map([
+                            (Value::kw("text"), Value::str("hi")),
+                            (
+                                Value::kw("fills"),
+                                Value::Array(vec![
+                                    Value::map([
+                                        (Value::kw("fill-color"), Value::str("#000000")),
+                                        (Value::kw("fill-opacity"), Value::Integer(1)),
+                                    ]),
+                                    Value::map([(Value::kw("fill-opacity"), Value::Integer(1))]),
+                                ]),
+                            ),
+                            (Value::kw("font-size"), Value::Integer(12)),
+                            (Value::kw("font-weight"), Value::Double(700.0)),
+                            (Value::kw("font-style"), Value::Nil),
+                        ])]),
+                    ),
+                ])]),
+            ),
+        ]);
+        let data = page_with(object_map(vec![(
+            text,
+            Value::map([
+                (Value::kw("id"), Value::Uuid(text)),
+                (Value::kw("type"), Value::kw("text")),
+                (Value::kw("content"), content),
+            ]),
+        )]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-43"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let content = shape_in(&data).get_kw("content").expect("content");
+        let paragraph = content
+            .get_kw("children")
+            .and_then(Value::items)
+            .and_then(|items| items.first().copied())
+            .expect("paragraph");
+        let leaf = paragraph
+            .get_kw("children")
+            .and_then(Value::items)
+            .and_then(|items| items.first().copied())
+            .expect("leaf");
+        assert_eq!(
+            leaf.get_kw("fills")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(1)
+        );
+        assert_eq!(leaf.get_kw("font-size").and_then(Value::as_str), Some("12"));
+        assert_eq!(
+            leaf.get_kw("font-weight").and_then(Value::as_str),
+            Some("700")
+        );
+        assert!(leaf.get_kw("font-style").is_none());
+    }
+
+    #[test]
+    fn legacy_44_turns_string_shadow_colors_into_maps() {
+        let shape = Uuid::from_u128(7);
+        let shadow = |with_blur: bool| {
+            let mut entries = vec![
+                (Value::kw("id"), Value::Nil),
+                (Value::kw("style"), Value::kw("drop-shadow")),
+                (Value::kw("offset-x"), Value::Integer(1)),
+                (Value::kw("offset-y"), Value::Integer(2)),
+                (Value::kw("spread"), Value::Integer(0)),
+                (Value::kw("hidden"), Value::Bool(false)),
+                (Value::kw("color"), Value::str("#000000")),
+            ];
+            if with_blur {
+                entries.push((Value::kw("blur"), Value::Integer(3)));
+            }
+            Value::map(entries)
+        };
+        let data = page_with(object_map(vec![(
+            shape,
+            Value::map([
+                (Value::kw("id"), Value::Uuid(shape)),
+                (Value::kw("type"), Value::kw("rect")),
+                (
+                    Value::kw("shadow"),
+                    Value::Array(vec![shadow(true), shadow(false)]),
+                ),
+            ]),
+        )]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-44"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let shadows = shape_in(&data)
+            .get_kw("shadow")
+            .and_then(Value::items)
+            .expect("shadows");
+        assert_eq!(shadows.len(), 1);
+        let color = shadows[0].get_kw("color").expect("color");
+        assert_eq!(
+            color.get_kw("color").and_then(Value::as_str),
+            Some("#000000")
+        );
+        assert_eq!(color.get_kw("opacity").and_then(Value::as_i64), Some(1));
     }
 }
