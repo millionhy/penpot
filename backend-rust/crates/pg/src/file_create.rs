@@ -24,6 +24,16 @@ const SQL_LOCK_PROJECT: &str = "SELECT id \
     AND deleted_at IS NULL \
     FOR UPDATE";
 
+/// `teams/get-team` followed by the read-modify-write lock in
+/// `create-file`.
+const SQL_LOCK_TEAM: &str = "SELECT features \
+   FROM team \
+  WHERE id = $1 \
+    AND deleted_at IS NULL \
+    FOR UPDATE";
+
+const SQL_UPDATE_TEAM_FEATURES: &str = "UPDATE team SET features = $2 WHERE id = $1";
+
 const SQL_INSERT_FILE: &str = "INSERT INTO file \
         (id, project_id, name, revn, vern, version, is_shared, features, \
          created_at, modified_at) \
@@ -91,6 +101,26 @@ impl FileCreateStore for PgFileCreateStore {
             .map_err(db::map_sqlx)?;
         if project.is_none() {
             return Err(not_found());
+        }
+        let team = sqlx::query(SQL_LOCK_TEAM)
+            .bind(file.team_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        let Some(team) = team else {
+            return Err(not_found());
+        };
+        let team_features: Option<Vec<String>> = team.try_get("features").map_err(db::map_sqlx)?;
+        if let Some(merged) = rpc::commands::update_file::team_feature_update(
+            &file.features,
+            &team_features.unwrap_or_default(),
+        ) {
+            sqlx::query(SQL_UPDATE_TEAM_FEATURES)
+                .bind(file.team_id)
+                .bind(&merged)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
         }
         let version = i32::try_from(FILE_VERSION).unwrap_or(0);
         sqlx::query(SQL_INSERT_FILE)

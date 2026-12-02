@@ -2845,6 +2845,14 @@ fdata::encode 覆盖主 file_data 行（db/legacy-db），保留原
 modified_at。rpc files 163 条通过；fmt 与 clippy 通过。已知偏差：
 storage 后端暂无写入口，不写回；未跑 live PG。
 
+M349 让建文件回写团队特性：NewFile 带 team_id；
+update_file 的 team_feature_update 公开复用（缺什么补什么、排除
+no-team-inheritable-features、无事可做回 None）。PG create_file 在锁
+项目后锁团队行，重读 features，只在有新增时 UPDATE，再插文件、迁移
+行、主数据与 owner 关系。rpc lib 新增 3 条纯函数用例；rpc files
+create_file 18 条、rpc files 全量 163 条通过；fmt 与 clippy 通过。
+已知偏差：审计事件与 webhook 未接，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

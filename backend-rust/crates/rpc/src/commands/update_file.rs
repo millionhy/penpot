@@ -485,7 +485,10 @@ fn file_features(enabled: &BTreeSet<String>, stored: &[String]) -> Vec<String> {
     features.into_iter().collect()
 }
 
-fn team_feature_update(features: &[String], team: &[String]) -> Option<Vec<String>> {
+/// `(features - team-features) - no-team-inheritable-features`, expressed as
+/// the merged set to write back. `None` means the team already has every
+/// inheritable feature, so no UPDATE is needed.
+pub fn team_feature_update(features: &[String], team: &[String]) -> Option<Vec<String>> {
     let team: BTreeSet<&str> = team.iter().map(String::as_str).collect();
     let missing: BTreeSet<&str> = features
         .iter()
@@ -531,4 +534,39 @@ fn conflict(code: &str, hint: &str, incoming: i64, stored: i64) -> Cause {
 
 fn system_now_ms() -> i64 {
     session::now_ms()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::team_feature_update;
+
+    fn owned(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn team_feature_update_is_none_when_nothing_is_missing() {
+        let team = owned(&["components/v2", "styles/v2"]);
+        assert_eq!(team_feature_update(&owned(&["components/v2"]), &team), None);
+    }
+
+    #[test]
+    fn team_feature_update_unions_only_inheritable_features() {
+        let team = owned(&["components/v2"]);
+        let merged = team_feature_update(
+            &owned(&["components/v2", "styles/v2", "fdata/path-data"]),
+            &team,
+        )
+        .expect("missing styles/v2");
+        assert_eq!(merged, owned(&["components/v2", "styles/v2"]));
+    }
+
+    #[test]
+    fn team_feature_update_ignores_non_inheritable_features() {
+        let team = owned(&["components/v2"]);
+        assert_eq!(
+            team_feature_update(&owned(&["fdata/path-data"]), &team),
+            None
+        );
+    }
 }

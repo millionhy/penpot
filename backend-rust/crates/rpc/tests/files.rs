@@ -298,6 +298,7 @@ enum Call {
     CreateFile {
         id: Uuid,
         page_id: Uuid,
+        team_id: Uuid,
         project_id: Uuid,
         name: String,
         is_shared: bool,
@@ -742,6 +743,7 @@ impl FileCreateStore for Files {
         self.calls.lock().expect("calls").push(Call::CreateFile {
             id: file.id,
             page_id: file.page_id,
+            team_id: file.team_id,
             project_id: file.project_id,
             name: file.name.clone(),
             is_shared: file.is_shared,
@@ -5034,6 +5036,7 @@ async fn create_file_answers_with_the_default_page_and_owner() {
     let Some(Call::CreateFile {
         id: created,
         page_id: created_page,
+        team_id,
         project_id,
         name,
         is_shared,
@@ -5044,6 +5047,7 @@ async fn create_file_answers_with_the_default_page_and_owner() {
     };
     assert_eq!(*created, id);
     assert_eq!(*created_page, page_id);
+    assert_eq!(*team_id, TEAM);
     assert_eq!(*project_id, SOURCE_PROJECT);
     assert_eq!(name, "Board");
     assert!(*is_shared);

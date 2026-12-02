@@ -5,10 +5,10 @@
 //! page data and lets the store insert the file, its main `file_data` blob
 //! and the owner relation in one transaction.
 //!
-//! The team feature update, migrations, the audit event and the webhook stay
-//! out of this slice; see `rewrite.md` section 7.188. The
-//! `files-per-project` quote runs when [`CreateFileCommands`] is given a
-//! checker.
+//! The PG store merges the new features into the team row under a lock.
+//! The audit event and the webhook stay out of this slice; see
+//! `rewrite.md` section 7.188. The `files-per-project` quote runs when
+//! [`CreateFileCommands`] is given a checker.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -134,6 +134,7 @@ const BASE_FONT_SIZE: &str = "16px";
 pub struct NewFile {
     pub id: Uuid,
     pub page_id: Uuid,
+    pub team_id: Uuid,
     pub project_id: Uuid,
     pub profile_id: Uuid,
     pub name: String,
@@ -289,6 +290,7 @@ fn create_file(
         let file = NewFile {
             id: file_id,
             page_id,
+            team_id,
             project_id,
             profile_id,
             name: name.clone(),

@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M348 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M349 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M349 已有：建文件团队特性回写。`NewFile` 带 `team_id`；
+  `update_file::team_feature_update` 公开复用，缺什么补什么并排除
+  `no-team-inheritable-features`。PG `create_file` 在锁项目后锁团队
+  行，重读 `features`，只在有新增时 UPDATE，再插文件、迁移行、主数据
+  与 owner 关系。rpc lib 3 条纯函数用例、files `create_file` 18 条、
+  全量 163 条通过。已知偏差：审计与 webhook 未接；未跑 live PG。
 - M348 已有：读取时迁移写回。`FileStore` 新增
   `persist_read_migration`（默认 false）；PG 单事务锁活文件行、重查
   版本与迁移集合，已被并发迁移则跳过，否则更新 `file.version`/
