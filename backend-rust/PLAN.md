@@ -2444,6 +2444,12 @@ M281 补上传会话配额：`FileCommands` 接 `upload-sessions-per-profile`，
 通过；fmt 与 clippy 通过。已知偏差：`quotes` flag 关闭时仍用固定配置，
 仅剩 `media-storage-bytes-per-team` 未接线。
 
+M282 补媒体存储配额：`FileStore` 新增 `file_team_id`，
+`upload-file-media-object` 在类型与大小校验后按团队检查
+`media-storage-bytes-per-team`，`incr` 为原始上传字节数。文件集成新增
+一条拒绝用例，155 条通过；fmt 与 clippy 通过。15 个配额目标全部接线；
+已知偏差：组织初始化路径未接，`pg::file_team_id` 未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

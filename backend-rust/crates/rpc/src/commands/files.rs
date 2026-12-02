@@ -463,6 +463,9 @@ pub trait FileStore: Send + Sync {
     /// Whether the `file` row exists, including soft-deleted rows.
     async fn file_exists(&self, file_id: Uuid) -> Result<bool, Cause>;
 
+    /// The live file's team, or `None` when the file or its project is gone.
+    async fn file_team_id(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause>;
+
     /// Version fields of one live file; `None` when absent.
     async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause>;
 
@@ -1051,6 +1054,7 @@ impl FileCommands {
         let media_store = self.media_store.clone();
         let clock = Arc::clone(&self.clock);
         let media_max_file_size = self.media_max_file_size;
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("upload-file-media-object", move |ctx| {
                 upload_file_media_object(
@@ -1058,6 +1062,7 @@ impl FileCommands {
                     media_store.clone(),
                     Arc::clone(&clock),
                     media_max_file_size,
+                    quotes.clone(),
                     ctx,
                 )
             })
@@ -2339,6 +2344,7 @@ fn upload_file_media_object(
     media_store: Option<Arc<dyn FileMediaStore>>,
     clock: Clock,
     media_max_file_size: usize,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -2361,6 +2367,18 @@ fn upload_file_media_object(
         }
         validate_media_type(&upload)?;
         validate_media_size(&upload, media_max_file_size)?;
+        if let Some(quotes) = quotes {
+            let team_id = store.file_team_id(file_id).await?.ok_or_else(not_found)?;
+            let size = i64::try_from(upload.bytes.len()).unwrap_or(i64::MAX);
+            quotes
+                .check(
+                    QuoteTarget::MediaStorageBytesPerTeam,
+                    &QuoteRequest::new(profile_id)
+                        .with_team(team_id)
+                        .with_incr(size),
+                )
+                .await?;
+        }
         if store.file_info(file_id).await?.is_none() {
             return Err(not_found());
         }

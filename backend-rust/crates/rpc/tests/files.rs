@@ -345,6 +345,8 @@ struct Files {
     upload_sessions: i64,
     /// Quote checker for `create-upload-session`, when the test wires one.
     chunk_quotes: Option<Arc<QuoteChecker>>,
+    /// Quote checker for `upload-file-media-object`, when the test wires one.
+    media_quotes: Option<Arc<QuoteChecker>>,
     insert_from_session_ok: bool,
     calls: Arc<Mutex<Vec<Call>>>,
 }
@@ -661,6 +663,7 @@ impl Files {
             upload_chunks: None,
             upload_sessions: 0,
             chunk_quotes: None,
+            media_quotes: None,
             insert_from_session_ok: true,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -806,6 +809,10 @@ impl FileStore for Files {
 
     async fn file_exists(&self, _file_id: Uuid) -> Result<bool, Cause> {
         Ok(self.file_alive)
+    }
+
+    async fn file_team_id(&self, _file_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        Ok(Some(TEAM))
     }
 
     async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause> {
@@ -1829,6 +1836,7 @@ fn app_full_with_audit(
     let projects: Arc<dyn ProjectStore> = Arc::new(projects);
     let snapshot_quota = files.snapshot_quota;
     let snapshot_quotes = files.snapshot_quotes.clone();
+    let media_quotes = files.media_quotes.clone();
     let store = Arc::new(files);
     let file_store: Arc<dyn FileStore> = store.clone();
     let create_store: Arc<dyn FileCreateStore> = store.clone();
@@ -1851,6 +1859,7 @@ fn app_full_with_audit(
     .with_enabled_features(enabled_features.clone())
     .with_public_uri(public_uri)
     .with_media_max_file_size(media_max_file_size)
+    .with_quotes(media_quotes)
     .with_notifier(Arc::clone(&notifier))
     .with_clock(Arc::new(|| NOW));
     let mut library =
@@ -8784,6 +8793,51 @@ async fn upload_file_media_object_stores_a_small_raster_without_a_thumbnail() {
             mtype: "image/png".to_owned(),
         }]
     );
+}
+
+#[tokio::test]
+async fn upload_file_media_object_checks_the_team_byte_quote() {
+    let mut files = Files::editor();
+    files.media_quotes = Some(Arc::new(QuoteChecker::new(Arc::new(SnapshotQuotes {
+        limits: BTreeMap::from([(QuoteTarget::MediaStorageBytesPerTeam, 500)]),
+        usage: BTreeMap::from([(QuoteTarget::MediaStorageBytesPerTeam, 500)]),
+    }))));
+    let observed = files.clone();
+    let media = Media::new(UPLOAD_MEDIA_ID);
+    let router = app_with_media(
+        files,
+        Projects::same_team(),
+        None,
+        Some(Arc::new(media.clone())),
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+    );
+    let cookie = login_cookie(&router).await;
+    let png = png_bytes(20, 10);
+    let response = send(
+        &router,
+        media_upload_multipart(
+            &cookie,
+            FILE_A,
+            "logo.png",
+            true,
+            "logo.png",
+            "image/png",
+            &png,
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let value = body(response).await;
+    assert_eq!(code(&value), Some("max-quote-reached"));
+    assert_eq!(
+        value.get_kw("target").and_then(Value::as_str),
+        Some("media-storage-bytes-per-team")
+    );
+    assert!(observed.calls().is_empty());
+    assert!(media.calls().is_empty());
 }
 
 #[tokio::test]

@@ -868,6 +868,21 @@ impl FileStore for PgFileStore {
             .map_err(db::map_sqlx)
     }
 
+    async fn file_team_id(&self, file_id: Uuid) -> Result<Option<Uuid>, Cause> {
+        sqlx::query_scalar(
+            "SELECT p.team_id \
+               FROM file AS f \
+              INNER JOIN project AS p ON (p.id = f.project_id) \
+              WHERE f.id = $1 \
+                AND f.deleted_at IS NULL \
+                AND p.deleted_at IS NULL",
+        )
+        .bind(file_id)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(db::map_sqlx)
+    }
+
     async fn file_etag(&self, file_id: Uuid) -> Result<Option<FileEtagRow>, Cause> {
         let row = sqlx::query(SQL_FILE_ETAG)
             .bind(file_id)
