@@ -1230,6 +1230,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M296 已有：rlimit Redis 后端。`rpc::rlimit` 抽出 `RateLimitBackend` 与
+  进程内实现，window/bucket 键与 Clojure 共用（租户、limit 名、模块、
+  命令、主体），周窗口从周一起算；server 内嵌两份 Lua，Redis 出错按
+  Clojure 口径 fail-open，连不上时退回单进程计数；`soft-rpc-rlimit`
+  只计数不阻断。rpc 全量 1080 条、server 19 条 + 2 条 live 通过，fmt 与
+  clippy 通过。已知偏差：`x-rate-limit-remaining`/`reset` 响应头未回写，
+  配置 5 秒热刷新未移植。
 - M295 已有：订阅保留期接入字体删除。`FontStore::team_subscription` 默认
   `None`，`PgFontStore` 委托 `PgTeamStore`；`delete-font` 与
   `delete-font-variant` 由 `FontCommands::with_subscriptions` 控制。fonts

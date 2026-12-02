@@ -11,9 +11,10 @@
 //! [`LimitTable`] and run in the router stage.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use errors::Cause;
 use transit::Value;
 
@@ -207,30 +208,245 @@ pub fn blocked_cause(retry_after: Duration) -> Cause {
     ]))
 }
 
-/// One counter per `(limit name, subject)` pair.
-enum Counter {
-    Window { start: Instant, count: u64 },
-    Bucket { tokens: u64, last: Instant },
+/// The parts of a request that make up a rate-limit key.
+///
+/// The Clojure reference uses
+/// `penpot.rlimit.<tenant>.<strategy>.<name>.<module>.<command>.<subject>`.
+pub struct RateLimitKey<'a> {
+    pub tenant: &'a str,
+    /// `main` or `management`.
+    pub module: &'a str,
+    /// Command name without the route prefix.
+    pub command: &'a str,
+    /// Profile id, client address, or the zero UUID.
+    pub subject: &'a str,
 }
 
-/// In-process rate limiter.
+/// A shared counter store.
 ///
-/// The Clojure reference keeps the counters in Redis so several servers share
-/// them. This version keeps them in one process; the Lua backend is still
-/// missing, so a multi-server deployment would count each server apart.
-pub struct RateLimiter {
-    table: LimitTable,
+/// `None` means the backend could not answer; the guard then fails open, as
+/// the Clojure `process-request'` catch block does.
+#[async_trait]
+pub trait RateLimitBackend: Send + Sync {
+    async fn check(
+        &self,
+        limits: &[LimitSpec],
+        key: &RateLimitKey<'_>,
+        now: SystemTime,
+    ) -> Option<RateCheck>;
+}
+
+/// The bucket key shared with the Clojure backend.
+#[must_use]
+pub fn bucket_key(key: &RateLimitKey<'_>, name: &str) -> String {
+    format!(
+        "penpot.rlimit.{}.bucket.{}.{}.{}.{}",
+        key.tenant, name, key.module, key.command, key.subject
+    )
+}
+
+/// The window key shared with the Clojure backend.
+///
+/// The truncated instant uses `DateTimeFormatter/ISO_INSTANT` style output.
+#[must_use]
+pub fn window_key(key: &RateLimitKey<'_>, name: &str, window: Duration, now: SystemTime) -> String {
+    let instant = truncated_epoch_millis(now, window) / 1000;
+    let stamp = chrono::DateTime::<chrono::Utc>::from_timestamp(instant, 0)
+        .unwrap_or_default()
+        .format("%Y-%m-%dT%H:%M:%SZ");
+    format!(
+        "penpot.rlimit.{}.window.{}.{}.{}.{}.{}",
+        key.tenant, name, key.module, key.command, key.subject, stamp
+    )
+}
+
+/// Truncate `now` to a calendar boundary of `window`.
+///
+/// Days and smaller units align to the epoch; weeks align to Monday, like
+/// `Instant/truncatedTo ChronoUnit/WEEKS`.
+#[must_use]
+pub fn truncated_epoch_millis(now: SystemTime, window: Duration) -> i64 {
+    let now_ms = system_millis(now);
+    let window_ms = i64::try_from(window.as_millis()).unwrap_or(i64::MAX).max(1);
+    if window_ms == 604_800_000 {
+        // 1970-01-01 was a Thursday, three days after Monday.
+        let days = now_ms.div_euclid(86_400_000);
+        let monday_offset = (days + 3).rem_euclid(7);
+        (days - monday_offset) * 86_400_000
+    } else {
+        now_ms.div_euclid(window_ms) * window_ms
+    }
+}
+
+fn system_millis(now: SystemTime) -> i64 {
+    i64::try_from(
+        now.duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+/// One in-process counter.
+enum Counter {
+    Window { start: i64, count: u64 },
+    Bucket { tokens: u64, last: SystemTime },
+}
+
+/// Process-local counters, used when no Redis is configured.
+#[derive(Default)]
+pub struct MemoryRateLimitBackend {
     states: Mutex<BTreeMap<String, Counter>>,
 }
 
+impl MemoryRateLimitBackend {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl RateLimitBackend for MemoryRateLimitBackend {
+    async fn check(
+        &self,
+        limits: &[LimitSpec],
+        key: &RateLimitKey<'_>,
+        now: SystemTime,
+    ) -> Option<RateCheck> {
+        let mut states = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut retry_after: Option<Duration> = None;
+        for limit in limits {
+            let state_key = format!(
+                "{}.{}.{}.{}.{}",
+                key.tenant,
+                key.module,
+                key.command,
+                limit.name(),
+                key.subject
+            );
+            let blocked = match limit {
+                LimitSpec::Window {
+                    permits, window, ..
+                } => {
+                    let start = truncated_epoch_millis(now, *window);
+                    let state = states
+                        .entry(state_key)
+                        .or_insert(Counter::Window { start, count: 0 });
+                    if !matches!(state, Counter::Window { start: s, .. } if *s == start) {
+                        *state = Counter::Window { start, count: 0 };
+                    }
+                    let Counter::Window { count, .. } = state else {
+                        unreachable!("just replaced")
+                    };
+                    if *count >= *permits {
+                        let reset = start + i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
+                        Some(Duration::from_millis(
+                            u64::try_from(reset - system_millis(now)).unwrap_or(0),
+                        ))
+                    } else {
+                        *count += 1;
+                        None
+                    }
+                }
+                LimitSpec::Bucket {
+                    capacity,
+                    rate,
+                    interval,
+                    ..
+                } => {
+                    let state = states.entry(state_key).or_insert(Counter::Bucket {
+                        tokens: *capacity,
+                        last: now,
+                    });
+                    if !matches!(state, Counter::Bucket { .. }) {
+                        *state = Counter::Bucket {
+                            tokens: *capacity,
+                            last: now,
+                        };
+                    }
+                    let Counter::Bucket { tokens, last } = state else {
+                        unreachable!("just replaced")
+                    };
+                    let interval_ms = interval.as_millis().max(1);
+                    let elapsed_ms = now.duration_since(*last).unwrap_or_default().as_millis();
+                    let gained = elapsed_ms.saturating_mul(u128::from(*rate)) / interval_ms;
+                    let gained = u64::try_from(gained).unwrap_or(u64::MAX);
+                    if gained > 0 {
+                        *tokens = tokens.saturating_add(gained).min(*capacity);
+                        *last = now;
+                    }
+                    if *tokens == 0 {
+                        let wait_ms = interval_ms.div_ceil(u128::from(*rate));
+                        Some(Duration::from_millis(
+                            u64::try_from(wait_ms).unwrap_or(u64::MAX),
+                        ))
+                    } else {
+                        *tokens -= 1;
+                        None
+                    }
+                }
+            };
+            if let Some(wait) = blocked {
+                retry_after = Some(retry_after.map_or(wait, |current| current.max(wait)));
+            }
+        }
+        Some(
+            retry_after.map_or(RateCheck::Allowed, |retry_after| RateCheck::Blocked {
+                retry_after,
+            }),
+        )
+    }
+}
+
+/// RPC rate limiter.
+///
+/// The counters live in a [`RateLimitBackend`]; `server` injects the Redis
+/// implementation when it can connect, and keeps the in-process one
+/// otherwise. `soft` mirrors the `soft-rpc-rlimit` flag: counters still
+/// advance, but a rejection does not reach the client.
+pub struct RateLimiter {
+    table: LimitTable,
+    backend: Arc<dyn RateLimitBackend>,
+    tenant: String,
+    soft: bool,
+}
+
 impl RateLimiter {
-    /// Wrap a parsed table.
+    /// Wrap a parsed table with process-local counters.
     #[must_use]
     pub fn new(table: LimitTable) -> Self {
         Self {
             table,
-            states: Mutex::new(BTreeMap::new()),
+            backend: Arc::new(MemoryRateLimitBackend::new()),
+            tenant: "default".to_owned(),
+            soft: false,
         }
+    }
+
+    /// Wrap a parsed table with a shared backend.
+    #[must_use]
+    pub fn with_backend(
+        table: LimitTable,
+        backend: Arc<dyn RateLimitBackend>,
+        tenant: impl Into<String>,
+    ) -> Self {
+        Self {
+            table,
+            backend,
+            tenant: tenant.into(),
+            soft: false,
+        }
+    }
+
+    /// `:soft-rpc-rlimit`: count but never block.
+    #[must_use]
+    pub fn with_soft(mut self, soft: bool) -> Self {
+        self.soft = soft;
+        self
     }
 
     /// Read the table from `path`.
@@ -249,97 +465,43 @@ impl RateLimiter {
     }
 
     /// Charge one request of `command` to `subject`.
-    #[must_use]
-    pub fn check(&self, command: &str, subject: &str) -> RateCheck {
-        self.check_at(command, subject, Instant::now())
+    pub async fn check(&self, module: &str, command: &str, subject: &str) -> RateCheck {
+        self.check_at(module, command, subject, SystemTime::now())
+            .await
     }
 
     /// `check` with an explicit clock, for tests.
-    #[must_use]
-    pub fn check_at(&self, command: &str, subject: &str, now: Instant) -> RateCheck {
+    pub async fn check_at(
+        &self,
+        module: &str,
+        command: &str,
+        subject: &str,
+        now: SystemTime,
+    ) -> RateCheck {
         let limits = self.table.limits_for(command);
         if limits.is_empty() {
             return RateCheck::Allowed;
         }
-        let mut states = self
-            .states
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for limit in limits {
-            let key = format!("{}:{subject}", limit.name());
-            let blocked = match limit {
-                LimitSpec::Window {
-                    permits, window, ..
-                } => {
-                    let state = states.entry(key).or_insert(Counter::Window {
-                        start: now,
-                        count: 0,
-                    });
-                    if !matches!(state, Counter::Window { .. }) {
-                        *state = Counter::Window {
-                            start: now,
-                            count: 0,
-                        };
-                    }
-                    let Counter::Window { start, count } = state else {
-                        unreachable!("just replaced")
-                    };
-                    let elapsed = now.saturating_duration_since(*start);
-                    if elapsed >= *window {
-                        *start = now;
-                        *count = 0;
-                    }
-                    if *count >= *permits {
-                        Some(window.saturating_sub(elapsed))
-                    } else {
-                        *count += 1;
-                        None
-                    }
-                }
-                LimitSpec::Bucket {
-                    capacity,
-                    rate,
-                    interval,
-                    ..
-                } => {
-                    let state = states.entry(key).or_insert(Counter::Bucket {
-                        tokens: *capacity,
-                        last: now,
-                    });
-                    if !matches!(state, Counter::Bucket { .. }) {
-                        *state = Counter::Bucket {
-                            tokens: *capacity,
-                            last: now,
-                        };
-                    }
-                    let Counter::Bucket { tokens, last } = state else {
-                        unreachable!("just replaced")
-                    };
-                    let interval_ms = u64::try_from(interval.as_millis())
-                        .unwrap_or(u64::MAX)
-                        .max(1);
-                    let elapsed_ms =
-                        u64::try_from(now.saturating_duration_since(*last).as_millis())
-                            .unwrap_or(u64::MAX);
-                    let gained = elapsed_ms.saturating_mul(*rate) / interval_ms;
-                    if gained > 0 {
-                        *tokens = tokens.saturating_add(gained).min(*capacity);
-                        *last = now;
-                    }
-                    if *tokens == 0 {
-                        let wait_ms = interval_ms.div_ceil(*rate);
-                        Some(Duration::from_millis(wait_ms))
-                    } else {
-                        *tokens -= 1;
-                        None
-                    }
-                }
-            };
-            if let Some(retry_after) = blocked {
-                return RateCheck::Blocked { retry_after };
+        let key = RateLimitKey {
+            tenant: &self.tenant,
+            module,
+            command,
+            subject,
+        };
+        let Some(result) = self.backend.check(limits, &key, now).await else {
+            return RateCheck::Allowed;
+        };
+        if self.soft {
+            if let RateCheck::Blocked { retry_after } = result {
+                tracing::warn!(
+                    command,
+                    ?retry_after,
+                    "soft rpc-rlimit would block this request"
+                );
+                return RateCheck::Allowed;
             }
         }
-        RateCheck::Allowed
+        result
     }
 }
 
@@ -727,50 +889,130 @@ mod tests {
         RateLimiter::new(LimitTable::parse(text).expect("table"))
     }
 
-    #[test]
-    fn a_window_allows_its_permits_then_blocks() {
+    fn epoch(ms: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(ms)
+    }
+
+    #[tokio::test]
+    async fn a_window_allows_its_permits_then_blocks() {
         let limiter = limiter("{:default [[:w :window \"2/m\"]]}");
-        let now = Instant::now();
-        assert!(limiter.check_at("x", "a", now).is_allowed());
-        assert!(limiter.check_at("x", "a", now).is_allowed());
+        let now = epoch(0);
+        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
+        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
         assert_eq!(
-            limiter.check_at("x", "a", now),
+            limiter.check_at("main", "x", "a", now).await,
             RateCheck::Blocked {
                 retry_after: Duration::from_mins(1)
             }
         );
-        assert!(limiter.check_at("x", "b", now).is_allowed());
+        assert!(limiter.check_at("main", "x", "b", now).await.is_allowed());
         assert!(limiter
-            .check_at("x", "a", now + Duration::from_mins(1))
+            .check_at("main", "x", "a", now + Duration::from_mins(1))
+            .await
+            .is_allowed());
+    }
+
+    #[tokio::test]
+    async fn a_bucket_refills_over_time() {
+        let limiter = limiter("{:default [[:b :bucket \"2/2/10s\"]]}");
+        let now = epoch(0);
+        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
+        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
+        assert!(!limiter.check_at("main", "x", "a", now).await.is_allowed());
+
+        let later = now + Duration::from_secs(5);
+        assert!(limiter.check_at("main", "x", "a", later).await.is_allowed());
+        assert!(!limiter.check_at("main", "x", "a", later).await.is_allowed());
+    }
+
+    #[tokio::test]
+    async fn a_command_entry_wins_over_the_default() {
+        let limiter = limiter(
+            "{:default [[:wide :window \"100/m\"]]\n\
+              #{:main/tight} [[:tight :window \"1/m\"]]}",
+        );
+        let now = epoch(0);
+        assert!(limiter
+            .check_at("main", "tight", "a", now)
+            .await
+            .is_allowed());
+        assert!(!limiter
+            .check_at("main", "tight", "a", now)
+            .await
+            .is_allowed());
+        for _ in 0..100 {
+            assert!(limiter
+                .check_at("main", "other", "a", now)
+                .await
+                .is_allowed());
+        }
+        assert!(!limiter
+            .check_at("main", "other", "a", now)
+            .await
             .is_allowed());
     }
 
     #[test]
-    fn a_bucket_refills_over_time() {
-        let limiter = limiter("{:default [[:b :bucket \"2/2/10s\"]]}");
-        let now = Instant::now();
-        assert!(limiter.check_at("x", "a", now).is_allowed());
-        assert!(limiter.check_at("x", "a", now).is_allowed());
-        assert!(!limiter.check_at("x", "a", now).is_allowed());
-
-        let later = now + Duration::from_secs(5);
-        assert!(limiter.check_at("x", "a", later).is_allowed());
-        assert!(!limiter.check_at("x", "a", later).is_allowed());
+    fn keys_match_the_clojure_shape() {
+        let key = RateLimitKey {
+            tenant: "default",
+            module: "main",
+            command: "get-file",
+            subject: "1a2b",
+        };
+        assert_eq!(
+            bucket_key(&key, "get-file"),
+            "penpot.rlimit.default.bucket.get-file.main.get-file.1a2b"
+        );
+        assert_eq!(
+            window_key(&key, "default", Duration::from_mins(1), epoch(65_000)),
+            "penpot.rlimit.default.window.default.main.get-file.1a2b.1970-01-01T00:01:00Z"
+        );
+        assert_eq!(
+            window_key(&key, "default", Duration::from_hours(168), epoch(0)),
+            "penpot.rlimit.default.window.default.main.get-file.1a2b.1969-12-29T00:00:00Z"
+        );
     }
 
-    #[test]
-    fn a_command_entry_wins_over_the_default() {
-        let limiter = limiter(
-            "{:default [[:wide :window \"100/m\"]]\n \
-              #{:main/tight} [[:tight :window \"1/m\"]]}",
-        );
-        let now = Instant::now();
-        assert!(limiter.check_at("tight", "a", now).is_allowed());
-        assert!(!limiter.check_at("tight", "a", now).is_allowed());
-        for _ in 0..100 {
-            assert!(limiter.check_at("other", "a", now).is_allowed());
+    struct FailingBackend;
+
+    #[async_trait]
+    impl RateLimitBackend for FailingBackend {
+        async fn check(
+            &self,
+            _limits: &[LimitSpec],
+            _key: &RateLimitKey<'_>,
+            _now: SystemTime,
+        ) -> Option<RateCheck> {
+            None
         }
-        assert!(!limiter.check_at("other", "a", now).is_allowed());
+    }
+
+    #[tokio::test]
+    async fn a_backend_error_fails_open() {
+        let table = LimitTable::parse("{:default [[:w :window \"1/m\"]]}").expect("table");
+        let limiter = RateLimiter::with_backend(table, Arc::new(FailingBackend), "default");
+        assert!(limiter
+            .check_at("main", "x", "a", epoch(0))
+            .await
+            .is_allowed());
+        assert!(limiter
+            .check_at("main", "x", "a", epoch(0))
+            .await
+            .is_allowed());
+    }
+
+    #[tokio::test]
+    async fn soft_mode_counts_but_never_blocks() {
+        let limiter = limiter("{:default [[:w :window \"1/m\"]]}").with_soft(true);
+        assert!(limiter
+            .check_at("main", "x", "a", epoch(0))
+            .await
+            .is_allowed());
+        assert!(limiter
+            .check_at("main", "x", "a", epoch(0))
+            .await
+            .is_allowed());
     }
 
     #[test]

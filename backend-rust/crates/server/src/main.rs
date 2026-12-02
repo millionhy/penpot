@@ -16,6 +16,7 @@
 mod audit_archive;
 mod builtin_templates;
 mod login_lockout;
+mod rlimit_redis;
 mod telemetry;
 mod transit_json;
 mod worker_runtime;
@@ -101,6 +102,7 @@ use uuid::Uuid;
 
 use crate::builtin_templates::BuiltinTemplateSource;
 use crate::login_lockout::RedisLoginLockout;
+use crate::rlimit_redis::RedisRateLimit;
 use crate::worker_runtime::WorkerRuntime;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6061";
@@ -333,7 +335,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     if flags.contains("rlimit") {
-        if let Some(limiter) = load_rate_limiter(&config) {
+        if let Some(limiter) = load_rate_limiter(&config, flags).await {
             state = state.with_rate_limiter(Arc::new(limiter));
         }
     }
@@ -469,23 +471,40 @@ fn resolve_climit_path(path: &str) -> PathBuf {
 
 /// `app.rpc.rlimit`: load `rpc-rlimit-config` when `rlimit` is on.
 ///
-/// Like `climit`, an unreadable file leaves the stage off and logs why.
-fn load_rate_limiter(config: &Config) -> Option<RateLimiter> {
+/// Like `climit`, an unreadable file leaves the stage off and logs why. When
+/// Redis is reachable the counters are shared; otherwise the process-local
+/// backend keeps the stage working on one server.
+async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<RateLimiter> {
     let path = config
         .str("rpc-rlimit-config")
         .unwrap_or("resources/rlimit.edn");
     let path = resolve_climit_path(path);
-    match RateLimiter::from_file(&path.to_string_lossy()) {
-        Ok(limiter) => {
-            println!("backend-rust: rpc rlimit enabled ({})", path.display());
-            Some(limiter)
-        }
+    let table = match rpc::rlimit::LimitTable::from_file(&path.to_string_lossy()) {
+        Ok(table) => table,
         Err(error) => {
             eprintln!("backend-rust: rpc rlimit disabled: {error}");
             tracing::warn!(%error, "rpc rlimit disabled");
-            None
+            return None;
         }
-    }
+    };
+    let limiter = match RedisRateLimit::connect(config.redis_uri()).await {
+        Ok(backend) => {
+            println!(
+                "backend-rust: rpc rlimit enabled with redis ({})",
+                path.display()
+            );
+            RateLimiter::with_backend(table, Arc::new(backend), config.tenant())
+        }
+        Err(error) => {
+            tracing::warn!(%error, "redis unavailable, rlimit stays process-local");
+            println!(
+                "backend-rust: rpc rlimit enabled in-process ({})",
+                path.display()
+            );
+            RateLimiter::new(table)
+        }
+    };
+    Some(limiter.with_soft(flags.contains("soft-rpc-rlimit")))
 }
 
 fn register_invitation_commands(

@@ -354,12 +354,13 @@ async fn dispatch_inner(
             || {
                 ctx.client_ip
                     .clone()
-                    .unwrap_or_else(|| "unknown".to_owned())
+                    .unwrap_or_else(|| Uuid::nil().to_string())
             },
             |id| id.to_string(),
         );
-        if let crate::rlimit::RateCheck::Blocked { retry_after } =
-            limiter.check(&command.name, &subject)
+        if let crate::rlimit::RateCheck::Blocked { retry_after } = limiter
+            .check(ctx.module.as_str(), &command.name, &subject)
+            .await
         {
             return error_response(crate::rlimit::blocked_cause(retry_after));
         }

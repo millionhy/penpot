@@ -2489,6 +2489,13 @@ M288 补管理端默认团队配额：`ManagementCommands` 增加可选
 `teams-per-profile`；server 共用同一个 quote checker。rpc management
 新增一条拒绝用例，31 条通过；fmt 与 clippy（rpc/pg/server）通过。
 
+M296 补 rlimit 的 Redis 后端：`rpc::rlimit` 拆出 `RateLimitBackend`
+与进程内实现，window/bucket 键沿用 Clojure 的租户、limit 名、模块、
+命令与主体段，周窗口按周一起算；server 内嵌两份 Lua 脚本，Redis 出错
+fail-open，启动时连不上则退回单进程计数。`soft-rpc-rlimit` 只计数不
+阻断。rpc 全量 1080 条、server 19 条 + 2 条 Redis live 通过。响应头
+`x-rate-limit-remaining`/`reset` 与配置热刷新仍未移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
