@@ -298,6 +298,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         &config,
         token.clone(),
         nitrate_notifier,
+        quotes.clone(),
     );
     register_management_commands(
         &mut registry,
@@ -775,6 +776,7 @@ fn register_nitrate_commands(
     config: &Config,
     token: Token,
     notifier: Arc<dyn rpc::notify::Notifier>,
+    quotes: Option<Arc<QuoteChecker>>,
 ) {
     let enabled = config.flags().contains("admin-console");
     let client = match (
@@ -797,6 +799,7 @@ fn register_nitrate_commands(
         format!("{}:default", config.tenant()),
         deletion_delay(config),
     )
+    .with_quotes(quotes)
     .with_sso(
         Arc::new(PgSessionStore::new(database.clone())),
         Arc::new(HttpOidcDiscovery::new(Arc::new(ReqwestTransport::new(

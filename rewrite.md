@@ -6031,6 +6031,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.378 本轮（2026-12-02，第三百七十七批：backend-rust M283 组织默认团队配额）
+
+- 目标：补上 Clojure `create-default-organization-team` 里的
+  `teams-per-profile` 检查，Rust 侧此前只在 `create-team` 与
+  `create-team-with-invitations` 检查。
+- 实现：`NitrateCommands` 增加 `with_quotes`；
+  `initialize_user_in_organization` 在确认成员尚未入组织、创建默认团队
+  之前执行一条 profile 范围检查，拒绝时不会建团队，也不会调用
+  `add-profile-to-organization`。
+- 接线：`server` 的 `register_nitrate_commands` 收下
+  `quote_checker()`；`quotes` flag 关闭时传 `None`，行为不变。
+- 测试：nitrate 集成新增一条，超限回 400 `max-quote-reached`
+  （`target=teams-per-profile`），断言未建默认团队、未登记组织成员；
+  nitrate 集成 119 条通过；fmt 与 clippy（all targets，`-D warnings`）
+  通过。
+- 结果：15 个配额目标与组织默认团队路径全部接线。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.377 本轮（2026-12-02，第三百七十六批：backend-rust M282 媒体存储配额）
 
 - 目标：把 `media-storage-bytes-per-team` 接到

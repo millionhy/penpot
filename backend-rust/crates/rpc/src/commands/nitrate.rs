@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::notify::{self, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -669,6 +670,8 @@ pub struct NitrateCommands {
     /// Realtime publisher of `notify-team-change`; absent in the read-only
     /// test routers.
     notifier: Option<Arc<dyn Notifier>>,
+    /// `teams-per-profile` check of the default organization team.
+    quotes: Option<Arc<QuoteChecker>>,
 }
 
 impl NitrateCommands {
@@ -708,6 +711,7 @@ impl NitrateCommands {
             bulk_create_allowed: false,
             bulk_create_version: "0.0".to_owned(),
             notifier: None,
+            quotes: None,
         }
     }
 
@@ -816,6 +820,13 @@ impl NitrateCommands {
     #[must_use]
     pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
         self.notifier = Some(notifier);
+        self
+    }
+
+    /// Wire the `teams-per-profile` check of the default organization team.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
         self
     }
 
@@ -1274,6 +1285,7 @@ impl NitrateCommands {
         let organizations = self.organizations.clone();
         let features = self.default_team_features.clone();
         let clock = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("add-team-to-organization", move |ctx| {
                 add_team_to_organization(
@@ -1284,6 +1296,7 @@ impl NitrateCommands {
                     organizations.clone(),
                     &features,
                     Arc::clone(&clock),
+                    quotes.clone(),
                     ctx,
                 )
             })
@@ -3157,6 +3170,7 @@ async fn initialize_user_in_organization(
     profile_id: Uuid,
     organization_id: Uuid,
     now_ms: i64,
+    quotes: Option<&QuoteChecker>,
 ) -> Result<(), Cause> {
     let membership = client
         .organization_membership(profile_id, organization_id)
@@ -3166,6 +3180,11 @@ async fn initialize_user_in_organization(
     };
     if membership.organization_id.is_none() || membership.is_member {
         return Ok(());
+    }
+    if let Some(quotes) = quotes {
+        quotes
+            .check(QuoteTarget::TeamsPerProfile, &QuoteRequest::new(profile_id))
+            .await?;
     }
     let default_team_id = store
         .create_default_team(profile_id, features, now_ms)
@@ -3283,6 +3302,7 @@ fn add_team_to_organization(
     organizations: Option<Arc<dyn NitrateOrganizationStore>>,
     features: &[String],
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: crate::context::CommandContext,
 ) -> HandlerFuture {
     let features = features.to_vec();
@@ -3340,6 +3360,7 @@ fn add_team_to_organization(
                     member_id,
                     organization_id,
                     now_ms,
+                    quotes.as_deref(),
                 )
                 .await?;
             }

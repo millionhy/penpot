@@ -1,6 +1,6 @@
 //! `get-subscription-warning` through the real router (M109).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -24,6 +24,7 @@ use rpc::commands::nitrate::{
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::registration::NewProfile;
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::{build_router, AppState, AuthType, Identity, Registry, SessionResolver};
 use session::Token;
 use tower::ServiceExt;
@@ -4205,6 +4206,17 @@ fn add_team_router(
     profiles: Arc<Profiles>,
     writes: Arc<OrganizationWrites>,
 ) -> Router {
+    add_team_router_quoted(enabled, client, teams, profiles, writes, None)
+}
+
+fn add_team_router_quoted(
+    enabled: bool,
+    client: Arc<Client>,
+    teams: Arc<dyn NitrateTeamStore>,
+    profiles: Arc<Profiles>,
+    writes: Arc<OrganizationWrites>,
+    quotes: Option<Arc<QuoteChecker>>,
+) -> Router {
     let mut registry = Registry::new();
     NitrateCommands::new(
         enabled,
@@ -4216,6 +4228,7 @@ fn add_team_router(
         std::time::Duration::ZERO,
     )
     .with_organizations(writes, vec!["components/v2".to_owned()])
+    .with_quotes(quotes)
     .register(&mut registry);
     build_router(AppState::new(registry).with_resolver(Arc::new(Resolver)))
 }
@@ -4289,6 +4302,73 @@ async fn add_team_attaches_it_and_prepares_new_members() {
         .lock()
         .expect("deleted")
         .is_empty());
+}
+
+#[derive(Default)]
+struct QuotaRows {
+    limits: BTreeMap<QuoteTarget, i64>,
+    usage: BTreeMap<QuoteTarget, i64>,
+}
+
+#[async_trait::async_trait]
+impl QuoteStore for QuotaRows {
+    async fn limit(
+        &self,
+        target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.limits.get(&target).copied())
+    }
+
+    async fn usage(&self, target: QuoteTarget, _request: &QuoteRequest) -> Result<i64, Cause> {
+        Ok(self.usage.get(&target).copied().unwrap_or(0))
+    }
+}
+
+#[tokio::test]
+async fn add_team_checks_the_default_team_quote() {
+    let client = joining_client_with_members(
+        organization_permissions(
+            PROFILE,
+            &[
+                ("create-teams", "any"),
+                ("move-teams", "always"),
+                ("new-team-members", "members"),
+            ],
+        ),
+        vec![(JOINING_MEMBER, organization_membership(false))],
+    );
+    let writes = Arc::new(OrganizationWrites::default());
+    let quotes = Arc::new(QuoteChecker::new(Arc::new(QuotaRows {
+        limits: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 1)]),
+        usage: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 1)]),
+    })));
+    let router = add_team_router_quoted(
+        true,
+        Arc::clone(&client),
+        owner_team_store(),
+        Arc::new(Profiles::default()),
+        Arc::clone(&writes),
+        Some(quotes),
+    );
+    let response = send(
+        &router,
+        post_params("add-team-to-organization", Some(PROFILE), add_team_params()),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body(response).await;
+    assert_eq!(
+        error.get_kw("code").and_then(Value::as_keyword),
+        Some("max-quote-reached")
+    );
+    assert_eq!(
+        error.get_kw("target").and_then(Value::as_str),
+        Some("teams-per-profile")
+    );
+    assert!(writes.created.lock().expect("created").is_empty());
+    assert!(client.add_profile_calls.lock().expect("added").is_empty());
 }
 
 #[tokio::test]
