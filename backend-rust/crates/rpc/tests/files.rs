@@ -21,8 +21,9 @@ use rpc::commands::file_create::{
 use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileCopy,
     FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts,
-    FileMediaObjectRow, FileMediaStore, FileProjectRow, FileSharedRow, FileStore, LibraryRow,
-    ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, UploadSessionChunks, FILE_NAME_MAX,
+    FileLibraryRelation, FileMediaObjectRow, FileMediaStore, FileProjectRow, FileSharedRow,
+    FileStore, LibraryRow, ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome,
+    UploadSessionChunks, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{
     file_summary_cache_key, LibraryCommands, LibraryReferenceRow, LibraryStore, SummaryCache,
@@ -340,6 +341,8 @@ struct Files {
     library_usage: i64,
     has_libraries: bool,
     dependencies: Vec<Uuid>,
+    /// Per-file library edges used by the duplicate copy.
+    library_relations: BTreeMap<Uuid, Vec<FileLibraryRelation>>,
     file_teams: Vec<(Uuid, Uuid)>,
     empty_file_features: bool,
     shared_state: bool,
@@ -710,6 +713,7 @@ impl Files {
             library_usage: 0,
             has_libraries: false,
             dependencies: Vec::new(),
+            library_relations: BTreeMap::new(),
             file_teams: Vec::new(),
             empty_file_features: false,
             shared_state: false,
@@ -932,6 +936,17 @@ impl FileStore for Files {
             .get(&file_id)
             .cloned()
             .or_else(|| self.bundle.clone().filter(|row| row.id == file_id)))
+    }
+
+    async fn file_library_relations(
+        &self,
+        file_id: Uuid,
+    ) -> Result<Vec<FileLibraryRelation>, Cause> {
+        Ok(self
+            .library_relations
+            .get(&file_id)
+            .cloned()
+            .unwrap_or_default())
     }
 
     async fn file_object_thumbnails(
@@ -3060,6 +3075,77 @@ async fn duplicate_project_relinks_references_between_copied_files() {
         Some(copy_b.id),
         "a reference to the sibling file must follow the copy"
     );
+}
+
+#[tokio::test]
+async fn duplicate_project_remaps_library_relations() {
+    let mut files = Files::editor();
+    files.extra_bundles.insert(
+        FILE_A,
+        bundle_row_for(
+            FILE_A,
+            "Landing",
+            FileDataBackend::Db,
+            Some(blob_value(&cross_file_data(FILE_B))),
+        ),
+    );
+    files.extra_bundles.insert(
+        FILE_B,
+        bundle_row_for(
+            FILE_B,
+            "Library",
+            FileDataBackend::Db,
+            Some(blob_value(&Value::map([(
+                Value::kw("id"),
+                Value::Uuid(FILE_B),
+            )]))),
+        ),
+    );
+    files.library_relations.insert(
+        FILE_A,
+        vec![FileLibraryRelation {
+            library_file_id: FILE_B,
+            synced_at_ms: Some(NOW - 500),
+        }],
+    );
+    let mut projects = project_fixture();
+    projects.file_rows.push(ProjectFileRow {
+        id: FILE_B,
+        project_id: SOURCE_PROJECT,
+        team_id: TEAM,
+        name: "Library".to_owned(),
+        revn: 1,
+        vern: 1,
+        is_shared: true,
+        thumbnail_id: None,
+        created_at_ms: NOW - 2_000,
+        modified_at_ms: NOW - 1_000,
+    });
+    let router = app(files, projects.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-project",
+            Some(&cookie),
+            duplicate_project_params(None),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let calls = projects.duplicate_calls();
+    let copies = &calls[0].files;
+    assert_eq!(
+        copies[0].libraries,
+        vec![FileLibraryRelation {
+            library_file_id: copies[1].id,
+            synced_at_ms: Some(NOW - 500),
+        }],
+        "the library edge must point at the duplicated sibling"
+    );
+    assert!(copies[1].libraries.is_empty());
 }
 
 #[tokio::test]

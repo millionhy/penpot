@@ -219,11 +219,19 @@ pub struct DuplicatedMedia {
     pub thumbnail_id: Option<Uuid>,
 }
 
+/// One direct `file_library_rel` edge, with the optional
+/// `file_library_sync.synced_at` timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileLibraryRelation {
+    pub library_file_id: Uuid,
+    pub synced_at_ms: Option<i64>,
+}
+
 /// Everything `duplicate-file` inserts in one transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileCopy {
     pub id: Uuid,
-    /// The source file whose library relations are copied.
+    /// The source file id.
     pub source_id: Uuid,
     pub project_id: Uuid,
     pub name: String,
@@ -241,6 +249,8 @@ pub struct FileCopy {
     /// The encoded v4 main blob.
     pub data: Vec<u8>,
     pub media: Vec<DuplicatedMedia>,
+    /// Direct library edges, already remapped through the copy index.
+    pub libraries: Vec<FileLibraryRelation>,
     pub profile_id: Option<Uuid>,
     pub now_ms: i64,
 }
@@ -497,6 +507,25 @@ pub trait FileStore: Send + Sync {
     /// linked libraries.
     async fn file_library_ids(&self, _file_id: Uuid) -> Result<Vec<Uuid>, Cause> {
         Ok(Vec::new())
+    }
+
+    /// Direct library relations with their sync timestamps.
+    ///
+    /// The default derives edges from [`Self::file_library_ids`] and leaves
+    /// the sync timestamp unset, so fakes stay simple.
+    async fn file_library_relations(
+        &self,
+        file_id: Uuid,
+    ) -> Result<Vec<FileLibraryRelation>, Cause> {
+        Ok(self
+            .file_library_ids(file_id)
+            .await?
+            .into_iter()
+            .map(|library_file_id| FileLibraryRelation {
+                library_file_id,
+                synced_at_ms: None,
+            })
+            .collect())
     }
 
     /// Persist a read-time migration: `file.version`, `file.features`, the
@@ -1539,6 +1568,19 @@ pub(crate) async fn prepare_file_copy(
         });
     }
 
+    let libraries = store
+        .file_library_relations(file_id)
+        .await?
+        .into_iter()
+        .map(|relation| FileLibraryRelation {
+            library_file_id: index
+                .get(&relation.library_file_id)
+                .copied()
+                .unwrap_or(relation.library_file_id),
+            synced_at_ms: relation.synced_at_ms,
+        })
+        .collect();
+
     let data = copy_file_data(data, new_id, index);
     let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
         cause(
@@ -1563,6 +1605,7 @@ pub(crate) async fn prepare_file_copy(
         metadata: strip_storage_ref(&row.metadata),
         data: encoded,
         media,
+        libraries,
         profile_id,
         now_ms,
     })

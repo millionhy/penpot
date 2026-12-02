@@ -373,7 +373,7 @@
 | 阶段 B（M281） | **M281 ✅（2026-12-02）**：上传会话配额。`create-upload-session` 优先走配额引擎检查 `upload-sessions-per-profile`，无 checker 时回退固定上限；文件集成 154 条通过；记录见 `rewrite.md` §7.376。已知偏差：`quotes` flag 关闭时仍用固定配置，仅剩 `media-storage-bytes-per-team` 未接线 |
 | 阶段 B（M282） | **M282 ✅（2026-12-02）**：媒体存储配额。`upload-file-media-object` 检查 `media-storage-bytes-per-team`（`incr` 为原始字节数），`FileStore::file_team_id` 提供团队；文件集成 155 条通过；记录见 `rewrite.md` §7.377。15 个配额目标全部接线；已知偏差：组织初始化路径未接 |
 | 阶段 B（M283–M349） | **M283–M353 ✅（2026-12-02/03）**：组织默认团队配额、rlimit/climit、审计与 telemetry 补片、file-gc 三个补片、file schema 逐项移植、文件迁移 86/86、tokens DTCG 导入导出、库摘要 Redis 缓存、建团队邀请预检、建团队与邀请同事务、tokens-lib 普通 map 深校验、组织团队变更通知、Nitrate 团队回传、组织团队照片、binfile 上传会话消费、binfile 外部库解析、binfile v1 导入、导入时文件迁移、导入文件 schema 校验、迁移读取链接库、读取时迁移、读取时迁移写回、建文件团队特性回写等；逐条记录见 `rewrite.md` §7.378–§7.444 |
-| 阶段 B（M350–M364） | **M350–M364 ✅（2026-12-03）**：复制文件迁移与 data backend、storage 读时迁移、fragment 回包字段、统计/摘要/团队共享文件/页面读取的读时迁移、分享链接 fragment 迁移、缩略图 props、审计跳过清单、评论线程 `page-name`、命令级审计属性、评论审计属性、复制项目的共享 ID 索引；逐条记录见 `rewrite.md` §7.445–§7.459。下一个缺口：复制项目的库关系重映射 |
+| 阶段 B（M350–M365） | **M350–M365 ✅（2026-12-03）**：复制文件迁移与 data backend、storage 读时迁移、fragment 回包字段、统计/摘要/团队共享文件/页面读取的读时迁移、分享链接 fragment 迁移、缩略图 props、审计跳过清单、评论线程 `page-name`、命令级审计属性、评论审计属性、复制项目的共享 ID 索引与库关系重映射；逐条记录见 `rewrite.md` §7.445–§7.460。下一个缺口：`duplicate-file` 的 storage 分片、缩略图重建与审计/webhook |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

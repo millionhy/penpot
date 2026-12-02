@@ -25,8 +25,8 @@ use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
     ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCopy, FileDataBackend,
-    FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow,
-    FileProjectRow, FileSharedRow, FileStore, ObjectThumbnailRow, RenamedFile,
+    FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts, FileLibraryRelation,
+    FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore, ObjectThumbnailRow, RenamedFile,
     SetFileSharedOutcome, UploadSessionChunks,
 };
 use rpc::commands::projects::RoleFlags;
@@ -324,20 +324,21 @@ const SQL_INSERT_DUPLICATED_STORAGE: &str = "INSERT INTO file_data \
          to_timestamp($3::bigint::double precision / 1000.0), \
          to_timestamp($3::bigint::double precision / 1000.0))";
 
-const SQL_COPY_FILE_LIBRARY_REL: &str = "INSERT INTO file_library_rel \
-        (file_id, library_file_id) \
- SELECT $2, library_file_id FROM file_library_rel WHERE file_id = $1";
-
-const SQL_COPY_FILE_LIBRARY_SYNC: &str = "INSERT INTO file_library_sync \
-        (file_id, library_file_id, synced_at) \
- SELECT $2, flr.library_file_id, \
-        COALESCE(fls.synced_at, \
-                 to_timestamp($3::bigint::double precision / 1000.0)) \
+const SQL_FILE_LIBRARY_RELATIONS: &str = "SELECT flr.library_file_id, \
+        (extract(epoch FROM fls.synced_at) * 1000)::bigint AS synced_at_ms \
    FROM file_library_rel flr \
    LEFT JOIN file_library_sync fls \
      ON fls.file_id = flr.file_id \
     AND fls.library_file_id = flr.library_file_id \
   WHERE flr.file_id = $1 \
+  ORDER BY flr.library_file_id";
+
+const SQL_INSERT_DUPLICATED_LIBRARY: &str = "INSERT INTO file_library_rel \
+        (file_id, library_file_id) VALUES ($1, $2)";
+
+const SQL_INSERT_DUPLICATED_LIBRARY_SYNC: &str = "INSERT INTO file_library_sync \
+        (file_id, library_file_id, synced_at) VALUES ($1, $2, \
+        to_timestamp($3::bigint::double precision / 1000.0)) \
  ON CONFLICT (file_id, library_file_id) \
  DO UPDATE SET synced_at = EXCLUDED.synced_at";
 
@@ -646,19 +647,21 @@ pub(crate) async fn insert_file_copy(
             .await
             .map_err(db::map_sqlx)?;
     }
-    sqlx::query(SQL_COPY_FILE_LIBRARY_REL)
-        .bind(copy.source_id)
-        .bind(copy.id)
-        .execute(&mut **tx)
-        .await
-        .map_err(db::map_sqlx)?;
-    sqlx::query(SQL_COPY_FILE_LIBRARY_SYNC)
-        .bind(copy.source_id)
-        .bind(copy.id)
-        .bind(copy.now_ms)
-        .execute(&mut **tx)
-        .await
-        .map_err(db::map_sqlx)?;
+    for library in &copy.libraries {
+        sqlx::query(SQL_INSERT_DUPLICATED_LIBRARY)
+            .bind(copy.id)
+            .bind(library.library_file_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        sqlx::query(SQL_INSERT_DUPLICATED_LIBRARY_SYNC)
+            .bind(copy.id)
+            .bind(library.library_file_id)
+            .bind(library.synced_at_ms.unwrap_or(copy.now_ms))
+            .execute(&mut **tx)
+            .await
+            .map_err(db::map_sqlx)?;
+    }
     for media in &copy.media {
         sqlx::query(SQL_INSERT_DUPLICATED_MEDIA)
             .bind(media.id)
@@ -1043,6 +1046,27 @@ impl FileStore for PgFileStore {
     /// read-migration pass.
     async fn file_library_ids(&self, file_id: Uuid) -> Result<Vec<Uuid>, Cause> {
         rpc::commands::libraries::LibraryStore::library_dependencies(self, &[file_id]).await
+    }
+
+    /// Direct library edges with their sync timestamps, used by the file
+    /// copy so a duplicated project links its own copies.
+    async fn file_library_relations(
+        &self,
+        file_id: Uuid,
+    ) -> Result<Vec<FileLibraryRelation>, Cause> {
+        let rows = sqlx::query(SQL_FILE_LIBRARY_RELATIONS)
+            .bind(file_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(FileLibraryRelation {
+                    library_file_id: row.try_get("library_file_id").map_err(db::map_sqlx)?,
+                    synced_at_ms: row.try_get("synced_at_ms").map_err(db::map_sqlx)?,
+                })
+            })
+            .collect()
     }
 
     /// `bfc/get-file` mutates the file when it applies migrations. Clojure

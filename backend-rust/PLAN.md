@@ -2953,6 +2953,13 @@ M364 让 `duplicate-project` 共享一份复制索引：`prepare_file_copy`
 通过；fmt 与 clippy 通过。已知偏差：库关系行仍原样复制，未跑
 live PG。
 
+M365 让复制项目重映射库关系：`FileCopy` 带 `libraries`，
+`prepare_file_copy` 用同一张索引改 `library_file_id`；PG 改为按行插入
+`file_library_rel` 与 `file_library_sync`，`PgFileStore` 实现带
+`synced_at` 的关系查询。rpc files 新增 1 条两文件依赖用例，
+`duplicate_project` 6 条、files 174 条、rpc lib 357 条、pg lib 76 条
+通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -1793,6 +1793,7 @@ async fn duplicated_files_follow_the_storage_backend() {
             metadata: r#"{"generated-by":"rust"}"#.to_owned(),
             data,
             media: Vec::new(),
+            libraries: Vec::new(),
             profile_id: None,
             now_ms,
         })
