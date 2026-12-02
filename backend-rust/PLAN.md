@@ -2317,6 +2317,12 @@ x1/y1/x2/y2 都是安全数值，缺失同样报错；`check_point_at`、`check_
 既有断言改用新文案；rpc lib 362 条通过，fmt 与 clippy 通过。
 已知偏差：完整 malli `schema:data` 未逐项移植。
 
+M261 补网格/导出/动画数值：shape grid 的 `:size` 增加安全数值检查，
+margin/gutter/item-length 允许 nil 但要求安全数值；export `:scale`
+必须是正的安全数值；animation `:duration` 必须是安全整数。删除不再
+使用的 `check_optional_number`。rpc lib 362 条通过，fmt 与 clippy
+通过。已知偏差：完整 malli `schema:data` 未逐项移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

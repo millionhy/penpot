@@ -1041,6 +1041,31 @@ fn check_safe_number(label: &str, map: &transit::Map, key: &str, errors: &mut Ve
     }
 }
 
+fn check_optional_safe_number(
+    label: &str,
+    map: &transit::Map,
+    key: &str,
+    errors: &mut Vec<String>,
+) {
+    match map.get_kw(key) {
+        Some(value) if value.is_nil() || safe_number(value) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a safe number")),
+        None => {}
+    }
+}
+
+fn safe_int(value: &Value) -> bool {
+    matches!(value, Value::Integer(number) if number.unsigned_abs() <= 2_147_483_647)
+}
+
+fn check_safe_int(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !safe_int(value) {
+            errors.push(format!("{label} :{key} is not a safe integer"));
+        }
+    }
+}
+
 /// `::sm/non-negative-safe-number`: a safe number at or above zero.
 fn non_negative_safe_number(value: &Value) -> bool {
     let non_negative = match value {
@@ -1273,13 +1298,15 @@ fn check_grid(label: &str, value: &Value, errors: &mut Vec<String>) {
     }
     let square = grid.get_kw("type").and_then(Value::as_keyword) == Some("square");
     if square {
+        check_safe_number(&params_label, params, "size", errors);
         check_min(&params_label, params, "size", 0.01, errors);
         return;
     }
     check_one_of(&params_label, params, "type", &GRID_ALIGNMENTS, errors);
+    check_safe_number(&params_label, params, "size", errors);
     check_min(&params_label, params, "size", 1.0, errors);
     for key in ["margin", "item-length", "gutter"] {
-        check_optional_number(&params_label, params, key, errors);
+        check_optional_safe_number(&params_label, params, key, errors);
     }
 }
 
@@ -1307,8 +1334,8 @@ fn check_export(label: &str, value: &Value, errors: &mut Vec<String>) {
     check_closed(label, export, &["type", "scale", "suffix"], errors);
     check_one_of(label, export, "type", &EXPORT_TYPES, errors);
     match export.get_kw("scale") {
-        Some(scale) if positive_number(scale) => {}
-        Some(_) => errors.push(format!("{label} :scale is not a positive number")),
+        Some(scale) if positive_number(scale) && safe_number(scale) => {}
+        Some(_) => errors.push(format!("{label} :scale is not a positive safe number")),
         None => errors.push(format!("{label} has no :scale")),
     }
     if export.get_kw("suffix").and_then(Value::as_str).is_none() {
@@ -1374,10 +1401,9 @@ fn check_animation(label: &str, value: &Value, errors: &mut Vec<String>) {
     check_one_of(label, animation, "easing", &EASING_TYPES, errors);
     check_one_of(label, animation, "way", &WAY_TYPES, errors);
     check_one_of(label, animation, "direction", &DIRECTION_TYPES, errors);
-    match animation.get_kw("duration") {
-        Some(value) if value.as_i64().is_some() => {}
-        Some(_) => errors.push(format!("{label} :duration is not an integer")),
-        None => errors.push(format!("{label} has no :duration")),
+    check_safe_int(label, animation, "duration", errors);
+    if animation.get_kw("duration").is_none() {
+        errors.push(format!("{label} has no :duration"));
     }
     check_bool(label, animation, "offset-effect", errors);
     match animation
@@ -1437,15 +1463,6 @@ fn check_applied_tokens(label: &str, value: &Value, errors: &mut Vec<String>) {
             )),
             None => errors.push(format!("{label} :{name} is not a string")),
         }
-    }
-}
-
-fn check_optional_number(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
-    match map.get_kw(key) {
-        Some(value) if value.is_nil() => {}
-        Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-        Some(_) => errors.push(format!("{label} :{key} is not a number")),
-        None => {}
     }
 }
 
@@ -3427,7 +3444,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":exports[0] :scale is not a positive number")),
+                .any(|error| error.contains(":exports[0] :scale is not a positive safe number")),
             "{dump}"
         );
         assert!(
@@ -3445,7 +3462,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":animation :duration is not an integer")),
+                .any(|error| error.contains(":animation :duration is not a safe integer")),
             "{dump}"
         );
     }
