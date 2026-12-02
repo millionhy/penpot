@@ -199,15 +199,15 @@ pub enum QuoteCheck {
 }
 
 /// Runs `generic-check!` against a [`QuoteStore`].
-pub struct QuoteChecker<S: QuoteStore> {
-    store: Arc<S>,
+pub struct QuoteChecker {
+    store: Arc<dyn QuoteStore>,
     soft: bool,
     limits: Vec<(QuoteTarget, i64)>,
 }
 
-impl<S: QuoteStore> QuoteChecker<S> {
+impl QuoteChecker {
     #[must_use]
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new(store: Arc<dyn QuoteStore>) -> Self {
         Self {
             store,
             soft: false,
@@ -353,7 +353,7 @@ mod tests {
         let store = Arc::new(FakeStore::default());
         *store.limit.lock().unwrap() = Some(3);
         *store.usage.lock().unwrap() = 2;
-        let checker = QuoteChecker::new(store);
+        let checker = QuoteChecker::new(store.clone());
         let request = QuoteRequest::new(profile());
 
         assert_eq!(
@@ -364,7 +364,7 @@ mod tests {
             QuoteCheck::Passed
         );
 
-        *checker.store.usage.lock().unwrap() = 3;
+        *store.usage.lock().unwrap() = 3;
         let cause = checker
             .check(QuoteTarget::TeamsPerProfile, &request)
             .await

@@ -1167,6 +1167,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   profile/team/project/file 取 `usage_quote` 最大值，缺行回退配置值，
   `soft-quotes` 只告警；`pg::PgQuoteStore` 复述四组限额语句与各目标
   计数 SQL。rpc lib 374 条通过。
+- M274 已有：配额接线。`create-project`、`create-file` 与
+  `create-access-token` 在 `quotes` flag 下分别检查
+  `projects-per-team`、`files-per-project`、`access-tokens-per-profile`；
+  超限回 400 `max-quote-reached`。projects 集成 21 条通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

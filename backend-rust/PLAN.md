@@ -2391,6 +2391,14 @@ M273 补用量配额引擎：新增 `rpc::quotes`，覆盖 `app.rpc.quotes` 的
 374 条通过，fmt 与 clippy 通过。已知偏差：尚未接入命令，管理员的
 超限邮件未发送。
 
+M274 补配额接线：`QuoteChecker` 改持 `Arc<dyn QuoteStore>`；
+`create-project`、`create-file` 与 `create-access-token` 在
+`quotes` flag 下分别检查 `projects-per-team`、`files-per-project` 与
+`access-tokens-per-profile`，回退值取自 `PENPOT_QUOTES_*`，
+`soft-quotes` 只告警。projects 集成新增两条（超限 400 且不写库、
+未超限正常创建），21 条通过；rpc lib 374 条；fmt 与 clippy 通过。
+已知偏差：其余 12 个目标未接线；检查与写入不在同一事务。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

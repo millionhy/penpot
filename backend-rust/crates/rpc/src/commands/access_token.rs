@@ -9,8 +9,8 @@
 //! `type` is `nil` for a personal token and `"mcp"` for the single MCP key
 //! per profile. MCP keys use `urn:penpot:mcp-token` as the issuer and keep
 //! their clear token in list responses; personal tokens hide it after
-//! creation. The `quotes-access-tokens-per-profile` check stays unported,
-//! like the other Rust slices that skip `app.rpc.quotes`.
+//! creation. The `access-tokens-per-profile` quote runs when
+//! [`AccessTokenCommands`] is given a checker.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::auth::Clock;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -84,6 +85,7 @@ pub trait AccessTokenSettingsStore: Send + Sync {
 pub struct AccessTokenCommands {
     store: Arc<dyn AccessTokenSettingsStore>,
     token: session::Token,
+    quotes: Option<Arc<QuoteChecker>>,
     clock: Clock,
 }
 
@@ -95,8 +97,16 @@ impl AccessTokenCommands {
         Self {
             store,
             token: token.without_header(),
+            quotes: None,
             clock: Arc::new(session::now_ms),
         }
+    }
+
+    /// Wire the `access-tokens-per-profile` quote check.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
+        self
     }
 
     /// Replace the clock. Tests use this to pin `created_at` and `iat`.
@@ -118,9 +128,16 @@ impl AccessTokenCommands {
         let store = Arc::clone(&self.store);
         let token = self.token.clone();
         let clock = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-access-token", move |ctx| {
-                create_access_token(Arc::clone(&store), token.clone(), Arc::clone(&clock), ctx)
+                create_access_token(
+                    Arc::clone(&store),
+                    token.clone(),
+                    Arc::clone(&clock),
+                    quotes.clone(),
+                    ctx,
+                )
             })
             .params(ParamSchema::new([
                 ParamSpec::required("name", ParamKind::Str),
@@ -167,6 +184,7 @@ fn create_access_token(
     store: Arc<dyn AccessTokenSettingsStore>,
     token: session::Token,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -174,6 +192,14 @@ fn create_access_token(
         let name = required_name(&ctx)?;
         let expiration = optional_duration(&ctx)?;
         let token_type = optional_type(&ctx)?;
+        if let Some(quotes) = quotes {
+            quotes
+                .check(
+                    QuoteTarget::AccessTokensPerProfile,
+                    &QuoteRequest::new(profile_id),
+                )
+                .await?;
+        }
         let now = (clock)();
 
         let id = Uuid::new_v4();

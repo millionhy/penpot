@@ -8,8 +8,9 @@
 //! it directly. A denied call answers `not-found/object-not-found`, never 403.
 //!
 //! Not ported: the organization-owner (Nitrate) fallback, the
-//! `projects-per-team` quote, the `delete-object` webhook/audit events, and
-//! the subscription-based deletion tiers. `delete-project` therefore uses the
+//! `delete-object` webhook/audit events, and the subscription-based deletion
+//! tiers. The `projects-per-team` quote runs when [`ProjectCommands`] is
+//! given a checker. `delete-project` therefore uses the
 //! configured `deletion-delay` (7 days by default), which is what
 //! `app.features.logical-deletion/get-deletion-delay` falls back to when the
 //! `subscriptions` flag is off.
@@ -30,6 +31,7 @@ use crate::auth::Clock;
 use crate::commands::dashboard::{project_map, ProjectRow};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -204,6 +206,9 @@ pub struct ProjectCommands {
     blob_store: Option<Arc<dyn FileBlobStore>>,
     /// Global enabled features, used by `move-project` compatibility checks.
     enabled_features: BTreeSet<String>,
+    /// `quotes/check!` for `projects-per-team`; `None` keeps the old
+    /// behaviour when the `quotes` flag is off.
+    quotes: Option<Arc<QuoteChecker>>,
     clock: Clock,
 }
 
@@ -217,8 +222,16 @@ impl ProjectCommands {
             file_store: None,
             blob_store: None,
             enabled_features: BTreeSet::new(),
+            quotes: None,
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Wire the `projects-per-team` quote check.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
+        self
     }
 
     /// Wire the stores `duplicate-project` needs to read and encode files.
@@ -251,9 +264,10 @@ impl ProjectCommands {
     pub fn register(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let clock = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-project", move |ctx| {
-                create_project(Arc::clone(&store), Arc::clone(&clock), ctx)
+                create_project(Arc::clone(&store), Arc::clone(&clock), quotes.clone(), ctx)
             })
             .params(ParamSchema::new([
                 ParamSpec::required("team-id", ParamKind::Uuid),
@@ -385,6 +399,7 @@ fn system_now_ms() -> i64 {
 fn create_project(
     store: Arc<dyn ProjectStore>,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -394,6 +409,14 @@ fn create_project(
         match store.team_permissions(profile_id, team_id).await? {
             Some(flags) if flags.edits() => {}
             Some(_) | None => return Err(not_found()),
+        }
+        if let Some(quotes) = quotes {
+            quotes
+                .check(
+                    QuoteTarget::ProjectsPerTeam,
+                    &QuoteRequest::new(profile_id).with_team(team_id),
+                )
+                .await?;
         }
         let row = store
             .create_project(profile_id, team_id, &name, clock())

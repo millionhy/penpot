@@ -37,9 +37,9 @@ use pg::{
     PgBinfileImportStore, PgCommentStore, PgDashboardStore, PgDemoProfiles, PgEmailChangeStore,
     PgErrorReportStore, PgFeedbackMailQueue, PgFileCreateStore, PgFileStore, PgFileUpdateStore,
     PgFontStore, PgInvitationStore, PgNitrateProfiles, PgPluginRegistryStore,
-    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgRecoveryStore, PgRegistrationStore,
-    PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository, PgTeamStore,
-    PgVerifyTokenStore, PgWebhookEvents, PgWebhookSettingsStore,
+    PgProfileSettingsStore, PgProfileStore, PgProjectStore, PgQuoteStore, PgRecoveryStore,
+    PgRegistrationStore, PgSessionCreator, PgSessionRevoker, PgSessionStore, PgStorageRepository,
+    PgTeamStore, PgVerifyTokenStore, PgWebhookEvents, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
 use rpc::commands::audit::AuditCommands;
@@ -84,6 +84,7 @@ use rpc::commands::verify_token::VerifyTokenCommands;
 use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
 use rpc::file_update::{AutoSnapshotPolicy, FileDataWriter};
+use rpc::quotes::{QuoteChecker, QuoteStore, QuoteTarget};
 use rpc::{
     build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult,
     ConcurrencyLimiter, Options, Registry, TokenResolver,
@@ -215,8 +216,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let projects = project_store(&database);
     let deletion_delay = deletion_delay(&config);
     let bus = ws_runtime::notifications_bus(&config).await;
+    let quotes = quote_checker(&config, &database);
     ProjectCommands::new(Arc::clone(&projects), config.tenant(), deletion_delay)
         .with_enabled_features(config::enabled_features(flags))
+        .with_quotes(quotes.clone())
         .with_file_store(
             Arc::new(PgFileStore::new(database.clone())),
             Some(Arc::clone(&blob_store)),
@@ -227,6 +230,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Arc::clone(&projects),
         config::enabled_features(flags),
     )
+    .with_quotes(quotes.clone())
     .register(&mut registry);
     register_team_commands(
         &mut registry,
@@ -273,7 +277,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     register_profile_commands(&mut registry, &database, &config, profile_media, &cookie);
     register_email_change_commands(&mut registry, &database, &config, token.clone());
-    register_access_token_commands(&mut registry, &database, token.clone());
+    register_access_token_commands(&mut registry, &database, token.clone(), quotes.clone());
     register_comment_commands(&mut registry, &database);
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
@@ -835,11 +839,34 @@ fn email_change_options(config: &Config) -> EmailChangeOptions {
     }
 }
 
-fn register_access_token_commands(registry: &mut Registry, database: &Database, token: Token) {
+/// Build the checkpoint used by the three wired commands when the
+/// `quotes` flag is on. Limits come from `PENPOT_QUOTES_*`; the store
+/// reads `usage_quote` rows per scope.
+fn quote_checker(config: &Config, database: &Database) -> Option<Arc<QuoteChecker>> {
+    if !config.flags().contains("quotes") {
+        return None;
+    }
+    let store: Arc<dyn QuoteStore> = Arc::new(PgQuoteStore::new(database.clone()));
+    let mut checker = QuoteChecker::new(store).with_soft(config.flags().contains("soft-quotes"));
+    for target in QuoteTarget::ALL {
+        if let Some(limit) = config.i64(&format!("quotes-{}", target.as_str())) {
+            checker = checker.with_limit(target, limit);
+        }
+    }
+    Some(Arc::new(checker))
+}
+
+fn register_access_token_commands(
+    registry: &mut Registry,
+    database: &Database,
+    token: Token,
+    quotes: Option<Arc<QuoteChecker>>,
+) {
     AccessTokenCommands::new(
         Arc::new(PgAccessTokenSettingsStore::new(database.clone())),
         token,
     )
+    .with_quotes(quotes)
     .register(registry);
 }
 

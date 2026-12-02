@@ -5,9 +5,10 @@
 //! page data and lets the store insert the file, its main `file_data` blob
 //! and the owner relation in one transaction.
 //!
-//! The team feature update, the `files-per-project` quote, migrations, the
-//! audit event and the webhook stay out of this slice; see `rewrite.md`
-//! section 7.188.
+//! The team feature update, migrations, the audit event and the webhook stay
+//! out of this slice; see `rewrite.md` section 7.188. The
+//! `files-per-project` quote runs when [`CreateFileCommands`] is given a
+//! checker.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::commands::files::check_client_features;
 use crate::commands::projects::ProjectStore;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -159,6 +161,7 @@ pub struct CreateFileCommands {
     pub store: Arc<dyn FileCreateStore>,
     pub projects: Arc<dyn ProjectStore>,
     enabled_features: BTreeSet<String>,
+    quotes: Option<Arc<QuoteChecker>>,
     clock: Clock,
 }
 
@@ -173,8 +176,16 @@ impl CreateFileCommands {
             store,
             projects,
             enabled_features,
+            quotes: None,
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Wire the `files-per-project` quote check.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
+        self
     }
 
     #[must_use]
@@ -188,6 +199,7 @@ impl CreateFileCommands {
         let projects = Arc::clone(&self.projects);
         let enabled = self.enabled_features.clone();
         let clock = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-file", move |ctx| {
                 create_file(
@@ -195,6 +207,7 @@ impl CreateFileCommands {
                     Arc::clone(&projects),
                     enabled.clone(),
                     Arc::clone(&clock),
+                    quotes.clone(),
                     ctx,
                 )
             })
@@ -213,6 +226,7 @@ fn create_file(
     projects: Arc<dyn ProjectStore>,
     enabled_features: BTreeSet<String>,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -234,6 +248,16 @@ fn create_file(
         let Some(team_id) = projects.project_team(project_id).await? else {
             return Err(not_found());
         };
+        if let Some(quotes) = quotes {
+            quotes
+                .check(
+                    QuoteTarget::FilesPerProject,
+                    &QuoteRequest::new(profile_id)
+                        .with_team(team_id)
+                        .with_project(project_id),
+                )
+                .await?;
+        }
         let team_features = store.team_features(team_id).await?;
         let mut features = config::team_enabled_from(&enabled_features, &team_features);
         check_client_features(&features, ctx.param("features"))?;

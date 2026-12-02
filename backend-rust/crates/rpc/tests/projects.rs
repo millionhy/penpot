@@ -17,6 +17,7 @@ use rpc::commands::projects::{
     RoleFlags,
 };
 use rpc::errors::Cause;
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
@@ -330,6 +331,10 @@ fn profile() -> AuthProfile {
 }
 
 fn app(store: Store) -> Router {
+    app_with_quotes(store, None)
+}
+
+fn app_with_quotes(store: Store, quotes: Option<Arc<QuoteChecker>>) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -345,6 +350,7 @@ fn app(store: Store) -> Router {
     let store: Arc<dyn ProjectStore> = Arc::new(store);
     ProjectCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
         .with_clock(Arc::new(|| NOW))
+        .with_quotes(quotes)
         .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -487,6 +493,82 @@ async fn create_project_trims_the_name_and_answers_the_project_row() {
             now_ms: NOW,
         }]
     );
+}
+
+struct Quotes {
+    limit: Option<i64>,
+    usage: i64,
+}
+
+#[async_trait::async_trait]
+impl QuoteStore for Quotes {
+    async fn limit(
+        &self,
+        _target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.limit)
+    }
+
+    async fn usage(&self, _target: QuoteTarget, _request: &QuoteRequest) -> Result<i64, Cause> {
+        Ok(self.usage)
+    }
+}
+
+#[tokio::test]
+async fn create_project_rejects_when_the_team_quote_is_reached() {
+    let store = Store::editor();
+    let checker = Arc::new(QuoteChecker::new(Arc::new(Quotes {
+        limit: Some(2),
+        usage: 2,
+    })));
+    let router = app_with_quotes(store.clone(), Some(checker));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-project",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("name"), Value::str("Landing")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("projects-per-team")
+    );
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_project_passes_under_the_team_quote() {
+    let store = Store::editor();
+    let checker = Arc::new(QuoteChecker::new(Arc::new(Quotes {
+        limit: Some(3),
+        usage: 2,
+    })));
+    let router = app_with_quotes(store.clone(), Some(checker));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-project",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("name"), Value::str("Landing")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(store.calls().len(), 1);
 }
 
 #[tokio::test]
