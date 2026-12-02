@@ -1249,6 +1249,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `create-comment` 把整行结果挂到 `with_props`，审计与 webhook 合并
   后写入；rpc comments 14 条通过；fmt 与 clippy 通过。已知偏差：
   未单测审计行。
+- M364 已有：复制项目共享索引。`prepare_file_copy` 接收一张
+  `index`，`duplicate-project` 先为全部文件预分配 id；跨文件引用
+  随索引改指副本。rpc files 新增 1 条、files 173 条与 rpc lib 357
+  条通过；fmt 与 clippy 通过。已知偏差：库关系行仍原样复制。
 - M359 已有：缩略图 props 持久化。`create-file-thumbnail` 接受可选
   `props`，缺省为空 map；PG 用 verbose transit 写
   `file_thumbnail.props`，不再固定 `{}`。rpc files 新增 1 条、缩略图

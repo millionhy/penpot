@@ -326,6 +326,8 @@ struct Files {
     file_alive: bool,
     info: Option<Uuid>,
     bundle: Option<FileBundleRow>,
+    /// Bundles keyed by file id, used by multi-file copies.
+    extra_bundles: BTreeMap<Uuid, FileBundleRow>,
     object_thumbnails: BTreeMap<String, Uuid>,
     object_thumbnail_tags: BTreeMap<String, String>,
     media_objects: BTreeMap<Uuid, FileMediaObjectRow>,
@@ -695,6 +697,7 @@ impl Files {
             file_alive: true,
             info: Some(FILE_A),
             bundle: None,
+            extra_bundles: BTreeMap::new(),
             object_thumbnails: BTreeMap::new(),
             object_thumbnail_tags: BTreeMap::new(),
             media_objects: BTreeMap::new(),
@@ -924,7 +927,11 @@ impl FileStore for Files {
     }
 
     async fn file_bundle(&self, file_id: Uuid) -> Result<Option<FileBundleRow>, Cause> {
-        Ok(self.bundle.clone().filter(|row| row.id == file_id))
+        Ok(self
+            .extra_bundles
+            .get(&file_id)
+            .cloned()
+            .or_else(|| self.bundle.clone().filter(|row| row.id == file_id)))
     }
 
     async fn file_object_thumbnails(
@@ -2977,6 +2984,85 @@ async fn duplicate_project_copies_every_file_and_keeps_shared() {
 }
 
 #[tokio::test]
+async fn duplicate_project_relinks_references_between_copied_files() {
+    let mut files = Files::editor();
+    files.extra_bundles.insert(
+        FILE_A,
+        bundle_row_for(
+            FILE_A,
+            "Landing",
+            FileDataBackend::Db,
+            Some(blob_value(&cross_file_data(FILE_B))),
+        ),
+    );
+    files.extra_bundles.insert(
+        FILE_B,
+        bundle_row_for(
+            FILE_B,
+            "Library",
+            FileDataBackend::Db,
+            Some(blob_value(&Value::map([(
+                Value::kw("id"),
+                Value::Uuid(FILE_B),
+            )]))),
+        ),
+    );
+    let mut projects = project_fixture();
+    projects.file_rows.push(ProjectFileRow {
+        id: FILE_B,
+        project_id: SOURCE_PROJECT,
+        team_id: TEAM,
+        name: "Library".to_owned(),
+        revn: 1,
+        vern: 1,
+        is_shared: true,
+        thumbnail_id: None,
+        created_at_ms: NOW - 2_000,
+        modified_at_ms: NOW - 1_000,
+    });
+    let router = app(files, projects.clone());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-project",
+            Some(&cookie),
+            duplicate_project_params(None),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let calls = projects.duplicate_calls();
+    assert_eq!(calls.len(), 1);
+    let copies = &calls[0].files;
+    assert_eq!(copies.len(), 2);
+    let copy_a = &copies[0];
+    let copy_b = &copies[1];
+    assert_ne!(copy_a.id, FILE_A);
+    assert_ne!(copy_b.id, FILE_B);
+
+    let data = fdata::decode(&copy_a.data, &fdata::Limits::default()).expect("copied blob");
+    assert_eq!(data.get_kw("id").and_then(Value::as_uuid), Some(copy_a.id));
+    let page = data
+        .get_kw("pages-index")
+        .and_then(Value::as_map)
+        .and_then(|pages| pages.values().next())
+        .expect("page");
+    let object = page
+        .get_kw("objects")
+        .and_then(Value::as_map)
+        .and_then(|objects| objects.values().next())
+        .expect("shape");
+    assert_eq!(
+        object.get_kw("component-file").and_then(Value::as_uuid),
+        Some(copy_b.id),
+        "a reference to the sibling file must follow the copy"
+    );
+}
+
+#[tokio::test]
 async fn duplicate_project_defaults_to_the_source_name() {
     let mut files = Files::editor();
     files.bundle = Some(bundle_row(
@@ -3309,6 +3395,30 @@ fn wrap_v1(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+fn cross_file_data(component_file: Uuid) -> Value {
+    let page_id = Uuid::from_u128(321);
+    let shape_id = Uuid::from_u128(322);
+    Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page_id),
+                Value::map([(
+                    Value::kw("objects"),
+                    Value::map([(
+                        Value::Uuid(shape_id),
+                        Value::map([
+                            (Value::kw("type"), Value::kw("rect")),
+                            (Value::kw("component-file"), Value::Uuid(component_file)),
+                        ]),
+                    )]),
+                )]),
+            )]),
+        ),
+    ])
+}
+
 fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow {
     FileBundleRow {
         id: FILE_A,
@@ -3336,6 +3446,18 @@ fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow 
         data,
         storage_ref_id: None,
     }
+}
+
+fn bundle_row_for(
+    id: Uuid,
+    name: &str,
+    backend: FileDataBackend,
+    data: Option<Vec<u8>>,
+) -> FileBundleRow {
+    let mut row = bundle_row(backend, data);
+    row.id = id;
+    name.clone_into(&mut row.name);
+    row
 }
 
 fn get_file_params() -> Value {

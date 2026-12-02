@@ -1445,6 +1445,7 @@ fn duplicate_file(
             Some(_) | None => return Err(not_found()),
         }
 
+        let mut index = BTreeMap::new();
         let copy = prepare_file_copy(
             store.as_ref(),
             blob_store.as_deref(),
@@ -1453,6 +1454,7 @@ fn duplicate_file(
             true,
             Some(profile_id),
             clock(),
+            &mut index,
         )
         .await?;
         let summary = Value::map([
@@ -1474,6 +1476,11 @@ fn duplicate_file(
 /// `duplicate-project`; both callers run it before the write transaction, and
 /// the store sets the target `project_id` again for a project copy. The copy
 /// starts in the source project.
+///
+/// `index` maps every source id to its copy id. `duplicate-project` seeds it
+/// with all of the project's file ids so cross-file references resolve to the
+/// duplicated files instead of the originals; `duplicate-file` passes an empty
+/// map.
 pub(crate) async fn prepare_file_copy(
     store: &dyn FileStore,
     blob_store: Option<&dyn FileBlobStore>,
@@ -1482,6 +1489,7 @@ pub(crate) async fn prepare_file_copy(
     reset_shared: bool,
     profile_id: Option<Uuid>,
     now_ms: i64,
+    index: &mut BTreeMap<Uuid, Uuid>,
 ) -> Result<FileCopy, Cause> {
     let file_id = row.id;
     let mut data = decode_realized_file(store, blob_store, &row).await?;
@@ -1514,14 +1522,13 @@ pub(crate) async fn prepare_file_copy(
 
     let media_ids: Vec<Uuid> = collect_used_media(&data).into_iter().collect();
     let media_rows = store.file_media_objects(&media_ids).await?;
-    let mut index: BTreeMap<Uuid, Uuid> = BTreeMap::new();
-    index.insert(file_id, Uuid::new_v4());
+    let new_id = *index.entry(file_id).or_insert_with(Uuid::new_v4);
     let mut media = Vec::with_capacity(media_rows.len());
     for media_row in media_rows {
-        let new_id = Uuid::new_v4();
-        index.insert(media_row.id, new_id);
+        let new_media_id = Uuid::new_v4();
+        index.insert(media_row.id, new_media_id);
         media.push(DuplicatedMedia {
-            id: new_id,
+            id: new_media_id,
             name: media_row.name,
             width: media_row.width,
             height: media_row.height,
@@ -1532,8 +1539,7 @@ pub(crate) async fn prepare_file_copy(
         });
     }
 
-    let new_id = index[&file_id];
-    let data = copy_file_data(data, new_id, &index);
+    let data = copy_file_data(data, new_id, index);
     let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
         cause(
             "internal",

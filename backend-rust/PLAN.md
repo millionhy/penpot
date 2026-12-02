@@ -2946,6 +2946,13 @@ M363 补评论审计属性：`create-comment-thread` 与 `create-comment`
 用 `with_props` 把整行结果挂到结果上，审计与 webhook 据此合并；
 rpc comments 14 条通过；fmt 与 clippy 通过。已知偏差：未单测审计行。
 
+M364 让 `duplicate-project` 共享一份复制索引：`prepare_file_copy`
+接收 `index`，`duplicate-project` 先给项目内全部文件预分配新 id；
+文件 A 指向文件 B 的引用随索引改指副本。rpc files 新增 1 条跨文件
+引用用例，`duplicate_project` 5 条、files 173 条、rpc lib 357 条
+通过；fmt 与 clippy 通过。已知偏差：库关系行仍原样复制，未跑
+live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

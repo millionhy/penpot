@@ -18,7 +18,7 @@
 //! `get-all-projects` (`sql:all-projects`) is also here: the file menu asks
 //! for the editable projects across every team before it offers move targets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -553,8 +553,13 @@ fn duplicate_project(
         }
 
         let now_ms = clock();
+        let rows = store.project_files(project_id).await?;
+        // One shared index per project copy: a reference from one file to
+        // another must point at the duplicated sibling, not the original.
+        let mut index: BTreeMap<Uuid, Uuid> =
+            rows.iter().map(|row| (row.id, Uuid::new_v4())).collect();
         let mut copies = Vec::new();
-        for row in store.project_files(project_id).await? {
+        for row in rows {
             let Some(bundle) = files.file_bundle(row.id).await? else {
                 return Err(not_found());
             };
@@ -567,6 +572,7 @@ fn duplicate_project(
                     false,
                     Some(profile_id),
                     now_ms,
+                    &mut index,
                 )
                 .await?,
             );
