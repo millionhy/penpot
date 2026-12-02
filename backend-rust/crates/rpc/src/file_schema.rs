@@ -443,6 +443,7 @@ fn check_page_fields(id: Uuid, page: &Map, errors: &mut Vec<String>) {
     check_page_flows(id, page.get_kw("flows"), errors);
     check_page_guides(id, page.get_kw("guides"), errors);
     check_comment_thread_positions(id, page.get_kw("comment-thread-positions"), errors);
+    check_default_grids(id, page.get_kw("default-grids"), errors);
 }
 
 /// `ctp/schema:flows`.
@@ -556,6 +557,40 @@ fn check_comment_thread_positions(id: Uuid, value: Option<&Value>, errors: &mut 
             None => errors.push(format!(
                 "page {id} :comment-thread-positions entry has no :position"
             )),
+        }
+    }
+}
+
+/// `ctg/schema:default-grids`: the per-page square, row and column defaults.
+fn check_default_grids(id: Uuid, value: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(grids) = value.as_map() else {
+        errors.push(format!("page {id} :default-grids is not a map"));
+        return;
+    };
+    for key in ["square", "row", "column"] {
+        let Some(params) = grids.get_kw(key) else {
+            continue;
+        };
+        let label = format!("page {id} :default-grids :{key}");
+        let Some(params) = params.as_map() else {
+            errors.push(format!("{label} is not a map"));
+            continue;
+        };
+        match params.get_kw("color") {
+            Some(color) => check_grid_color(&format!("{label} :color"), color, errors),
+            None => errors.push(format!("{label} has no :color")),
+        }
+        if key == "square" {
+            check_min(&label, params, "size", 0.01, errors);
+        } else {
+            check_one_of(&label, params, "type", &GRID_ALIGNMENTS, errors);
+            check_min(&label, params, "size", 1.0, errors);
+            for key in ["margin", "item-length", "gutter"] {
+                check_optional_number(&label, params, key, errors);
+            }
         }
     }
 }
@@ -4239,6 +4274,94 @@ mod tests {
         );
         let errors = validate_file_data(&data);
         for needle in [":path is not a string", ":modified-at is not an instant"] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_grids_are_checked() {
+        let page = Uuid::from_u128(1);
+        let color = || {
+            Value::map([
+                (Value::kw("color"), Value::str("#ffffff")),
+                (Value::kw("opacity"), Value::Double(0.4)),
+            ])
+        };
+
+        let good = page_with_attrs(vec![(
+            "default-grids",
+            Value::map([
+                (
+                    Value::kw("square"),
+                    Value::map([
+                        (Value::kw("size"), Value::Integer(16)),
+                        (Value::kw("color"), color()),
+                    ]),
+                ),
+                (
+                    Value::kw("row"),
+                    Value::map([
+                        (Value::kw("type"), Value::kw("stretch")),
+                        (Value::kw("size"), Value::Integer(12)),
+                        (Value::kw("gutter"), Value::Integer(8)),
+                        (Value::kw("color"), color()),
+                    ]),
+                ),
+            ]),
+        )]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), good)]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains(":default-grids")),
+            "{errors:?}"
+        );
+
+        let bad = page_with_attrs(vec![(
+            "default-grids",
+            Value::map([
+                (
+                    Value::kw("square"),
+                    Value::map([
+                        (Value::kw("size"), Value::Integer(0)),
+                        (
+                            Value::kw("color"),
+                            Value::map([(Value::kw("color"), Value::str("#fff"))]),
+                        ),
+                    ]),
+                ),
+                (
+                    Value::kw("column"),
+                    Value::map([
+                        (Value::kw("type"), Value::kw("bogus")),
+                        (Value::kw("size"), Value::Double(0.5)),
+                        (Value::kw("gutter"), Value::str("big")),
+                        (Value::kw("color"), color()),
+                    ]),
+                ),
+            ]),
+        )]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), bad)]),
+        );
+        let errors = validate_file_data(&data);
+        for needle in [
+            ":default-grids :square :size is below 0.01",
+            ":default-grids :square :color has no :opacity",
+            ":default-grids :column :type has unknown value :bogus",
+            ":default-grids :column :size is below 1",
+            ":default-grids :column :gutter is not a number",
+        ] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
                 "missing {needle}: {errors:?}"
