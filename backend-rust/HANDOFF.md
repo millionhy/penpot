@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.314 为 M219（file-gc 已删组件清理）；§7.313 为 M218（其余迁移外部库引用）；§7.312 为 M217（迁移外部库引用）；§7.311 为 M216（外部库组件解析） |
+| 最新记录 | §7.315 为 M220（file-gc 指针页 realize）；§7.314 为 M219（file-gc 已删组件清理）；§7.313 为 M218（其余迁移外部库引用）；§7.312 为 M217（迁移外部库引用） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M215 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -306,6 +306,8 @@
 | 阶段 B（M218） | **M218 ✅（2026-12-02）**：其余迁移外部库引用。`0009` 的文本比对、`0019` 的近邻交换槽、`0020`/`0022` 的组件 id 同步都改走 `find_ref_shape_in`，`legacy-47` 保持参考实现的克隆兼容写法。`file_migrations` 106 条、pg 单测 59 条、rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.313。已知偏差：`legacy-47` 只看本文件、库无弱引用缓存 |
 
 | 阶段 B（M219） | **M219 ✅（2026-12-02）**：`file-gc` 清理已删组件。`prune_deleted_components` 找出 `:deleted true` 的组件，当前文件与把本文件当库的活文件都按 `component-id`/`component-file` 判引用；未被引用的从 `components` 删除并保留 map 变体，`db`/`legacy-db` 写回重编码的 blob。含 pointer 页或消费方不可读时跳过。`file_gc` 15 条、pg 库 65 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.314。已知偏差：`storage` 后端未回写、pointer 页尚未 realize |
+
+| 阶段 B（M220） | **M220 ✅（2026-12-02）**：`file-gc` 指针页 realize。`SQL_FILE_FRAGMENT` 读本文件活 fragment，`realize_file_pointers` 收集顶层与 `pages-index` 的 pointer id 后逐个解码（`storage` 行走 blob reader），`apply_resolved_pointers` 原位替换并保留 map 变体与键顺序；展开后的数据随组件清理写回 `db`/`legacy-db`。`file_gc` 17 条、pg 库 67 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.315。已知偏差：`storage` 后端的 realize 结果不写回 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

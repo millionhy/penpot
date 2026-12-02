@@ -2017,6 +2017,14 @@ M219 补 `file-gc` 的已删组件清理：`prune_deleted_components` 收集
 pointer 页或消费方不可读时跳过，避免误删。`file_gc` 15 条、pg 库
 65 条、fmt 与 clippy 通过。已知偏差：`storage` 后端未回写；
 pointer 页的 realize 下一步补。
+M220 补 `file-gc` 的指针页 realize：`SQL_FILE_FRAGMENT` 读本文件的
+活 fragment，`realize_file_pointers` 收集顶层与 `pages-index` 的
+pointer id 后逐个解码（`storage` 行走 blob reader），
+`apply_resolved_pointers` 原位替换并保留 map 变体与键顺序；展开后的
+`db`/`legacy-db` 数据随组件清理一起写回，媒体引用、frame 缩略图 id
+与组件引用判定因此能看到指针页里的图形。`file_gc` 17 条、pg 库
+67 条、fmt 与 clippy 通过。已知偏差：`storage` 后端的 realize 结果
+不写回，只在本次 GC 的内存视图里生效。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

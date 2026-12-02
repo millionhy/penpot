@@ -909,6 +909,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   pointer 页或消费方不可读时跳过。`file_gc` 15 条、pg 库 65 条、
   fmt 与 clippy 通过。已知偏差：`storage` 后端未回写、pointer 页
   尚未 realize。
+- M220 已有：`file-gc` 指针页 realize。`SQL_FILE_FRAGMENT` 读本文件
+  的活 fragment，`realize_file_pointers` 收集顶层与 `pages-index` 的
+  pointer id 后逐个解码（`storage` 行走 blob reader），
+  `apply_resolved_pointers` 原位替换并保留 map 变体与键顺序。展开
+  后的数据随组件清理写回 `db`/`legacy-db`；媒体引用、frame 缩略图
+  id 与组件引用判定因此能看到指针页里的图形。`file_gc` 17 条、pg
+  库 67 条、fmt 与 clippy 通过。已知偏差：`storage` 后端的 realize
+  结果不写回，只在本次 GC 的内存视图里生效。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

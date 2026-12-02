@@ -1,6 +1,10 @@
 //! PostgreSQL adapters for `file-gc-scheduler` and `file-gc`.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -136,6 +140,16 @@ const SQL_WRITE_FILE_DATA: &str = "UPDATE file_data \
         SET data = $2, modified_at = now() \
       WHERE file_id = $1 AND id = $1";
 
+/// One live pointer fragment of the file being cleaned.
+const SQL_FILE_FRAGMENT: &str = "SELECT COALESCE(backend, 'db') AS backend, \
+        metadata->>'storage-ref-id' AS storage_ref_id, \
+        data \
+   FROM file_data \
+  WHERE file_id = $1 \
+    AND id = $2 \
+    AND type = 'fragment' \
+    AND deleted_at IS NULL";
+
 /// Locks one live file and returns its revision and stored data.
 const SQL_LOCK_FILE: &str = "SELECT f.id, \
         COALESCE(f.revn, 0)::bigint AS revn, \
@@ -243,13 +257,15 @@ impl FileGcTasks for PgFileGc {
                 .map_err(|error| ServiceError::new(error.to_string()))?;
             return Ok(false);
         };
-        let mut data = fdata::decode(&data, &fdata::Limits::default()).map_err(|error| {
+        let data = fdata::decode(&data, &fdata::Limits::default()).map_err(|error| {
             ServiceError::new(format!("file data could not be decoded: {error}"))
         })?;
+        let (mut data, realized) =
+            realize_file_pointers(&mut tx, self.blobs.as_ref(), file_id, data).await?;
 
-        if backend != "storage"
-            && prune_deleted_components(&mut tx, self.blobs.as_ref(), file_id, &mut data).await?
-        {
+        let pruned = backend != "storage"
+            && prune_deleted_components(&mut tx, self.blobs.as_ref(), file_id, &mut data).await?;
+        if (realized || pruned) && backend != "storage" {
             persist_file_data(&mut tx, file_id, &backend, &data).await?;
         }
 
@@ -427,6 +443,109 @@ async fn persist_file_data(
         .await
         .map_err(|error| ServiceError::new(error.to_string()))?;
     Ok(())
+}
+
+/// Resolve pointer pages before inspecting shapes, like `bfc/get-file` with
+/// `:realize? true`. Missing fragments stay as pointers, and the component
+/// pruning pass then skips the file.
+async fn realize_file_pointers(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    blobs: Option<&Arc<dyn FileDataBlobReader>>,
+    file_id: Uuid,
+    mut data: Value,
+) -> Result<(Value, bool), ServiceError> {
+    let ids = collect_used_pointer_ids(&data);
+    if ids.is_empty() {
+        return Ok((data, false));
+    }
+    let mut resolved = BTreeMap::new();
+    for id in ids {
+        if let Some(value) = load_fragment(tx, blobs, file_id, id).await? {
+            resolved.insert(id, value);
+        }
+    }
+    let changed = apply_resolved_pointers(&mut data, &resolved);
+    Ok((data, changed))
+}
+
+async fn load_fragment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    blobs: Option<&Arc<dyn FileDataBlobReader>>,
+    file_id: Uuid,
+    fragment_id: Uuid,
+) -> Result<Option<Value>, ServiceError> {
+    let row = sqlx::query(SQL_FILE_FRAGMENT)
+        .bind(file_id)
+        .bind(fragment_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let backend: String = row
+        .try_get("backend")
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    let inline: Option<Vec<u8>> = row
+        .try_get("data")
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    let storage_ref: Option<String> = row
+        .try_get("storage_ref_id")
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    let Some(raw) = load_file_data(blobs, file_id, &backend, inline, storage_ref).await? else {
+        return Ok(None);
+    };
+    let value = fdata::decode(&raw, &fdata::Limits::default()).map_err(|error| {
+        ServiceError::new(format!(
+            "fragment {fragment_id} could not be decoded: {error}"
+        ))
+    })?;
+    Ok(Some(value))
+}
+
+/// Replace pointer values at the data top level and in `pages-index`.
+#[must_use]
+pub fn apply_resolved_pointers(data: &mut Value, resolved: &BTreeMap<Uuid, Value>) -> bool {
+    let (Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map)) = data else {
+        return false;
+    };
+    let mut changed = replace_pointers_in_map(map, resolved);
+    let Some(mut pages) = map.get(&Value::kw("pages-index")).cloned() else {
+        return changed;
+    };
+    let page_changed = match &mut pages {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            replace_pointers_in_map(map, resolved)
+        }
+        _ => false,
+    };
+    if page_changed {
+        map.insert(Value::kw("pages-index"), pages);
+        changed = true;
+    }
+    changed
+}
+
+fn replace_pointers_in_map(map: &mut transit::Map, resolved: &BTreeMap<Uuid, Value>) -> bool {
+    let entries: Vec<(Value, Value)> = map
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut changed = false;
+    for (key, value) in entries {
+        if let Some(replacement) = resolved_value(&value, resolved) {
+            map.insert(key, replacement);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn resolved_value(value: &Value, resolved: &BTreeMap<Uuid, Value>) -> Option<Value> {
+    let Value::Pointer { id, .. } = value else {
+        return None;
+    };
+    resolved.get(&id.as_uuid()?).cloned()
 }
 
 /// True when a top-level value or a `pages-index` page is still a pointer.
@@ -920,6 +1039,44 @@ mod tests {
         )]);
         assert!(has_unresolved_pointers(&data));
         assert!(!has_unresolved_pointers(&file_data()));
+    }
+
+    #[test]
+    fn resolved_pointers_replace_top_level_and_pages() {
+        let components = Uuid::from_u128(10);
+        let page = Uuid::from_u128(11);
+        let mut data = Value::map([
+            (Value::kw("components"), pointer(10)),
+            (
+                Value::kw("pages-index"),
+                Value::map([(Value::Uuid(Uuid::from_u128(1)), pointer(11))]),
+            ),
+        ]);
+        let resolved = BTreeMap::from([
+            (
+                components,
+                Value::map([(Value::kw("marker"), Value::Integer(1))]),
+            ),
+            (page, Value::map([(Value::kw("objects"), Value::map([]))])),
+        ]);
+        assert!(apply_resolved_pointers(&mut data, &resolved));
+        assert!(!has_unresolved_pointers(&data));
+        assert_eq!(
+            data.get_kw("components")
+                .and_then(|value| value.get_kw("marker"))
+                .and_then(Value::as_i64),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn missing_fragments_leave_pointers_alone() {
+        let mut data = Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(Value::Uuid(Uuid::from_u128(1)), pointer(11))]),
+        )]);
+        assert!(!apply_resolved_pointers(&mut data, &BTreeMap::new()));
+        assert!(has_unresolved_pointers(&data));
     }
 
     fn pointer(id: u128) -> Value {
