@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M324 已有：库颜色变更闭集。`fileschema::check_closed` 公开复用，
+  `add-color`/`mod-color` 的 color、gradient、image、transform 四层都拒绝
+  未知键。changes 77 条、fileschema 59 条、pg 76 条、rpc 文件集成 159 条
+  通过。已知偏差：gradient stop 在参考里也不是闭集。
 - M323 已有：`add-obj :obj` 完整形状 schema。`fileschema::validate_shape`
   提供容器无关入口，要求 selrect/points/transform/transform-inverse/
   parent-id/frame-id 与类型分支，`check_add_obj` 统一转调。changes 77 条、

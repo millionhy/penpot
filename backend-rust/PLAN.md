@@ -2657,6 +2657,11 @@ frame-id 与类型分支；check_add_obj 统一转调并加 add-obj :obj: 前缀
 changes 77 条、fileschema 59 条、pg 76 条、rpc 全量（含文件集成 159 条）
 通过；fmt 与 clippy 通过。已知偏差：mod-obj 的 assign/set 值仍浅检查。
 
+M324 让库颜色变更对齐 :closed true：fileschema::check_closed 公开复用，
+add-color/mod-color 的 color、gradient、image、transform 四层都检查未知键。
+changes 77 条、fileschema 59 条、pg 76 条、rpc 文件集成 159 条通过；fmt 与
+clippy 通过。已知偏差：gradient stop 在参考里也不是闭集，保持开放。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

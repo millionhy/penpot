@@ -1042,7 +1042,8 @@ fn check_shadow_color(label: &str, value: &Value, errors: &mut Vec<String>) {
     }
 }
 
-fn check_closed(label: &str, map: &transit::Map, allowed: &[&str], errors: &mut Vec<String>) {
+/// Report map keys that fall outside `allowed` (malli `:closed true`).
+pub fn check_closed(label: &str, map: &transit::Map, allowed: &[&str], errors: &mut Vec<String>) {
     for key in map.keys() {
         let Some(name) = key.as_keyword().or_else(|| key.as_str()) else {
             continue;

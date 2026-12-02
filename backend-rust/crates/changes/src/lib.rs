@@ -554,6 +554,22 @@ fn check_library_color(value: &Value, label: &str, errors: &mut Vec<String>) {
     if let Some(value) = color.get_kw("image") {
         check_library_image(value, &label, errors);
     }
+    fileschema::check_closed(
+        &label,
+        color,
+        &[
+            "id",
+            "name",
+            "path",
+            "opacity",
+            "modified-at",
+            "plugin-data",
+            "color",
+            "gradient",
+            "image",
+        ],
+        errors,
+    );
 }
 
 fn check_library_gradient(value: &Value, label: &str, errors: &mut Vec<String>) {
@@ -562,6 +578,14 @@ fn check_library_gradient(value: &Value, label: &str, errors: &mut Vec<String>) 
         errors.push(format!("{label} is not a map"));
         return;
     };
+    fileschema::check_closed(
+        &label,
+        gradient,
+        &[
+            "type", "start-x", "start-y", "end-x", "end-y", "width", "stops",
+        ],
+        errors,
+    );
     check_keyword_one_of(gradient, "type", &["linear", "radial"], &label, errors);
     for key in ["start-x", "start-y", "end-x", "end-y", "width"] {
         check_required_safe_number(gradient, key, &label, errors);
@@ -600,6 +624,20 @@ fn check_library_image(value: &Value, label: &str, errors: &mut Vec<String>) {
         errors.push(format!("{label} is not a map"));
         return;
     };
+    fileschema::check_closed(
+        &label,
+        image,
+        &[
+            "width",
+            "height",
+            "mtype",
+            "id",
+            "name",
+            "keep-aspect-ratio",
+            "transform",
+        ],
+        errors,
+    );
     check_required_non_negative_integer(image, "width", &label, errors);
     check_required_non_negative_integer(image, "height", &label, errors);
     check_required_text(image, "mtype", &label, errors);
@@ -612,6 +650,12 @@ fn check_library_image(value: &Value, label: &str, errors: &mut Vec<String>) {
             return;
         };
         let transform_label = format!("{label} :transform");
+        fileschema::check_closed(
+            &transform_label,
+            transform,
+            &["x", "y", "width", "height"],
+            errors,
+        );
         for key in ["x", "y", "width", "height"] {
             if let Some(value) = transform.get_kw(key) {
                 if !safe_number(value) {
@@ -4969,6 +5013,82 @@ mod tests {
                     ),
                 ]),
                 "add-color :color :image has no :mtype",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Primary")),
+                            (kw("color"), Value::str("#3366ff")),
+                            (kw("extra"), Value::Bool(true)),
+                        ]),
+                    ),
+                ]),
+                "add-color :color has unknown key :extra",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Fade")),
+                            (
+                                kw("gradient"),
+                                Value::map([
+                                    (kw("type"), kw("linear")),
+                                    (kw("start-x"), Value::Integer(0)),
+                                    (kw("start-y"), Value::Integer(0)),
+                                    (kw("end-x"), Value::Integer(1)),
+                                    (kw("end-y"), Value::Integer(1)),
+                                    (kw("width"), Value::Integer(1)),
+                                    (kw("bogus"), Value::Integer(1)),
+                                    (
+                                        kw("stops"),
+                                        Value::Array(vec![Value::map([
+                                            (kw("color"), Value::str("#fff")),
+                                            (kw("offset"), Value::Double(0.0)),
+                                        ])]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "add-color :color :gradient has unknown key :bogus",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-color")),
+                    (
+                        kw("color"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(COLOR)),
+                            (kw("name"), Value::str("Photo")),
+                            (
+                                kw("image"),
+                                Value::map([
+                                    (kw("width"), Value::Integer(16)),
+                                    (kw("height"), Value::Integer(16)),
+                                    (kw("mtype"), Value::str("image/png")),
+                                    (kw("id"), Value::Uuid(OTHER)),
+                                    (
+                                        kw("transform"),
+                                        Value::map([
+                                            (kw("x"), Value::Integer(0)),
+                                            (kw("bogus"), Value::Integer(1)),
+                                        ]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "add-color :color :image :transform has unknown key :bogus",
             ),
             (
                 Value::map([(kw("type"), kw("add-media"))]),

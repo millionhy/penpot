@@ -6031,6 +6031,20 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.419 本轮（2026-12-03，第四百一十八批：backend-rust M324 库颜色变更闭集）
+
+- 目标：对齐 `ctc/schema:library-color` 的 `:closed true`，让变更侧也拒绝
+  未知键。
+- 实现：`fileschema::check_closed` 公开复用；`add-color`/`mod-color` 的
+  color、gradient、image、transform 四层都按参考白名单检查未知键。
+- 测试：changes 77 条（新增 3 个未知键分支）、fileschema 59 条、pg 76 条、
+  rpc 文件集成 159 条通过；fmt 与 clippy（fileschema/changes/rpc/pg，all
+  targets，`-D warnings`）通过。
+- 已知偏差：gradient 的 stop 子 map 在参考里也不是闭集，保持开放。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.418 本轮（2026-12-03，第四百一十七批：backend-rust M323 add-obj 完整形状 schema）
 
 - 目标：把 `add-obj :obj` 从浅检查提升到参考的 `cts/schema:shape`。除
