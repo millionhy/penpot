@@ -2678,6 +2678,16 @@ set-ids 只接受集合，向量报 is not a set of uuids。changes 78 条、rpc
 347 条、pg 76 条通过；fmt 与 clippy 通过。已知偏差：:shapes 在参考里是
 ::sm/any，保持现状。
 
+M328 补齐其余三处处理期形状校验：mod_obj 在操作后、mov_objects 在移动
+后、reg_objects 在重组后都调用 ensure_valid_shape，失败回
+assertion/data-validation 并带 page-id、shape-id 与 details；
+reg_objects 候选组子先父后逐个校验，遇错保留已写入结果并停止。
+测试夹具补全必填字段（with_shape_defaults、geometry_shape 的 :name、
+文本 paragraph-set 层、bool 的 :bool-type 与 PathData）。changes 81 条
+（新增 3 条错误分支）、pg 76 条、rpc lib 347 条、rpc 文件集成 159 条
+通过；fmt 与 clippy 通过。已知偏差：mod-obj 的 assign/set 值仍按
+::sm/any 口径。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -10,18 +10,18 @@ use errors::Cause;
 use transit::{Map, Value};
 use uuid::Uuid;
 
-use super::{invalid_change, kw};
+use super::{ensure_valid_shape, invalid_change, kw};
 
 pub(super) fn process(data: &mut Value, change: &Value) -> Result<(), Cause> {
     let shapes = shape_ids(change)?;
 
     if let Some(page) = change.get_kw("page-id").and_then(Value::as_uuid) {
-        with_container(data, "pages-index", page, &shapes);
+        with_container(data, "pages-index", page, &shapes, change)
     } else if let Some(component) = change.get_kw("component-id").and_then(Value::as_uuid) {
-        with_container(data, "components", component, &shapes);
+        with_container(data, "components", component, &shapes, change)
+    } else {
+        Ok(())
     }
-
-    Ok(())
 }
 
 fn shape_ids(change: &Value) -> Result<Vec<Uuid>, Cause> {
@@ -38,39 +38,51 @@ fn shape_ids(change: &Value) -> Result<Vec<Uuid>, Cause> {
     }
 }
 
-fn with_container(data: &mut Value, collection: &str, id: Uuid, shapes: &[Uuid]) {
+fn with_container(
+    data: &mut Value,
+    collection: &str,
+    id: Uuid,
+    shapes: &[Uuid],
+    change: &Value,
+) -> Result<(), Cause> {
     let Value::Map(root) = data else {
-        return;
+        return Ok(());
     };
     let Some(mut entries) = root.remove(&kw(collection)) else {
-        return;
+        return Ok(());
     };
     let Value::Map(entries_map) = &mut entries else {
         root.insert(kw(collection), entries);
-        return;
+        return Ok(());
     };
     let Some(mut entry) = entries_map.remove(&Value::Uuid(id)) else {
         root.insert(kw(collection), entries);
-        return;
+        return Ok(());
     };
-    if let Value::Map(container) = &mut entry {
-        reg_container(container, shapes);
-    }
+    let result = if let Value::Map(container) = &mut entry {
+        reg_container(container, shapes, change)
+    } else {
+        Ok(())
+    };
     entries_map.insert(Value::Uuid(id), entry);
     root.insert(kw(collection), entries);
+    result
 }
 
-fn reg_container(container: &mut Map, shapes: &[Uuid]) {
+fn reg_container(container: &mut Map, shapes: &[Uuid], change: &Value) -> Result<(), Cause> {
     let Some(mut objects) = container.remove(&kw("objects")) else {
-        return;
+        return Ok(());
     };
-    if let Value::Map(map) = &mut objects {
-        reg_objects(map, shapes);
-    }
+    let result = if let Value::Map(map) = &mut objects {
+        reg_objects(map, shapes, change)
+    } else {
+        Ok(())
+    };
     container.insert(kw("objects"), objects);
+    result
 }
 
-fn reg_objects(objects: &mut Map, shapes: &[Uuid]) {
+fn reg_objects(objects: &mut Map, shapes: &[Uuid], change: &Value) -> Result<(), Cause> {
     let mut candidates: Vec<(Uuid, usize)> = Vec::new();
 
     for shape in shapes {
@@ -91,6 +103,7 @@ fn reg_objects(objects: &mut Map, shapes: &[Uuid]) {
     // Stable sort: children first, preserving discovery order on equal depth.
     candidates.sort_by(|(_, left), (_, right)| right.cmp(left));
 
+    let mut result = Ok(());
     for (id, _) in candidates {
         let Some(mut shape) = objects.remove(&Value::Uuid(id)) else {
             continue;
@@ -98,8 +111,17 @@ fn reg_objects(objects: &mut Map, shapes: &[Uuid]) {
         if let Value::Map(group) = &mut shape {
             update_group(group, objects);
         }
+        if result.is_ok() {
+            if let Err(cause) = ensure_valid_shape(&shape, change) {
+                result = Err(cause);
+            }
+        }
         objects.insert(Value::Uuid(id), shape);
+        if result.is_err() {
+            break;
+        }
     }
+    result
 }
 
 fn shape_type(objects: &Map, id: Uuid) -> Option<&str> {

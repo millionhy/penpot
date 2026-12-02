@@ -1689,6 +1689,11 @@ fn mod_obj(data: &mut Value, change: &Value) -> Result<(), Cause> {
                 }
             }
         }
+        if failure.is_none() {
+            if let Err(cause) = ensure_valid_shape(&shape, change) {
+                failure = Some(cause);
+            }
+        }
         objects.insert(Value::Uuid(id), shape);
         container.insert(kw("objects"), Value::Map(objects));
     });
@@ -1714,6 +1719,7 @@ fn mov_objects(data: &mut Value, change: &Value) -> Result<(), Cause> {
     let allow_altering = is_true(change.get_kw("allow-altering-copies"));
     let syncing = is_true(change.get_kw("syncing"));
 
+    let mut failure: Option<Cause> = None;
     with_container(data, change, |container| {
         let Some(Value::Map(mut objects)) = take(container, "objects") else {
             return;
@@ -1776,9 +1782,20 @@ fn mov_objects(data: &mut Value, change: &Value) -> Result<(), Cause> {
             }
             update_frame_id(&mut objects, frame_id, *shape);
         }
+        for shape in &shapes {
+            if let Some(value) = objects.get(&Value::Uuid(*shape)) {
+                if let Err(cause) = ensure_valid_shape(value, change) {
+                    failure = Some(cause);
+                    break;
+                }
+            }
+        }
         container.insert(kw("objects"), Value::Map(objects));
     });
-    Ok(())
+    match failure {
+        Some(cause) => Err(cause),
+        None => Ok(()),
+    }
 }
 
 fn move_is_valid(objects: &Map, shape: Uuid, parent: Uuid, allow_altering: bool) -> bool {
@@ -6215,6 +6232,41 @@ mod tests {
         assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), Vec::<Uuid>::new());
     }
 
+    /// Fills the fields that `fileschema::validate_shape` requires so tests
+    /// only state the attributes under test.
+    fn with_shape_defaults(shape: Value) -> Value {
+        let Value::Map(mut map) = shape else {
+            return shape;
+        };
+        let defaults = [
+            ("name", Value::str("Shape")),
+            ("x", Value::Double(0.0)),
+            ("y", Value::Double(0.0)),
+            ("width", Value::Double(10.0)),
+            ("height", Value::Double(10.0)),
+            ("parent-id", Value::Uuid(ROOT_ID)),
+            ("frame-id", Value::Uuid(ROOT_ID)),
+            ("selrect", selrect_value(0.0, 0.0, 10.0, 10.0)),
+            (
+                "points",
+                Value::List(vec![
+                    point_value(0.0, 0.0),
+                    point_value(10.0, 0.0),
+                    point_value(10.0, 10.0),
+                    point_value(0.0, 10.0),
+                ]),
+            ),
+            ("transform", matrix_value()),
+            ("transform-inverse", matrix_value()),
+        ];
+        for (key, value) in defaults {
+            if map.get(&kw(key)).is_none() {
+                map.insert(kw(key), value);
+            }
+        }
+        Value::Map(map)
+    }
+
     fn data_with_shape(shape: Value) -> Value {
         let mut data = base_data();
         let mut objs = Map::new();
@@ -6226,7 +6278,7 @@ mod tests {
                 (kw("shapes"), Value::List(vec![Value::Uuid(RECT)])),
             ]),
         );
-        objs.insert(Value::Uuid(RECT), shape);
+        objs.insert(Value::Uuid(RECT), with_shape_defaults(shape));
         set_objects(&mut data, P1, objs);
         data
     }
@@ -6271,17 +6323,35 @@ mod tests {
             (kw("id"), Value::Uuid(RECT)),
             (kw("type"), kw("rect")),
             (kw("name"), Value::str("Rect")),
+            (kw("blocked"), Value::Bool(true)),
         ]));
         apply(
             &mut data,
             mod_change(vec![
                 op_set("x", Value::Double(10.0)),
-                op_set("name", Value::Nil),
+                op_set("blocked", Value::Nil),
             ]),
         );
         let shape = shape_of(&data);
         assert_eq!(shape.get_kw("x").and_then(Value::as_f64), Some(10.0));
-        assert!(shape.get_kw("name").is_none());
+        assert!(shape.get_kw("blocked").is_none());
+    }
+
+    #[test]
+    fn mod_obj_validates_the_shape_after_operations() {
+        let mut data = data_with_shape(Value::map([
+            (kw("id"), Value::Uuid(RECT)),
+            (kw("type"), kw("rect")),
+            (kw("name"), Value::str("Rect")),
+        ]));
+        let change = mod_change(vec![op_set("name", Value::Nil)]);
+        let Err(cause) = process_changes_at(&mut data, std::slice::from_ref(&change), AT) else {
+            panic!("shape validation error expected");
+        };
+        let text = format!("{cause:?}");
+        assert!(text.contains("data-validation"), "{text}");
+        assert!(text.contains("invalid shape found"), "{text}");
+        assert!(text.contains("has no :name"), "{text}");
     }
 
     #[test]
@@ -6393,16 +6463,22 @@ mod tests {
     fn mod_obj_text_content_change_marks_text_and_content_groups() {
         let content = |text: &str| {
             Value::map([
-                (kw("type"), kw("root")),
+                (kw("type"), Value::str("root")),
                 (
                     kw("children"),
                     Value::List(vec![Value::map([
-                        (kw("type"), kw("paragraph")),
+                        (kw("type"), Value::str("paragraph-set")),
                         (
                             kw("children"),
                             Value::List(vec![Value::map([
-                                (kw("type"), kw("text")),
-                                (kw("text"), Value::str(text)),
+                                (kw("type"), Value::str("paragraph")),
+                                (
+                                    kw("children"),
+                                    Value::List(vec![Value::map([
+                                        (kw("type"), Value::str("text")),
+                                        (kw("text"), Value::str(text)),
+                                    ])]),
+                                ),
                             ])]),
                         ),
                     ])]),
@@ -6477,16 +6553,22 @@ mod tests {
     fn tree_data() -> Value {
         let mut data = base_data();
         let mut objs = Map::new();
-        objs.insert(Value::Uuid(ROOT_ID), frame(ROOT_ID, vec![GROUP], ROOT_ID));
-        objs.insert(Value::Uuid(GROUP), frame(GROUP, vec![RECT], ROOT_ID));
+        objs.insert(
+            Value::Uuid(ROOT_ID),
+            with_shape_defaults(frame(ROOT_ID, vec![GROUP], ROOT_ID)),
+        );
+        objs.insert(
+            Value::Uuid(GROUP),
+            with_shape_defaults(frame(GROUP, vec![RECT], ROOT_ID)),
+        );
         objs.insert(
             Value::Uuid(RECT),
-            Value::map([
+            with_shape_defaults(Value::map([
                 (kw("id"), Value::Uuid(RECT)),
                 (kw("type"), kw("rect")),
                 (kw("parent-id"), Value::Uuid(GROUP)),
                 (kw("frame-id"), Value::Uuid(GROUP)),
-            ]),
+            ])),
         );
         set_objects(&mut data, P1, objs);
         data
@@ -6574,6 +6656,27 @@ mod tests {
         }
         apply(&mut data, allowed);
         assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![GROUP, RECT]);
+    }
+
+    #[test]
+    fn mov_objects_validates_moved_shapes() {
+        let mut data = tree_data();
+        let mut objs = objects(&data, P1);
+        let Some(Value::Map(mut rect)) = objs.remove(&Value::Uuid(RECT)) else {
+            panic!("rect");
+        };
+        rect.remove(&kw("selrect"));
+        objs.insert(Value::Uuid(RECT), Value::Map(rect));
+        set_objects(&mut data, P1, objs);
+
+        let change = mov_change(ROOT_ID, vec![RECT]);
+        let Err(cause) = process_changes_at(&mut data, std::slice::from_ref(&change), AT) else {
+            panic!("shape validation error expected");
+        };
+        let text = format!("{cause:?}");
+        assert!(text.contains("data-validation"), "{text}");
+        assert!(text.contains("invalid shape found"), "{text}");
+        assert!(text.contains("has no :selrect"), "{text}");
     }
 
     fn reorder_change(parent: Uuid, shapes: Vec<Uuid>) -> Value {
@@ -6975,6 +7078,7 @@ mod tests {
         Value::map([
             (kw("id"), Value::Uuid(id)),
             (kw("type"), kw(kind)),
+            (kw("name"), Value::str("Shape")),
             (kw("parent-id"), Value::Uuid(parent)),
             (kw("frame-id"), Value::Uuid(parent)),
             (
@@ -7071,6 +7175,27 @@ mod tests {
         assert_eq!(inner.get_kw("x").and_then(Value::as_f64), Some(10.0));
         assert_eq!(inner.get_kw("flip-x"), Some(&Value::Bool(false)));
         assert_eq!(inner.get_kw("flip-y"), Some(&Value::Bool(false)));
+    }
+
+    #[test]
+    fn reg_objects_validates_regrouped_groups() {
+        let mut data = nested_geometry_data();
+        let mut objs = objects(&data, P1);
+        let Some(Value::Map(mut inner)) = objs.remove(&Value::Uuid(INNER)) else {
+            panic!("inner");
+        };
+        inner.remove(&kw("name"));
+        objs.insert(Value::Uuid(INNER), Value::Map(inner));
+        set_objects(&mut data, P1, objs);
+
+        let change = reg_change(vec![RECT]);
+        let Err(cause) = process_changes_at(&mut data, std::slice::from_ref(&change), AT) else {
+            panic!("shape validation error expected");
+        };
+        let text = format!("{cause:?}");
+        assert!(text.contains("data-validation"), "{text}");
+        assert!(text.contains("invalid shape found"), "{text}");
+        assert!(text.contains("has no :name"), "{text}");
     }
 
     #[test]
@@ -7205,16 +7330,21 @@ mod tests {
             Value::Uuid(RECT2),
             geometry_shape(RECT2, "rect", BOOLG, vec![], (20.0, 0.0, 10.0, 10.0)),
         );
-        objs.insert(
-            Value::Uuid(BOOLG),
-            geometry_shape(
-                BOOLG,
-                "bool",
-                ROOT_ID,
-                vec![RECT, RECT2],
-                (0.0, 0.0, 1.0, 1.0),
-            ),
+        let mut boolean = geometry_shape(
+            BOOLG,
+            "bool",
+            ROOT_ID,
+            vec![RECT, RECT2],
+            (0.0, 0.0, 1.0, 1.0),
         );
+        if let Value::Map(map) = &mut boolean {
+            map.insert(kw("bool-type"), kw("union"));
+            map.insert(
+                kw("content"),
+                Value::PathData(transit::PathData::from_bytes(Vec::new())),
+            );
+        }
+        objs.insert(Value::Uuid(BOOLG), boolean);
         set_objects(&mut data, P1, objs);
 
         apply(&mut data, reg_change(vec![RECT]));
