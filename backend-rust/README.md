@@ -1062,6 +1062,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `overlay-position` 要求 x/y 都必填。`file_schema` 34 条、rpc 全量
   347 条、fmt 与 clippy 通过。已知偏差：`tokens-lib`/`tokens-status`
   结构未校验。
+- M244 已有：tokens-lib 与 tokens-status 外层结构。`tokens-lib` 接受
+  `penpot/tokens-lib*` 标签的三段 `[sets themes active-themes]` 与
+  普通 map，sets/themes 必须是 map，active-themes 必须是字符串集合；
+  `tokens-status` 接受标签或普通 map，两个可选 ID 集合必须是 UUID
+  集合。`file_schema` 35 条、rpc 全量 348 条、fmt 与 clippy 通过。
+  已知偏差：token 叶子字段未逐层移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

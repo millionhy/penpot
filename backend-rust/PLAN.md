@@ -2196,6 +2196,14 @@ M243 补 plugin-data 与 overlay 坐标：`check_plugin_data` 校验 keyword
 `check_point_at`，x/y 都必填。`file_schema` 34 条、rpc 全量 347 条、
 fmt 与 clippy 通过。已知偏差：`tokens-lib`/`tokens-status` 结构未校验。
 
+M244 补 tokens-lib 与 tokens-status 外层结构：`check_tokens_lib` 接受
+`penpot/tokens-lib*` 标签的三段 `[sets themes active-themes]` 与旧文件
+的普通 map，要求 sets/themes 为 map、active-themes 为字符串集合；
+`check_tokens_status` 接受 `penpot/tokens-status` 标签或普通 map，
+两个可选 ID 集合必须是 UUID 集合。`file_schema` 35 条、rpc 全量
+348 条、fmt 与 clippy 通过。已知偏差：token-set/token-theme/token
+叶子字段未逐层移植；无真实老文件语料。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -41,6 +41,8 @@ pub fn validate_file_data(data: &Value) -> Vec<String> {
     check_typographies(map.get_kw("typographies"), &mut errors);
     check_options(map.get_kw("options"), &mut errors);
     check_plugin_data(map.get_kw("plugin-data"), &mut errors);
+    check_tokens_lib(map.get_kw("tokens-lib"), &mut errors);
+    check_tokens_status(map.get_kw("tokens-status"), &mut errors);
     if let Some(source) = map.get_kw("tokens-source") {
         if source.as_uuid().is_none() {
             errors.push("tokens-source is not a uuid".to_owned());
@@ -1770,6 +1772,96 @@ fn check_plugin_data(plugin_data: Option<&Value>, errors: &mut Vec<String>) {
     }
 }
 
+/// `ctob/schema:tokens-lib`: the tagged `[sets themes active-themes]`
+/// triplet, or the plain map form some files carry.
+fn check_tokens_lib(value: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(value) = value else {
+        return;
+    };
+    if value.is_nil() {
+        return;
+    }
+    let rep = match value {
+        Value::Tagged { tag, rep } if tag.starts_with("penpot/tokens-lib") => rep.as_ref(),
+        Value::Tagged { tag, .. } => {
+            errors.push(format!("tokens-lib has an unexpected tag {tag}"));
+            return;
+        }
+        other => other,
+    };
+    let (sets, themes, active) = if let Some(items) = rep.items() {
+        let [sets, themes, active] = items[..] else {
+            errors.push(format!("tokens-lib has {} parts, expected 3", items.len()));
+            return;
+        };
+        (Some(sets), Some(themes), Some(active))
+    } else if let Some(map) = rep.as_map() {
+        (
+            map.get_kw("sets"),
+            map.get_kw("themes"),
+            map.get_kw("active-themes"),
+        )
+    } else {
+        errors.push("tokens-lib is neither a collection nor a map".to_owned());
+        return;
+    };
+    match sets {
+        Some(sets) if sets.as_map().is_some() => {}
+        Some(_) => errors.push("tokens-lib :sets is not a map".to_owned()),
+        None => errors.push("tokens-lib has no :sets".to_owned()),
+    }
+    match themes {
+        Some(themes) if themes.as_map().is_some() => {}
+        Some(_) => errors.push("tokens-lib :themes is not a map".to_owned()),
+        None => errors.push("tokens-lib has no :themes".to_owned()),
+    }
+    match active {
+        Some(active) => match active.items() {
+            Some(items) => {
+                if items.iter().any(|item| item.as_str().is_none()) {
+                    errors.push("tokens-lib :active-themes has a non-string entry".to_owned());
+                }
+            }
+            None => errors.push("tokens-lib :active-themes is not a collection".to_owned()),
+        },
+        None => errors.push("tokens-lib has no :active-themes".to_owned()),
+    }
+}
+
+/// `ctos/schema:tokens-status`: two optional UUID sets.
+fn check_tokens_status(value: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(value) = value else {
+        return;
+    };
+    if value.is_nil() {
+        return;
+    }
+    let rep = match value {
+        Value::Tagged { tag, rep } if tag == "penpot/tokens-status" => rep.as_ref(),
+        Value::Tagged { tag, .. } => {
+            errors.push(format!("tokens-status has an unexpected tag {tag}"));
+            return;
+        }
+        other => other,
+    };
+    let Some(map) = rep.as_map() else {
+        errors.push("tokens-status is not a map".to_owned());
+        return;
+    };
+    for key in ["active-theme-ids", "active-set-ids"] {
+        if let Some(ids) = map.get_kw(key) {
+            match ids.items() {
+                Some(items) => {
+                    if items.iter().any(|id| id.as_uuid().is_none()) {
+                        errors.push(format!("tokens-status :{key} has a non-uuid entry"));
+                    }
+                }
+                None => errors.push(format!("tokens-status :{key} is not a collection")),
+            }
+        }
+    }
+}
+
 fn unit_number(value: &Value) -> bool {
     match value {
         Value::Integer(number) => (0..=1).contains(number),
@@ -3294,6 +3386,93 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains(":overlay-position has no :y")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn tokens_lib_and_status_structure_is_checked() {
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            Value::tagged(
+                "penpot/tokens-lib/v1.4",
+                Value::vector([Value::map([]), Value::map([])]),
+            ),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("has 2 parts, expected 3")),
+            "{errors:?}"
+        );
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            Value::tagged(
+                "penpot/tokens-lib/v1.4",
+                Value::vector([
+                    Value::str("sets"),
+                    Value::map([]),
+                    Value::vector([Value::Integer(1)]),
+                ]),
+            ),
+        );
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":sets is not a map")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":active-themes has a non-string entry")),
+            "{dump}"
+        );
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            Value::map([
+                (Value::kw("sets"), Value::map([])),
+                (Value::kw("themes"), Value::map([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::vector([Value::str("/theme")]),
+                ),
+            ]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains("tokens-lib")),
+            "{errors:?}"
+        );
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-status",
+            Value::tagged(
+                "penpot/tokens-status",
+                Value::map([(
+                    Value::kw("active-theme-ids"),
+                    Value::vector([Value::str("nope")]),
+                )]),
+            ),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":active-theme-ids has a non-uuid entry")),
             "{errors:?}"
         );
     }
