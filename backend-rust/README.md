@@ -1249,6 +1249,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `create-comment` 把整行结果挂到 `with_props`，审计与 webhook 合并
   后写入；rpc comments 14 条通过；fmt 与 clippy 通过。已知偏差：
   未单测审计行。
+- M366 已有：项目与字体审计属性。`rename-project` 带
+  `team-id`/`prev-name`，`delete-project` 带整行字段，`delete-font`
+  带 id/team/字族/profile，`delete-font-variant` 带字族与字体 id。
+  rpc projects 新增 2 条审计行用例、projects 24 条与 fonts 25 条
+  通过；fmt 与 clippy 通过。已知偏差：字体两条未单测审计行。
 - M365 已有：复制项目的库关系重映射。`FileCopy` 带 `libraries`，
   准备副本时按共享索引改 `library_file_id` 并保留 `synced_at`；PG
   按行插入关系与同步行。rpc files 新增 1 条两文件依赖用例、files

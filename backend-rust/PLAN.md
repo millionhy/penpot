@@ -2960,6 +2960,13 @@ M365 让复制项目重映射库关系：`FileCopy` 带 `libraries`，
 `duplicate_project` 6 条、files 174 条、rpc lib 357 条、pg lib 76 条
 通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
 
+M366 补项目与字体的审计属性：`rename-project` 带 `team-id` 与
+`prev-name`，`delete-project` 带行内四个字段，`delete-font` 带
+id/team/字族/profile，`delete-font-variant` 先读变体行再带
+`font-family` 与 `font-id`。rpc projects 新增 2 条审计行用例，
+projects 24 条、fonts 25 条、rpc lib 357 条通过；fmt 与 clippy 通过。
+已知偏差：字体两条未单测审计行，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

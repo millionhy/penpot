@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -358,6 +359,19 @@ fn app_with_quotes_and_subscriptions(
     quotes: Option<Arc<QuoteChecker>>,
     subscriptions: bool,
 ) -> Router {
+    app_with_options(store, quotes, subscriptions, None)
+}
+
+fn app_with_audit(store: Store, audit: Arc<dyn AuditStore>) -> Router {
+    app_with_options(store, None, false, Some(audit))
+}
+
+fn app_with_options(
+    store: Store,
+    quotes: Option<Arc<QuoteChecker>>,
+    subscriptions: bool,
+    audit: Option<Arc<dyn AuditStore>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -380,7 +394,27 @@ fn app_with_quotes_and_subscriptions(
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    build_router(state)
+}
+
+struct AuditRows(Mutex<Vec<AuditRow>>);
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
 }
 
 fn login_request() -> Request<Body> {
@@ -754,6 +788,43 @@ async fn rename_project_trims_the_name_and_answers_204() {
 }
 
 #[tokio::test]
+async fn rename_project_records_the_previous_name_for_audit() {
+    let audit = Arc::new(AuditRows(Mutex::new(Vec::new())));
+    let router = app_with_audit(Store::editor(), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/rename-project",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(PROJECT)),
+                (Value::kw("name"), Value::str("Renamed")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "rename-project")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "rename-project");
+    assert_eq!(
+        rows[0].props,
+        Value::map([
+            (Value::kw("id"), Value::Uuid(PROJECT)),
+            (Value::kw("name"), Value::str("Renamed")),
+            (Value::kw("team-id"), Value::Uuid(TEAM)),
+            (Value::kw("prev-name"), Value::str("Landing")),
+        ])
+    );
+}
+
+#[tokio::test]
 async fn delete_project_answers_204_and_uses_the_deletion_delay() {
     let store = Store::editor();
     let router = app(store.clone());
@@ -776,6 +847,41 @@ async fn delete_project_answers_204_and_uses_the_deletion_delay() {
             now_ms: NOW,
             queue: format!("{TENANT}:default"),
         }]
+    );
+}
+
+#[tokio::test]
+async fn delete_project_records_the_project_row_for_audit() {
+    let audit = Arc::new(AuditRows(Mutex::new(Vec::new())));
+    let router = app_with_audit(Store::editor(), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-project",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(PROJECT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "delete-project")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "delete-project");
+    assert_eq!(
+        rows[0].props,
+        Value::map([
+            (Value::kw("id"), Value::Uuid(PROJECT)),
+            (Value::kw("team-id"), Value::Uuid(TEAM)),
+            (Value::kw("name"), Value::str("Landing")),
+            (Value::kw("created-at"), Value::Instant(NOW)),
+            (Value::kw("modified-at"), Value::Instant(NOW)),
+        ])
     );
 }
 

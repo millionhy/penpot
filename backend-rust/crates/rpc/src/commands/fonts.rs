@@ -423,13 +423,24 @@ fn delete_font(
         let team_id = required_uuid(&ctx, "team-id")?;
         let font_id = required_uuid(&ctx, "id")?;
         check_edition(store.as_ref(), profile_id, team_id).await?;
+        let family = store.font_family(font_id).await?;
         let delay_ms =
             font_delay(store.as_ref(), team_id, deletion_delay_ms, subscriptions).await?;
         let deleted_at_ms = clock().saturating_add(delay_ms);
         if !store.delete_font(team_id, font_id, deleted_at_ms).await? {
             return Err(not_found());
         }
-        Ok(CommandResult::empty())
+        Ok(CommandResult::empty().with_props(Value::map([
+            (Value::kw("id"), Value::Uuid(font_id)),
+            (Value::kw("team-id"), Value::Uuid(team_id)),
+            (
+                Value::kw("name"),
+                family
+                    .last()
+                    .map_or(Value::Nil, |row| Value::str(row.font_family.clone())),
+            ),
+            (Value::kw("profile-id"), Value::Uuid(profile_id)),
+        ])))
     })
 }
 
@@ -445,6 +456,9 @@ fn delete_font_variant(
         let team_id = required_uuid(&ctx, "team-id")?;
         let variant_id = required_uuid(&ctx, "id")?;
         check_edition(store.as_ref(), profile_id, team_id).await?;
+        let Some(variant) = store.font_variant(variant_id).await? else {
+            return Err(not_found());
+        };
         let delay_ms =
             font_delay(store.as_ref(), team_id, deletion_delay_ms, subscriptions).await?;
         let deleted_at_ms = clock().saturating_add(delay_ms);
@@ -454,7 +468,10 @@ fn delete_font_variant(
         {
             return Err(not_found());
         }
-        Ok(CommandResult::empty())
+        Ok(CommandResult::empty().with_props(Value::map([
+            (Value::kw("font-family"), Value::str(variant.font_family)),
+            (Value::kw("font-id"), Value::Uuid(variant.font_id)),
+        ])))
     })
 }
 

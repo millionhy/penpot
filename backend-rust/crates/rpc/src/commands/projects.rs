@@ -483,8 +483,14 @@ fn rename_project(store: Arc<dyn ProjectStore>, ctx: CommandContext) -> HandlerF
             Some(flags) if flags.edits() => {}
             Some(_) | None => return Err(not_found()),
         }
+        let Some(project) = store.project_detail(project_id).await? else {
+            return Err(not_found());
+        };
         store.rename_project(project_id, &name).await?;
-        Ok(CommandResult::empty())
+        Ok(CommandResult::empty().with_props(Value::map([
+            (Value::kw("team-id"), Value::Uuid(project.team_id)),
+            (Value::kw("prev-name"), Value::str(project.name)),
+        ])))
     })
 }
 
@@ -503,6 +509,9 @@ fn delete_project(
             Some(flags) if flags.edits() => {}
             Some(_) | None => return Err(not_found()),
         }
+        let Some(project) = store.project_detail(project_id).await? else {
+            return Err(not_found());
+        };
         let now_ms = clock();
         let delay_ms = if subscriptions {
             match store.team_subscription(project_id).await? {
@@ -519,7 +528,18 @@ fn delete_project(
         store
             .delete_project(project_id, deleted_at_ms, now_ms, &queue)
             .await?;
-        Ok(CommandResult::empty())
+        Ok(CommandResult::empty().with_props(Value::map([
+            (Value::kw("team-id"), Value::Uuid(project.team_id)),
+            (Value::kw("name"), Value::str(project.name)),
+            (
+                Value::kw("created-at"),
+                Value::Instant(project.created_at_ms),
+            ),
+            (
+                Value::kw("modified-at"),
+                Value::Instant(project.modified_at_ms),
+            ),
+        ])))
     })
 }
 
