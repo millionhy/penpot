@@ -1294,6 +1294,7 @@ impl NitrateCommands {
         let clock = Arc::clone(&self.clock);
         let quotes = self.quotes.clone();
         let notifier = self.notifier.clone();
+        let public_uri = self.public_uri.clone();
         registry.register(
             Command::new("add-team-to-organization", move |ctx| {
                 add_team_to_organization(
@@ -1306,6 +1307,7 @@ impl NitrateCommands {
                     &features,
                     Arc::clone(&clock),
                     quotes.clone(),
+                    &public_uri,
                     ctx,
                 )
             })
@@ -3338,9 +3340,11 @@ fn add_team_to_organization(
     features: &[String],
     clock: Clock,
     quotes: Option<Arc<QuoteChecker>>,
+    public_uri: &str,
     ctx: crate::context::CommandContext,
 ) -> HandlerFuture {
     let features = features.to_vec();
+    let public_uri = public_uri.to_owned();
     Box::pin(async move {
         let Some(profile_id) = ctx.profile_id() else {
             return Err(authentication_required());
@@ -3406,8 +3410,10 @@ fn add_team_to_organization(
             .await?;
 
         if let Some(notifier) = notifier {
-            let team =
-                team.unwrap_or_else(|| Value::map([(Value::kw("id"), Value::Uuid(team_id))]));
+            let team = team.map_or_else(
+                || Value::map([(Value::kw("id"), Value::Uuid(team_id))]),
+                |team| add_organization_photo(team, &public_uri),
+            );
             notifier
                 .publish(
                     team_id,
@@ -5066,6 +5072,30 @@ fn json_to_value(value: &Json) -> Value {
     }
 }
 
+/// `set-team-organization-api` turns the organization logo id into the
+/// public asset URL before the notification is published.
+fn add_organization_photo(team: Value, public_uri: &str) -> Value {
+    let Value::Map(mut map) = team else {
+        return team;
+    };
+    let Some(organization) = map.get_kw("organization").and_then(Value::as_map).cloned() else {
+        return Value::Map(map);
+    };
+    let Some(logo_id) = organization.get_kw("logo-id").and_then(Value::as_uuid) else {
+        return Value::Map(map);
+    };
+    let mut organization = organization;
+    organization.insert(
+        Value::kw("custom-photo"),
+        Value::str(format!(
+            "{}/assets/by-id/{logo_id}",
+            public_uri.trim_end_matches('/')
+        )),
+    );
+    map.insert(Value::kw("organization"), Value::Map(organization));
+    Value::Map(map)
+}
+
 /// `Ok(None)` when the key is absent or null, `Ok(Some(days))` for an
 /// integer, and `Err(())` when the value breaks the schema.
 fn optional_integer(map: &serde_json::Map<String, Json>, key: &str) -> Result<Option<i64>, ()> {
@@ -6366,10 +6396,12 @@ mod tests {
     async fn set_team_organization_posts_the_team() {
         let organization_id = Uuid::from_u128(0x45);
         let team_id = Uuid::from_u128(0x46);
+        let logo_id = Uuid::from_u128(0x47);
         let transport = FakeTransport::new(vec![response(
             200,
             r#"{"id":"00000000-0000-0000-0000-000000000046",
-                "organization":{"name":"Acme","logoId":null}}"#,
+                "organization":{"name":"Acme",
+                                "logoId":"00000000-0000-0000-0000-000000000047"}}"#,
         )]);
         let team = client(Arc::clone(&transport))
             .set_team_organization(organization_id, team_id)
@@ -6383,7 +6415,7 @@ mod tests {
             .and_then(Value::as_map)
             .expect("organization");
         assert_eq!(organization.get_kw("name"), Some(&Value::str("Acme")));
-        assert_eq!(organization.get_kw("logo-id"), Some(&Value::Nil));
+        assert_eq!(organization.get_kw("logo-id"), Some(&Value::Uuid(logo_id)));
 
         let requests = transport.requests();
         assert_eq!(requests[0].method, "POST");

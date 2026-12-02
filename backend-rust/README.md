@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M340 已有：组织团队照片。`add-team-to-organization` 接到
+  `public-uri`，Nitrate 回包先经 `add_organization_photo`，在
+  `organization` 下写 `custom-photo = <public-uri>/assets/by-id/<logo-id>`；
+  缺团队、缺组织或缺 logo id 时保持原值。rpc nitrate 119 条、rpc lib
+  347 条通过。已知偏差：未跑真实 Nitrate，只认 UUID 形状的 logo id。
 - M339 已有：Nitrate 团队回传。`set_team_organization` 改为返回
   `Option<Value>`，客户端读取 `add-team` 的 JSON 回包并把 camelCase 键
   转成 kebab-case 关键字、UUID 字符串转 `Uuid`；加入组织通知因此能

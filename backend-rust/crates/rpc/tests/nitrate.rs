@@ -4315,6 +4315,7 @@ fn owner_team_store() -> Arc<dyn NitrateTeamStore> {
 
 #[tokio::test]
 async fn add_team_attaches_it_and_prepares_new_members() {
+    let logo_id = Uuid::from_u128(0x0e);
     let client = joining_client_with_members(
         organization_permissions(
             PROFILE,
@@ -4330,7 +4331,10 @@ async fn add_team_attaches_it_and_prepares_new_members() {
         (Value::kw("id"), Value::Uuid(MOVED_TEAM)),
         (
             Value::kw("organization"),
-            Value::map([(Value::kw("name"), Value::str("Target"))]),
+            Value::map([
+                (Value::kw("name"), Value::str("Target")),
+                (Value::kw("logo-id"), Value::Uuid(logo_id)),
+            ]),
         ),
     ]));
     let writes = Arc::new(OrganizationWrites::default());
@@ -4387,6 +4391,12 @@ async fn add_team_attaches_it_and_prepares_new_members() {
         .and_then(Value::as_map)
         .expect("organization");
     assert_eq!(organization.get_kw("name"), Some(&Value::str("Target")));
+    assert_eq!(
+        organization.get_kw("custom-photo"),
+        Some(&Value::str(format!(
+            "http://penpot.test/assets/by-id/{logo_id}"
+        )))
+    );
 }
 
 #[derive(Default)]

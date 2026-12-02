@@ -2764,6 +2764,13 @@ M339 把 Nitrate 的 add-team 回包带进通知：set_team_organization 改为
 team.id。rpc nitrate 119 条、rpc lib 347 条通过；fmt 与 clippy 通过。
 已知偏差：未按 logo-id 合成 custom-photo；未跑真实 Nitrate。
 
+M340 把组织 logo 合成为通知照片：add-team-to-organization 接到
+public-uri，Nitrate 回包先经 add_organization_photo，在 organization
+下写 custom-photo = <public-uri>/assets/by-id/<logo-id>；缺团队、缺
+组织或缺 logo id 时保持原值，缺回包时仍回退 team.id。rpc nitrate 119
+条、rpc lib 347 条通过；fmt 与 clippy 通过。已知偏差：未跑真实
+Nitrate，只认 UUID 形状的 logo id。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
