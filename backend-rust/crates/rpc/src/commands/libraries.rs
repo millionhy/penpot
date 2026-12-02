@@ -17,7 +17,8 @@ use transit::{Map, Value};
 use uuid::Uuid;
 
 use super::files::{
-    corrupt_file_data, load_realized_file_data, FileBlobStore, FileBundleRow, FileStore, LibraryRow,
+    corrupt_file_data, read_file_data_for_analytics, FileBlobStore, FileBundleRow, FileStore,
+    LibraryRow,
 };
 use super::projects::ProjectStore;
 use super::summary;
@@ -499,7 +500,9 @@ async fn cached_library_summary(
         }
     }
 
-    let data = load_realized_file_data(store, blob_store, file_id, bundle).await?;
+    // `get-team-shared-files` reuses `get-file-with-summary`, whose uncached
+    // branch reads through `bfc/get-file` and therefore migrates.
+    let data = read_file_data_for_analytics(store, blob_store, bundle, file_id).await?;
     let summary = summary::calc_library_summary(&data).ok_or_else(corrupt_file_data)?;
     if let Some(cache) = cache {
         let encoded = transit::encode(&Value::Map(summary.clone()));

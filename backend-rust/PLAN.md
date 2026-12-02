@@ -2900,6 +2900,11 @@ M355 让 `get-file-summary` 复用同一读路径：库摘要计算前旧文件�
 `redis-cache` 摘要缓存与 `get-team-shared-files` 迁移未接，未跑 live
 PG。
 
+M356 把同一读路径接到 `get-team-shared-files`：`cached_library_summary`
+缓存未命中时先迁移再算摘要，缓存命中仍直接返回；旧
+`load_realized_file_data` 删除。rpc files 新增 1 条、团队共享文件 5
+条与全量 169 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

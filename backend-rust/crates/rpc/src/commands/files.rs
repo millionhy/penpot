@@ -1978,7 +1978,7 @@ async fn read_file_data(
 /// `get-file-summary`). Clojure runs `bfc/get-file` there and walks the data
 /// under `pmap/*load-fn*`, so pointers resolve even when the client claims the
 /// feature. Do the same: migrate when needed, otherwise realize every pointer.
-async fn read_file_data_for_analytics(
+pub(crate) async fn read_file_data_for_analytics(
     store: &dyn FileStore,
     blob_store: Option<&dyn FileBlobStore>,
     row: &FileBundleRow,
@@ -2197,27 +2197,6 @@ fn get_file_summary(
         summary.insert(Value::kw("name"), Value::str(row.name));
         Ok(CommandResult::ok(Value::Map(summary)))
     })
-}
-
-pub(crate) async fn load_realized_file_data(
-    store: &dyn FileStore,
-    blob_store: Option<&dyn FileBlobStore>,
-    file_id: Uuid,
-    row: &FileBundleRow,
-) -> Result<Value, Cause> {
-    let data = decode_file_blob(
-        row.backend,
-        row.data.as_deref(),
-        row.storage_ref_id.as_deref(),
-        blob_store,
-    )
-    .await?;
-    let loader = FilePointers {
-        store,
-        blob_store,
-        file_id,
-    };
-    realize::realize_pointers(data, &loader).await
 }
 
 /// Resolve `perms/get-file-read-permissions`: a membership relation wins over
