@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M323 已有：`add-obj :obj` 完整形状 schema。`fileschema::validate_shape`
+  提供容器无关入口，要求 selrect/points/transform/transform-inverse/
+  parent-id/frame-id 与类型分支，`check_add_obj` 统一转调。changes 77 条、
+  fileschema 59 条、pg 76 条、rpc 全量通过。已知偏差：`mod-obj` 的
+  assign/set 值仍浅检查。
 - M322 已有：共享 `fileschema` crate。`rpc::file_schema` 的全部检查搬到
   `crates/fileschema`，`rpc` 侧改为 `pub use` 转发，`pg` 的调用路径不变。
   fileschema 58 条、rpc lib 347 条、pg 76 条通过。已知偏差：纯搬家，

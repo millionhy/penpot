@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 errors = { path = "../errors" }
+fileschema = { path = "../fileschema" }
 transit = { path = "../transit" }
 uuid.workspace = true
 

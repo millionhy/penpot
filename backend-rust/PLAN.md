@@ -2651,6 +2651,12 @@ rpc/src/file_schema.rs 改成 pub use 转发，pg 侧 rpc::file_schema::* 路径
 不变。fileschema 58 条、rpc lib 347 条、pg 76 条通过；fmt 与 clippy 通过。
 已知偏差：纯搬家，add-obj :obj 仍走浅检查。
 
+M323 把 add-obj :obj 提升到完整形状 schema：fileschema::validate_shape 提供
+容器无关入口，要求 selrect/points/transform/transform-inverse/parent-id/
+frame-id 与类型分支；check_add_obj 统一转调并加 add-obj :obj: 前缀。
+changes 77 条、fileschema 59 条、pg 76 条、rpc 全量（含文件集成 159 条）
+通过；fmt 与 clippy 通过。已知偏差：mod-obj 的 assign/set 值仍浅检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

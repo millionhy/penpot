@@ -1097,6 +1097,30 @@ mod tests {
         };
         let text = format!("{cause:?}");
         assert!(text.contains("change 0: del-page has no :id"), "{text}");
+
+        let mut input = update_input();
+        input.changes = vec![Value::map([
+            (Value::kw("type"), Value::kw("add-obj")),
+            (Value::kw("id"), Value::Uuid(Uuid::nil())),
+            (Value::kw("frame-id"), Value::Uuid(Uuid::nil())),
+            (
+                Value::kw("obj"),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("name"), Value::str("Rect")),
+                    (Value::kw("x"), Value::Double(0.0)),
+                    (Value::kw("y"), Value::Double(0.0)),
+                    (Value::kw("width"), Value::Double(10.0)),
+                    (Value::kw("height"), Value::Double(10.0)),
+                ]),
+            ),
+        ])];
+        let Err(cause) = build_data(None, &locked, &input, false, &Libraries::new()).await else {
+            panic!("shape schema error expected");
+        };
+        let text = format!("{cause:?}");
+        assert!(text.contains("has no :selrect"), "{text}");
     }
 
     #[tokio::test]

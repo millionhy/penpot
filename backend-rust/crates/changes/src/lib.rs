@@ -379,27 +379,13 @@ fn check_add_obj(change: &Map, errors: &mut Vec<String>) {
     match change.get_kw("obj") {
         None => errors.push("add-obj has no :obj".to_owned()),
         Some(obj) => {
-            let Some(obj) = obj.as_map() else {
+            if obj.as_map().is_none() {
                 errors.push("add-obj :obj is not a map".to_owned());
                 return;
-            };
-            let label = "add-obj :obj";
-            check_required_uuid(obj, "id", label, errors);
-            match obj.get_kw("type") {
-                Some(value) if value.as_keyword().is_some() => {}
-                Some(_) => errors.push("add-obj :obj :type is not a keyword".to_owned()),
-                None => errors.push("add-obj :obj has no :type".to_owned()),
             }
-            check_required_string(obj, "name", label, errors);
-            for key in ["x", "y", "width", "height"] {
-                if let Some(value) = obj.get_kw(key) {
-                    if !safe_number(value) {
-                        errors.push(format!("{label} :{key} is not a safe number"));
-                    }
-                }
+            for error in fileschema::validate_shape(obj) {
+                errors.push(format!("add-obj :obj: {error}"));
             }
-            check_optional_uuid(obj, "frame-id", label, errors);
-            check_optional_uuid(obj, "parent-id", label, errors);
         }
     }
 }
@@ -4337,18 +4323,7 @@ mod tests {
                 (kw("id"), Value::Uuid(RECT)),
                 (kw("component-id"), Value::Uuid(COMPONENT)),
                 (kw("frame-id"), Value::Uuid(ROOT_ID)),
-                (
-                    kw("obj"),
-                    Value::map([
-                        (kw("id"), Value::Uuid(RECT)),
-                        (kw("type"), kw("rect")),
-                        (kw("name"), Value::str("Rect")),
-                        (kw("x"), Value::Double(1.5)),
-                        (kw("y"), Value::Integer(2)),
-                        (kw("width"), Value::Integer(10)),
-                        (kw("height"), Value::Integer(20)),
-                    ]),
-                ),
+                (kw("obj"), rect(RECT)),
             ]),
             Value::map([
                 (kw("type"), kw("mod-obj")),
@@ -4462,7 +4437,7 @@ mod tests {
                         ]),
                     ),
                 ]),
-                "add-obj :obj has no :type",
+                "has no :type",
             ),
             (
                 Value::map([
@@ -4478,7 +4453,27 @@ mod tests {
                         ]),
                     ),
                 ]),
-                "add-obj :obj :name is not a string",
+                ":name is not a string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                    (
+                        kw("obj"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(RECT)),
+                            (kw("type"), kw("rect")),
+                            (kw("name"), Value::str("Rect")),
+                            (kw("x"), Value::Double(0.0)),
+                            (kw("y"), Value::Double(0.0)),
+                            (kw("width"), Value::Double(10.0)),
+                            (kw("height"), Value::Double(10.0)),
+                        ]),
+                    ),
+                ]),
+                "has no :selrect",
             ),
             (
                 Value::map([
@@ -4505,7 +4500,7 @@ mod tests {
                         ]),
                     ),
                 ]),
-                "add-obj :obj :width is not a safe number",
+                ":width is not a safe number",
             ),
             (
                 Value::map([(kw("type"), kw("mod-obj")), (kw("id"), Value::Uuid(RECT))]),
@@ -5781,10 +5776,50 @@ mod tests {
     }
 
     fn rect(id: Uuid) -> Value {
+        let number = |value: f64| Value::Double(value);
+        let point = |x: f64, y: f64| Value::map([(kw("x"), number(x)), (kw("y"), number(y))]);
+        let matrix = Value::map([
+            (kw("a"), number(1.0)),
+            (kw("b"), number(0.0)),
+            (kw("c"), number(0.0)),
+            (kw("d"), number(1.0)),
+            (kw("e"), number(0.0)),
+            (kw("f"), number(0.0)),
+        ]);
         Value::map([
             (kw("id"), Value::Uuid(id)),
             (kw("type"), kw("rect")),
             (kw("name"), Value::str("Rect")),
+            (kw("x"), number(0.0)),
+            (kw("y"), number(0.0)),
+            (kw("width"), number(10.0)),
+            (kw("height"), number(10.0)),
+            (
+                kw("selrect"),
+                Value::map([
+                    (kw("x"), number(0.0)),
+                    (kw("y"), number(0.0)),
+                    (kw("width"), number(10.0)),
+                    (kw("height"), number(10.0)),
+                    (kw("x1"), number(0.0)),
+                    (kw("y1"), number(0.0)),
+                    (kw("x2"), number(10.0)),
+                    (kw("y2"), number(10.0)),
+                ]),
+            ),
+            (
+                kw("points"),
+                Value::vector([
+                    point(0.0, 0.0),
+                    point(10.0, 0.0),
+                    point(10.0, 10.0),
+                    point(0.0, 10.0),
+                ]),
+            ),
+            (kw("transform"), matrix.clone()),
+            (kw("transform-inverse"), matrix),
+            (kw("parent-id"), Value::Uuid(ROOT_ID)),
+            (kw("frame-id"), Value::Uuid(ROOT_ID)),
         ])
     }
 

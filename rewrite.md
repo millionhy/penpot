@@ -6031,6 +6031,23 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.418 本轮（2026-12-03，第四百一十七批：backend-rust M323 add-obj 完整形状 schema）
+
+- 目标：把 `add-obj :obj` 从浅检查提升到参考的 `cts/schema:shape`。除
+  id/type/name/x/y/width/height 外，还要求 selrect、points、transform、
+  transform-inverse、parent-id 与 frame-id，并复用 fileschema 的类型分支。
+- 实现：`fileschema::validate_shape` 提供不依赖容器的入口；
+  `check_add_obj` 统一转调它，错误统一加 `add-obj :obj: ` 前缀；测试形状
+  helper 补成完整 rect。
+- 测试：changes 77 条、fileschema 59 条、pg 76 条、rpc 全量（含文件集成
+  159 条）通过；fmt 与 clippy（fileschema/changes/rpc/pg，all targets，
+  `-D warnings`）通过。
+- 已知偏差：`mod-obj` 的 assign/set 值仍按操作类型做浅检查；malli 的其余
+  交叉约束继续补。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.417 本轮（2026-12-03，第四百一十六批：backend-rust M322 抽出共享 fileschema）
 
 - 目标：让文件数据校验与变更校验共用同一份形状检查，为 `add-obj` 接完整

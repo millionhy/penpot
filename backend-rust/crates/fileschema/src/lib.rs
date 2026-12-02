@@ -78,6 +78,26 @@ pub fn validate_file_metadata(metadata: &Value) -> Vec<String> {
     errors
 }
 
+/// Validate one decoded shape against the `cts/schema:shape` invariants.
+///
+/// The change schemas embed full shapes (`add-obj :obj`), while the file data
+/// check reaches the same rules through a page or component container. This
+/// entry point skips the container part and reports problems with the shape
+/// id as the label.
+#[must_use]
+pub fn validate_shape(shape: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(map) = shape.as_map() else {
+        errors.push("shape is not a map".to_owned());
+        return errors;
+    };
+    match map.get_kw("id").and_then(Value::as_uuid) {
+        Some(id) => check_shape_fields(id, map, &mut errors),
+        None => errors.push("shape has no uuid :id".to_owned()),
+    }
+    errors
+}
+
 fn metadata_value<'a>(map: &'a Map, key: &str) -> Option<&'a Value> {
     map.get(&Value::kw(key))
         .or_else(|| map.get(&Value::str(key)))
@@ -5952,5 +5972,33 @@ mod tests {
                 .any(|error| error.contains(":touched is not a set")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn validate_shape_checks_base_fields_without_a_container() {
+        let id = Uuid::from_u128(7);
+        let shape = with_base_attrs(Value::map([
+            (Value::kw("id"), Value::Uuid(id)),
+            (Value::kw("type"), Value::kw("rect")),
+        ]));
+        assert_eq!(validate_shape(&shape), Vec::<String>::new(), "{shape:?}");
+
+        let broken = Value::map([
+            (Value::kw("id"), Value::Uuid(id)),
+            (Value::kw("type"), Value::kw("rect")),
+        ]);
+        let errors = validate_shape(&broken);
+        for needle in ["has no :selrect", "has no :parent-id", "has no :name"] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+
+        let errors = validate_shape(&Value::str("nope"));
+        assert_eq!(errors, vec!["shape is not a map".to_owned()]);
+
+        let errors = validate_shape(&Value::map([(Value::kw("type"), Value::kw("rect"))]));
+        assert_eq!(errors, vec!["shape has no uuid :id".to_owned()]);
     }
 }
