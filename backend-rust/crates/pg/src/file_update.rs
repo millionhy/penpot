@@ -15,8 +15,8 @@ use errors::Cause;
 use rpc::commands::files::{decode_file_blob, FileBlobStore, FileDataBackend};
 use rpc::file_migrations;
 use rpc::file_update::{
-    auto_snapshot_label, AutoSnapshotPolicy, FileDataWriter, FileUpdateInput, FileUpdateResult,
-    FileUpdateStore, LaggedChange,
+    auto_snapshot_label, libraries_required, AutoSnapshotPolicy, FileDataWriter, FileUpdateInput,
+    FileUpdateResult, FileUpdateStore, LaggedChange,
 };
 use rpc::file_validation::{self, Libraries};
 use sqlx::Row;
@@ -279,7 +279,11 @@ impl FileUpdateStore for PgFileUpdateStore {
                 .policy
                 .should_snapshot(locked.revn, locked.modified_at_ms, input.timestamp_ms)
         });
-        let libraries = if input.validation.strict || input.validation.soft {
+        // `update-file-data!` always resolves the libraries before the
+        // migration pass; validation reads the same map.
+        let migration =
+            file_migrations::need_migration(locked.version.map(i64::from), &locked.migrations);
+        let libraries = if libraries_required(input.validation, migration) {
             load_libraries(&mut tx, input.file_id, self.blob_store.as_deref()).await?
         } else {
             Libraries::new()

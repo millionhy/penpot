@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M345 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M346 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M346 已有：迁移读取链接库。`rpc::file_update::libraries_required`
+  在迁移待执行或任一验证 flag 打开时要求加载库；PG 适配器先算
+  `need_migration`，需要时调用 `load_libraries`，迁移与引用完整性校验
+  共用同一份 `Libraries`，对齐 Clojure 在 `fmg/migrate-file libs`
+  前解析库的顺序。rpc lib 350 条、pg lib 76 条通过。已知偏差：导入
+  路径在参考实现里也是空库集合（relations 最后才写），`get-file` 读
+  路径仍不迁移，未跑 live PG。
 - M345 已有：导入文件 schema 校验。`BinfileImportCommands` 与
   `CloneTemplateCommands` 新增 `with_file_schema_validation(strict,
   soft)`；v1/v3 管线在迁移之后跑 `save-file!` 的 schema 步骤：strict

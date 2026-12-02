@@ -2819,6 +2819,15 @@ rpc lib 347 条通过；fmt 与 clippy 通过。已知偏差：v3 无条件的
 ctf/check-file（整条 file 记录）未移植，校验仍是 Rust 自写的 schema
 子集；未跑 live PG。
 
+M346 让迁移读取链接库：rpc 新增 libraries_required(validation,
+migration)，迁移待执行或任一验证 flag 打开时要求加载库；PG 适配器按
+need_migration(version, migrations) 决定是否调用 load_libraries，迁移
+与引用完整性校验共用同一份 Libraries，对齐 Clojure
+update-file-data! 在 fmg/migrate-file libs 前解析库的顺序。rpc lib
+350 条（新增 3 条判定用例）、pg lib 76 条通过；fmt 与 clippy 通过。
+已知偏差：导入路径在参考实现里也是空库集合（relations 最后才写），
+get-file 读路径仍不迁移，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

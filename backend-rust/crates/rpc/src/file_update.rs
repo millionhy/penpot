@@ -84,6 +84,16 @@ pub struct ValidationMode {
     pub skip_changes: bool,
 }
 
+/// Whether `update-file` must decode the linked library files.
+///
+/// `update-file-data!` resolves `get-resolved-file-libraries` before the
+/// migration pass, so a pending migration needs the library map even when
+/// both validation flags are off. The referential check reuses that same map.
+#[must_use]
+pub fn libraries_required(validation: ValidationMode, migration: bool) -> bool {
+    migration || validation.strict || validation.soft
+}
+
 /// One `file_change` row newer than the caller's revision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaggedChange {
@@ -138,6 +148,30 @@ mod tests {
             timeout_ms: 0,
         };
         assert!(!policy.should_snapshot(5, Some(NOW), NOW));
+    }
+
+    #[test]
+    fn libraries_load_for_a_pending_migration_without_validation() {
+        assert!(libraries_required(ValidationMode::default(), true));
+    }
+
+    #[test]
+    fn libraries_load_for_either_validation_flag() {
+        let strict = ValidationMode {
+            strict: true,
+            ..ValidationMode::default()
+        };
+        let soft = ValidationMode {
+            soft: true,
+            ..ValidationMode::default()
+        };
+        assert!(libraries_required(strict, false));
+        assert!(libraries_required(soft, false));
+    }
+
+    #[test]
+    fn libraries_are_skipped_when_current_and_unvalidated() {
+        assert!(!libraries_required(ValidationMode::default(), false));
     }
 
     #[test]
