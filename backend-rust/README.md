@@ -963,6 +963,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `:selrect`/`:points` 几何字段。`file_schema` 11 条、rpc 全量
   324 条、pg 库 68 条、fmt 与 clippy 通过。已知偏差：各图形类型的
   专属字段未逐项移植。
+- M228 已有：审计 webhook 分支。`Registry` 给参考清单里的 23 条命令
+  打 `webhook` 标，路由成功后按 `rpc:<name>` 入队；
+  `update-project-pin` 按 profile+project 延迟 5 秒去重，
+  `update-file` 保留自身 2 分钟批量。router 36 条、rpc 全量 324 条、
+  pg 库 68 条、fmt 与 clippy 通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

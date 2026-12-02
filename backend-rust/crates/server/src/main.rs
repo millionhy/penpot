@@ -323,6 +323,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 .with_telemetry(telemetry),
         ));
     }
+    if flags.contains("webhooks") {
+        state = state.with_webhooks(Arc::new(PgWebhookEvents::new(
+            database.clone(),
+            format!("{}:webhooks", config.tenant()),
+        )));
+    }
     if let Some(key) = admin_console_shared_key(&config, secret) {
         state = state.with_shared_key("admin-console", key);
     }

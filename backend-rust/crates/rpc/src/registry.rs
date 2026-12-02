@@ -87,6 +87,8 @@ pub struct Command {
     pub climits: Vec<ClimitLimit>,
     /// `::audit/skip` metadata: the middleware keeps no audit row.
     pub audit: bool,
+    /// `::webhooks/event?`: the middleware queues a webhook event.
+    pub webhook: bool,
     pub handler: Handler,
 }
 
@@ -103,6 +105,7 @@ impl Command {
             transaction: false,
             climits: Vec::new(),
             audit: true,
+            webhook: false,
             handler: Arc::new(handler),
         }
     }
@@ -143,6 +146,13 @@ impl Command {
         self.audit = false;
         self
     }
+
+    /// `::webhooks/event? true`: queue one webhook event after success.
+    #[must_use]
+    pub fn webhook(mut self) -> Self {
+        self.webhook = true;
+        self
+    }
 }
 
 /// `name → command`. Registration order does not matter; lookup is by name.
@@ -151,6 +161,35 @@ pub struct Registry {
     commands: BTreeMap<String, Arc<Command>>,
 }
 
+/// Commands carrying `::webhooks/event? true` in the reference.
+///
+/// `update-file` is absent because it queues its own batched event.
+const WEBHOOK_COMMANDS: [&str; 23] = [
+    "clone-template",
+    "create-comment",
+    "create-comment-thread",
+    "create-file",
+    "create-font-variant",
+    "create-project",
+    "delete-file",
+    "delete-font",
+    "delete-font-variant",
+    "delete-project",
+    "duplicate-file",
+    "duplicate-project",
+    "export-binfile",
+    "import-binfile",
+    "link-file-to-library",
+    "move-files",
+    "move-project",
+    "rename-file",
+    "rename-project",
+    "set-file-shared",
+    "unlink-file-from-library",
+    "update-font",
+    "update-project-pin",
+];
+
 impl Registry {
     #[must_use]
     pub fn new() -> Self {
@@ -158,7 +197,10 @@ impl Registry {
     }
 
     /// Insert a command, replacing any previous one with the same name.
-    pub fn register(&mut self, command: Command) {
+    pub fn register(&mut self, mut command: Command) {
+        if WEBHOOK_COMMANDS.contains(&command.name.as_str()) {
+            command.webhook = true;
+        }
         self.commands
             .insert(command.name.clone(), Arc::new(command));
     }

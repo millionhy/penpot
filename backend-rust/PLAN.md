@@ -2076,6 +2076,13 @@ keyword `:type`、组件引用 UUID、`:shapes` 的 UUID 列表、
 `:fills`/`:strokes` 的 map 列表，以及 `:selrect`/`:points` 的
 数字几何字段。`file_schema` 11 条、rpc 全量 324 条、pg 库 68 条、
 fmt 与 clippy 通过。已知偏差：各图形类型的专属字段未逐项移植。
+M228 补审计 webhook 分支：`Command` 增加 `webhook` 元数据，
+`Registry` 按参考清单给 23 条命令打标；路由成功后用 `event_payload`
+生成事件，默认 `rpc:<name>` 单条入队，`update-project-pin` 按
+`profile-id + project-id` 延迟 5 秒去重。`WebhookEvents::submit`
+增加 `dedupe` 参数，`update-file` 保留 2 分钟批量。`server` 在
+`webhooks` flag 下给 `AppState` 注入 `PgWebhookEvents`。router 36 条、
+rpc 全量 324 条、pg 库 68 条、fmt 与 clippy 通过。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

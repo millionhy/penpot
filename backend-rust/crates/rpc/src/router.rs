@@ -22,6 +22,15 @@ use crate::context::{CommandContext, Identity, Module};
 use crate::params::{merge_params, parse_query, ValidationError};
 use crate::registry::{authorize, HandlerFuture, Registry};
 use crate::response::{encode, CommandResult};
+use crate::webhook_events::{self, WebhookEvents};
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
 
 /// `x-shared-key: <key-id> <key>` entries (`::setup/shared-keys`).
 pub type SharedKeys = BTreeMap<String, String>;
@@ -108,6 +117,8 @@ pub struct AppState {
     pub climiter: Option<Arc<ConcurrencyLimiter>>,
     /// `mw/wrap-audit`: `None` leaves the stage a no-op.
     pub audit: Option<Arc<AuditRecorder>>,
+    /// `::webhooks/event?`: `None` leaves the stage a no-op.
+    pub webhooks: Option<Arc<dyn WebhookEvents>>,
     pub shared_keys: SharedKeys,
     pub public_uri: String,
     pub options: Options,
@@ -122,6 +133,7 @@ impl AppState {
             transactions: Arc::new(NoTransactions),
             climiter: None,
             audit: None,
+            webhooks: None,
             shared_keys: SharedKeys::new(),
             public_uri: "http://localhost:3449".to_owned(),
             options: Options::default(),
@@ -149,6 +161,12 @@ impl AppState {
     #[must_use]
     pub fn with_audit(mut self, audit: Arc<AuditRecorder>) -> Self {
         self.audit = Some(audit);
+        self
+    }
+
+    #[must_use]
+    pub fn with_webhooks(mut self, webhooks: Arc<dyn WebhookEvents>) -> Self {
+        self.webhooks = Some(webhooks);
         self
     }
 
@@ -357,6 +375,15 @@ async fn dispatch_inner(
             }
         }
     }
+    if result.is_ok() && command.webhook {
+        if let Some(webhooks) = &state.webhooks {
+            let payload = webhook_events::event_payload(now_ms(), &command.name, &ctx);
+            let (label, delay_ms, dedupe) = webhook_batch(&command.name, &ctx);
+            if let Err(error) = webhooks.submit(payload, label, delay_ms, dedupe).await {
+                tracing::warn!(command = %name, ?error, "webhook event could not be queued");
+            }
+        }
+    }
 
     let response = match result {
         Ok(result) => encode(&result, verbose),
@@ -367,6 +394,25 @@ async fn dispatch_inner(
         return Response::from_parts(parts, axum::body::Body::empty());
     }
     response
+}
+
+/// `::webhooks/batch-key`/`batch-timeout`: only `update-project-pin`
+/// batches in the reference; every other command queues one event.
+fn webhook_batch(name: &str, ctx: &CommandContext) -> (String, i64, bool) {
+    if name != "update-project-pin" {
+        return (format!("rpc:{name}"), 0, false);
+    }
+    let profile = ctx.profile_id().unwrap_or_else(Uuid::nil);
+    let project = ctx
+        .params
+        .get_kw("id")
+        .and_then(Value::as_uuid)
+        .unwrap_or_else(Uuid::nil);
+    (
+        format!("rpc:update-project-pin:{profile}:{project}"),
+        webhook_events::UPDATE_PROJECT_PIN_BATCH_MS,
+        true,
+    )
 }
 
 /// `mw/wrap-cors`: every response varies by `Origin`; the permissive headers

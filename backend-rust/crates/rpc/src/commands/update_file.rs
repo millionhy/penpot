@@ -384,7 +384,10 @@ async fn record_events(
     if let Some(webhooks) = webhooks {
         let payload = webhook_payload(profile_id, file, features, now_ms);
         let label = format!("rpc:update-file:{profile_id}:{}", file.id);
-        if let Err(error) = webhooks.submit(payload, label, UPDATE_FILE_BATCH_MS).await {
+        if let Err(error) = webhooks
+            .submit(payload, label, UPDATE_FILE_BATCH_MS, true)
+            .await
+        {
             tracing::warn!("update-file webhook submission failed: {error:?}");
         }
     }

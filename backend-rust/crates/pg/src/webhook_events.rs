@@ -72,17 +72,25 @@ impl PgWebhookEvents {
 
 #[async_trait]
 impl WebhookEvents for PgWebhookEvents {
-    async fn submit(&self, payload: Value, label: String, delay_ms: i64) -> Result<(), Cause> {
+    async fn submit(
+        &self,
+        payload: Value,
+        label: String,
+        delay_ms: i64,
+        dedupe: bool,
+    ) -> Result<(), Cause> {
         let now_ms = now_ms();
         let mut tx = self.database.pool().begin().await.map_err(db::map_sqlx)?;
-        sqlx::query(SQL_DELETE_PENDING)
-            .bind(TASK_PROCESS_WEBHOOK_EVENT)
-            .bind(&self.queue)
-            .bind(&label)
-            .bind(now_ms)
-            .execute(&mut *tx)
-            .await
-            .map_err(db::map_sqlx)?;
+        if dedupe {
+            sqlx::query(SQL_DELETE_PENDING)
+                .bind(TASK_PROCESS_WEBHOOK_EVENT)
+                .bind(&self.queue)
+                .bind(&label)
+                .bind(now_ms)
+                .execute(&mut *tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
         insert_task(
             &mut tx,
             TASK_PROCESS_WEBHOOK_EVENT,

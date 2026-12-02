@@ -384,24 +384,32 @@ impl AuditStore for AuditRows {
 }
 
 /// Records `process-webhook-event` submissions.
+type WebhookCall = (Value, String, i64, bool);
+
 #[derive(Clone, Default)]
 struct WebhookSubmissions {
-    calls: Arc<Mutex<Vec<(Value, String, i64)>>>,
+    calls: Arc<Mutex<Vec<WebhookCall>>>,
 }
 
 impl WebhookSubmissions {
-    fn calls(&self) -> Vec<(Value, String, i64)> {
+    fn calls(&self) -> Vec<WebhookCall> {
         self.calls.lock().expect("webhook calls").clone()
     }
 }
 
 #[async_trait::async_trait]
 impl WebhookEvents for WebhookSubmissions {
-    async fn submit(&self, payload: Value, label: String, delay_ms: i64) -> Result<(), Cause> {
+    async fn submit(
+        &self,
+        payload: Value,
+        label: String,
+        delay_ms: i64,
+        dedupe: bool,
+    ) -> Result<(), Cause> {
         self.calls
             .lock()
             .expect("webhook calls")
-            .push((payload, label, delay_ms));
+            .push((payload, label, delay_ms, dedupe));
         Ok(())
     }
 }
@@ -4652,8 +4660,9 @@ async fn update_file_queues_one_batched_webhook_event() {
 
     let calls = webhooks.calls();
     assert_eq!(calls.len(), 1);
-    let (payload, label, delay_ms) = &calls[0];
+    let (payload, label, delay_ms, dedupe) = &calls[0];
     assert_eq!(*delay_ms, rpc::webhook_events::UPDATE_FILE_BATCH_MS);
+    assert!(*dedupe);
     assert_eq!(label, &format!("rpc:update-file:{PROFILE}:{FILE_A}"));
     assert_eq!(
         payload,

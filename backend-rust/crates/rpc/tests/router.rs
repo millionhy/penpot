@@ -10,6 +10,7 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use rpc::commands::audit::{AuditRow, AuditStore};
+use rpc::webhook_events::WebhookEvents;
 use rpc::{
     build_router, context_snapshot, AppState, AuthPolicy, AuthType, Command, CommandResult,
     HandlerFuture, Identity, Options, ParamKind, ParamSchema, ParamSpec, Registry, SessionResolver,
@@ -863,4 +864,107 @@ async fn a_skipped_command_writes_no_audit_row() {
     let (status, _, _) = send(&build_router(state), post("/api/rpc/command/echo", "{}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(store.0.lock().expect("lock").is_empty());
+}
+
+struct RecordingWebhooks(std::sync::Mutex<Vec<(Value, String, i64, bool)>>);
+
+#[async_trait::async_trait]
+impl WebhookEvents for RecordingWebhooks {
+    async fn submit(
+        &self,
+        payload: Value,
+        label: String,
+        delay_ms: i64,
+        dedupe: bool,
+    ) -> Result<(), rpc::errors::Cause> {
+        self.0
+            .lock()
+            .expect("lock")
+            .push((payload, label, delay_ms, dedupe));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_webhook_command_queues_one_event() {
+    let hooks = Arc::new(RecordingWebhooks(std::sync::Mutex::new(Vec::new())));
+    let mut registry = Registry::new();
+    registry.register(
+        Command::new("rename-file", |ctx| {
+            Box::pin(async move { Ok(context_snapshot(&ctx)) })
+        })
+        .public(),
+    );
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(TestResolver))
+        .with_webhooks(Arc::clone(&hooks) as Arc<dyn WebhookEvents>);
+    let (status, _, _) = send(
+        &build_router(state),
+        post("/api/rpc/command/rename-file", r#"{"name":"x"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let calls = hooks.0.lock().expect("lock");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "rpc:rename-file");
+    assert_eq!(calls[0].2, 0);
+    assert!(!calls[0].3);
+    assert_eq!(
+        calls[0].0.get_kw("name").and_then(Value::as_str),
+        Some("rename-file")
+    );
+}
+
+#[tokio::test]
+async fn an_unmarked_command_queues_no_webhook_event() {
+    let hooks = Arc::new(RecordingWebhooks(std::sync::Mutex::new(Vec::new())));
+    let mut registry = Registry::new();
+    registry.register(
+        Command::new("echo", |ctx| {
+            Box::pin(async move { Ok(context_snapshot(&ctx)) })
+        })
+        .public(),
+    );
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(TestResolver))
+        .with_webhooks(Arc::clone(&hooks) as Arc<dyn WebhookEvents>);
+    let (status, _, _) = send(&build_router(state), post("/api/rpc/command/echo", "{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hooks.0.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
+async fn update_project_pin_batches_by_profile_and_project() {
+    let hooks = Arc::new(RecordingWebhooks(std::sync::Mutex::new(Vec::new())));
+    let mut registry = Registry::new();
+    registry.register(
+        Command::new("update-project-pin", |ctx| {
+            Box::pin(async move { Ok(context_snapshot(&ctx)) })
+        })
+        .public(),
+    );
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(TestResolver))
+        .with_webhooks(Arc::clone(&hooks) as Arc<dyn WebhookEvents>);
+    let body = transit::encode(&Value::map([
+        (
+            Value::kw("id"),
+            Value::Uuid(FILE.parse().expect("file uuid")),
+        ),
+        (Value::kw("is-pinned"), Value::Bool(true)),
+    ]));
+    let (status, _, _) = send(
+        &build_router(state),
+        post("/api/rpc/command/update-project-pin", &body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let calls = hooks.0.lock().expect("lock");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        format!("rpc:update-project-pin:{}:{FILE}", Uuid::nil())
+    );
+    assert_eq!(calls[0].2, rpc::webhook_events::UPDATE_PROJECT_PIN_BATCH_MS);
+    assert!(calls[0].3);
 }
