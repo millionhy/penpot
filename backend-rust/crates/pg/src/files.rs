@@ -18,22 +18,25 @@
 //! as Clojure and brings their projects back as well.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
-    ChunkReservation, DeletedFileRow, FileBundleRow, FileCopy, FileDataBackend, FileEtagRow,
-    FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow, FileProjectRow,
-    FileSharedRow, FileStore, ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome,
-    UploadSessionChunks,
+    ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCopy, FileDataBackend,
+    FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts, FileMediaObjectRow,
+    FileProjectRow, FileSharedRow, FileStore, ObjectThumbnailRow, RenamedFile,
+    SetFileSharedOutcome, UploadSessionChunks,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::shares::ShareStore;
 use rpc::commands::viewer::ShareLinkRow;
+use rpc::file_update::FileDataWriter;
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::library::{self, AbsorbSource};
 use crate::task;
 
 /// `sql:file-permissions`, folded like `get-file-permissions`.
@@ -403,15 +406,6 @@ const SQL_FILE_SHARED_STATE: &str = "SELECT id, name, is_shared \
     AND deleted_at IS NULL \
     FOR UPDATE";
 
-/// `sql:get-referenced-files`, reduced to an existence check.
-const SQL_FILE_LIBRARY_HAS_DEPENDENTS: &str = "SELECT EXISTS ( \
-        SELECT 1 \
-          FROM file_library_rel AS flr \
-          JOIN file AS f ON (f.id = flr.file_id) \
-         WHERE flr.library_file_id = $1 \
-           AND (f.deleted_at IS NULL OR f.deleted_at > now()) \
-    ) AS has_dependents";
-
 const SQL_FILE_MARK_SHARED: &str = "UPDATE file \
         SET is_shared = $2, \
             modified_at = to_timestamp($3::bigint::double precision / 1000.0) \
@@ -420,6 +414,14 @@ const SQL_FILE_MARK_SHARED: &str = "UPDATE file \
 
 const SQL_FILE_DROP_LIBRARY_LINKS: &str = "DELETE FROM file_library_rel \
   WHERE library_file_id = $1";
+
+/// `mark-file-deleted` first locks the row, then optionally absorbs the
+/// library before touching any relation.
+const SQL_LOCK_FILE_FOR_DELETE: &str = "SELECT id, COALESCE(is_shared, false) AS is_shared \
+   FROM file \
+  WHERE id = $1 \
+    AND deleted_at IS NULL \
+    FOR UPDATE";
 
 /// `sql:delete-broken-relations`.
 pub(crate) const SQL_DELETE_BROKEN_RELATIONS: &str = "WITH broken AS ( \
@@ -483,15 +485,38 @@ const SQL_RESTORE_FILES_CANDIDATES: &str = "SELECT f.id, f.project_id \
     AND f.id = ANY($2)";
 
 /// PostgreSQL file store.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgFileStore {
     database: Database,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    file_data_writer: Option<Arc<dyn FileDataWriter>>,
+    file_data_backend: FileDataBackend,
 }
 
 impl PgFileStore {
     #[must_use]
     pub fn new(database: Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            blob_store: None,
+            file_data_writer: None,
+            file_data_backend: FileDataBackend::Db,
+        }
+    }
+
+    /// Attach the blob reader, writer and target backend used when
+    /// `absorb-library` rewrites consumer files.
+    #[must_use]
+    pub fn with_file_data(
+        mut self,
+        blob_store: Arc<dyn FileBlobStore>,
+        file_data_writer: Arc<dyn FileDataWriter>,
+        file_data_backend: FileDataBackend,
+    ) -> Self {
+        self.blob_store = Some(blob_store);
+        self.file_data_writer = Some(file_data_writer);
+        self.file_data_backend = file_data_backend;
+        self
     }
 
     #[must_use]
@@ -686,16 +711,18 @@ impl FileStore for PgFileStore {
         }
 
         if current {
-            let has_dependents: bool = sqlx::query(SQL_FILE_LIBRARY_HAS_DEPENDENTS)
-                .bind(file_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db::map_sqlx)?
-                .try_get("has_dependents")
-                .map_err(db::map_sqlx)?;
-            if has_dependents {
-                tx.rollback().await.map_err(db::map_sqlx)?;
-                return Ok(Some(SetFileSharedOutcome::NeedsAbsorb));
+            if library::has_consumers(&mut tx, file_id).await? {
+                library::absorb_library(
+                    &mut tx,
+                    AbsorbSource {
+                        blobs: self.blob_store.as_deref(),
+                        writer: self.file_data_writer.as_deref(),
+                        backend: self.file_data_backend,
+                    },
+                    file_id,
+                    now_ms,
+                )
+                .await?;
             }
             sqlx::query(SQL_FILE_DROP_LIBRARY_LINKS)
                 .bind(file_id)
@@ -728,21 +755,38 @@ impl FileStore for PgFileStore {
         queue: &str,
     ) -> Result<bool, Cause> {
         let mut tx = self.database.begin().await?;
-        let row = sqlx::query(
+        let Some(row) = sqlx::query(SQL_LOCK_FILE_FOR_DELETE)
+            .bind(file_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?
+        else {
+            return Ok(false);
+        };
+        let is_shared: bool = row.try_get("is_shared").map_err(db::map_sqlx)?;
+        if is_shared && library::has_consumers(&mut tx, file_id).await? {
+            library::absorb_library(
+                &mut tx,
+                AbsorbSource {
+                    blobs: self.blob_store.as_deref(),
+                    writer: self.file_data_writer.as_deref(),
+                    backend: self.file_data_backend,
+                },
+                file_id,
+                now_ms,
+            )
+            .await?;
+        }
+        sqlx::query(
             "UPDATE file \
                 SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
-              WHERE id = $1 \
-                AND deleted_at IS NULL \
-          RETURNING id",
+              WHERE id = $1",
         )
         .bind(file_id)
         .bind(deleted_at_ms)
-        .fetch_optional(&mut *tx)
+        .execute(&mut *tx)
         .await
         .map_err(db::map_sqlx)?;
-        if row.is_none() {
-            return Ok(false);
-        }
 
         sqlx::query("DELETE FROM file_library_rel WHERE library_file_id = $1")
             .bind(file_id)

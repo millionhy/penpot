@@ -344,10 +344,6 @@ pub enum SetFileSharedOutcome {
     Updated(FileSharedRow),
     /// The row already had the requested value; nothing was written.
     Unchanged(FileSharedRow),
-    /// Turning sharing off would orphan assets in dependent files. The
-    /// `absorb-library` blob rewrite is not ported, so the adapter aborts
-    /// before deleting any relation.
-    NeedsAbsorb,
 }
 
 /// The row `get-file-info` exposes.
@@ -1489,7 +1485,6 @@ fn set_file_shared(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext)
         };
         let row = match outcome {
             SetFileSharedOutcome::Updated(row) | SetFileSharedOutcome::Unchanged(row) => row,
-            SetFileSharedOutcome::NeedsAbsorb => return Err(library_absorb_unsupported()),
         };
         Ok(CommandResult::ok(Value::map([
             (Value::kw("id"), Value::Uuid(row.id)),
@@ -3840,17 +3835,6 @@ pub fn cant_move_to_same_project() -> Cause {
         "validation",
         "cant-move-to-same-project",
         Some("Unable to move a file to the same project"),
-    )
-}
-
-/// Unsharing a library with dependent files needs `absorb-library`, which
-/// rewrites every consumer's blob. That write path stays out of scope.
-#[must_use]
-pub fn library_absorb_unsupported() -> Cause {
-    cause(
-        "restriction",
-        "library-absorb-unsupported",
-        Some("unsharing a library with dependent files needs absorb-library"),
     )
 }
 

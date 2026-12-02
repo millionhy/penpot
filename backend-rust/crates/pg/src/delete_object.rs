@@ -5,16 +5,23 @@
 //! `objects-gc` later removes the marked rows and touches the media objects
 //! they referenced.
 //!
-//! Library absorb is skipped when a shared file is removed. Clojure treats an
-//! absorb failure as non-fatal and Rust's Fressian writer is not available in
-//! this phase, so the file deletion still proceeds after a warning.
+//! Library absorption runs in a savepoint when a shared file is removed.
+//! Clojure treats an absorb failure as non-fatal, so the deletion still
+//! proceeds after a warning.
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use errors::Cause;
+use rpc::commands::files::{FileBlobStore, FileDataBackend};
+use rpc::file_update::FileDataWriter;
 use sqlx::{Postgres, Row, Transaction};
 use transit::{Map, Value};
 use uuid::Uuid;
 use worker::{DeleteObject, ServiceError};
+
+use crate::library::{self, AbsorbSource};
 
 const SQL_MARK_SNAPSHOT_CHANGE: &str = "UPDATE file_change \
         SET deleted_at = to_timestamp($3::bigint::double precision / 1000.0) \
@@ -81,16 +88,39 @@ const SQL_ACTIVE_OWNED_TEAMS: &str = "SELECT t.id \
     AND t.deleted_at IS NULL";
 
 /// PostgreSQL `delete-object` service.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgDeleteObject {
     database: db::Database,
+    blob_store: Option<Arc<dyn FileBlobStore>>,
+    file_data_writer: Option<Arc<dyn FileDataWriter>>,
+    file_data_backend: FileDataBackend,
 }
 
 impl PgDeleteObject {
     /// Wrap a database handle.
     #[must_use]
     pub fn new(database: db::Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            blob_store: None,
+            file_data_writer: None,
+            file_data_backend: FileDataBackend::Db,
+        }
+    }
+
+    /// Attach the blob access used to absorb shared libraries before the
+    /// file is deleted.
+    #[must_use]
+    pub fn with_file_data(
+        mut self,
+        blob_store: Arc<dyn FileBlobStore>,
+        file_data_writer: Arc<dyn FileDataWriter>,
+        file_data_backend: FileDataBackend,
+    ) -> Self {
+        self.blob_store = Some(blob_store);
+        self.file_data_writer = Some(file_data_writer);
+        self.file_data_backend = file_data_backend;
+        self
     }
 
     /// The wrapped database handle.
@@ -111,10 +141,22 @@ impl DeleteObject for PgDeleteObject {
             .map_err(|cause| ServiceError::new(format!("{cause:?}")))?;
         let affected = match options.object.as_str() {
             "snapshot" => delete_snapshot(&mut tx, &options).await?,
-            "file" => delete_file(&mut tx, options.id, options.deleted_at).await?,
-            "project" => delete_project(&mut tx, options.id, options.deleted_at).await?,
-            "team" => delete_team(&mut tx, options.id, options.deleted_at).await?,
-            "profile" => delete_profile(&mut tx, options.id, options.deleted_at).await?,
+            "file" => {
+                self.delete_file(&mut tx, options.id, options.deleted_at)
+                    .await?
+            }
+            "project" => {
+                self.delete_project(&mut tx, options.id, options.deleted_at)
+                    .await?
+            }
+            "team" => {
+                self.delete_team(&mut tx, options.id, options.deleted_at)
+                    .await?
+            }
+            "profile" => {
+                self.delete_profile(&mut tx, options.id, options.deleted_at)
+                    .await?
+            }
             _ => {
                 tracing::warn!(object = %options.object, "delete-object has no handler");
                 0
@@ -207,117 +249,178 @@ async fn delete_snapshot(
     Ok(changes.rows_affected() + data.rows_affected())
 }
 
-async fn delete_file(
-    tx: &mut Transaction<'static, Postgres>,
-    id: Uuid,
-    deleted_at: DateTime<Utc>,
-) -> std::result::Result<u64, ServiceError> {
-    let row = sqlx::query(SQL_FILE_FOR_DELETE)
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(error)?;
-    let Some(row) = row else {
-        return Ok(0);
-    };
-    let is_shared: Option<bool> = row.try_get("is_shared").map_err(error)?;
-    if is_shared.unwrap_or(false) {
-        tracing::warn!(
-            file_id = %id,
-            "library absorb is not available while deleting a shared file"
-        );
+impl PgDeleteObject {
+    async fn delete_file(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        id: Uuid,
+        deleted_at: DateTime<Utc>,
+    ) -> std::result::Result<u64, ServiceError> {
+        let row = sqlx::query(SQL_FILE_FOR_DELETE)
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(error)?;
+        let Some(row) = row else {
+            return Ok(0);
+        };
+        let is_shared: Option<bool> = row.try_get("is_shared").map_err(error)?;
+        if is_shared.unwrap_or(false) {
+            if let Err(cause) = self.absorb_in_savepoint(tx, id).await {
+                tracing::warn!(
+                    file_id = %id,
+                    error = ?cause,
+                    "library absorb failed; deleting the file anyway"
+                );
+            }
+        }
+
+        let mut affected = 0_u64;
+        for statement in [
+            SQL_MARK_FILE,
+            SQL_MARK_FILE_CHANGES,
+            SQL_MARK_FILE_DATA,
+            SQL_MARK_FILE_MEDIA,
+            SQL_MARK_FILE_THUMBNAILS,
+            SQL_MARK_FILE_OBJECT_THUMBNAILS,
+        ] {
+            affected += sqlx::query(statement)
+                .bind(id)
+                .bind(millis(deleted_at))
+                .execute(&mut **tx)
+                .await
+                .map_err(error)?
+                .rows_affected();
+        }
+        Ok(affected)
     }
 
-    let mut affected = 0_u64;
-    for statement in [
-        SQL_MARK_FILE,
-        SQL_MARK_FILE_CHANGES,
-        SQL_MARK_FILE_DATA,
-        SQL_MARK_FILE_MEDIA,
-        SQL_MARK_FILE_THUMBNAILS,
-        SQL_MARK_FILE_OBJECT_THUMBNAILS,
-    ] {
-        affected += sqlx::query(statement)
+    /// `db/tx-run!` inside the Clojure handler: a failure rolls back to the
+    /// savepoint and the deletion continues.
+    async fn absorb_in_savepoint(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        file_id: Uuid,
+    ) -> std::result::Result<(), Cause> {
+        sqlx::query("SAVEPOINT absorb_library")
+            .execute(&mut **tx)
+            .await
+            .map_err(absorb_error)?;
+        let result = library::absorb_library(
+            tx,
+            AbsorbSource {
+                blobs: self.blob_store.as_deref(),
+                writer: self.file_data_writer.as_deref(),
+                backend: self.file_data_backend,
+            },
+            file_id,
+            Utc::now().timestamp_millis(),
+        )
+        .await;
+        match result {
+            Ok(_) => {
+                sqlx::query("RELEASE SAVEPOINT absorb_library")
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(absorb_error)?;
+                Ok(())
+            }
+            Err(cause) => {
+                sqlx::query("ROLLBACK TO SAVEPOINT absorb_library")
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(absorb_error)?;
+                sqlx::query("RELEASE SAVEPOINT absorb_library")
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(absorb_error)?;
+                Err(cause)
+            }
+        }
+    }
+
+    async fn delete_project(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        id: Uuid,
+        deleted_at: DateTime<Utc>,
+    ) -> std::result::Result<u64, ServiceError> {
+        let mut affected = sqlx::query(SQL_MARK_PROJECT)
             .bind(id)
             .bind(millis(deleted_at))
             .execute(&mut **tx)
             .await
             .map_err(error)?
             .rows_affected();
+        let files: Vec<Uuid> = sqlx::query_scalar(SQL_ACTIVE_FILES_OF_PROJECT)
+            .bind(id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(error)?;
+        for file in files {
+            affected += self.delete_file(tx, file, deleted_at).await?;
+        }
+        Ok(affected)
     }
-    Ok(affected)
-}
 
-async fn delete_project(
-    tx: &mut Transaction<'static, Postgres>,
-    id: Uuid,
-    deleted_at: DateTime<Utc>,
-) -> std::result::Result<u64, ServiceError> {
-    let mut affected = sqlx::query(SQL_MARK_PROJECT)
-        .bind(id)
-        .bind(millis(deleted_at))
-        .execute(&mut **tx)
-        .await
-        .map_err(error)?
-        .rows_affected();
-    let files: Vec<Uuid> = sqlx::query_scalar(SQL_ACTIVE_FILES_OF_PROJECT)
-        .bind(id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(error)?;
-    for file in files {
-        affected += delete_file(tx, file, deleted_at).await?;
+    async fn delete_team(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        id: Uuid,
+        deleted_at: DateTime<Utc>,
+    ) -> std::result::Result<u64, ServiceError> {
+        let mut affected = 0_u64;
+        for statement in [SQL_MARK_TEAM, SQL_MARK_TEAM_FONTS] {
+            affected += sqlx::query(statement)
+                .bind(id)
+                .bind(millis(deleted_at))
+                .execute(&mut **tx)
+                .await
+                .map_err(error)?
+                .rows_affected();
+        }
+        let projects: Vec<Uuid> = sqlx::query_scalar(SQL_ACTIVE_PROJECTS_OF_TEAM)
+            .bind(id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(error)?;
+        for project in projects {
+            affected += self.delete_project(tx, project, deleted_at).await?;
+        }
+        Ok(affected)
     }
-    Ok(affected)
-}
 
-async fn delete_team(
-    tx: &mut Transaction<'static, Postgres>,
-    id: Uuid,
-    deleted_at: DateTime<Utc>,
-) -> std::result::Result<u64, ServiceError> {
-    let mut affected = 0_u64;
-    for statement in [SQL_MARK_TEAM, SQL_MARK_TEAM_FONTS] {
-        affected += sqlx::query(statement)
+    async fn delete_profile(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        id: Uuid,
+        deleted_at: DateTime<Utc>,
+    ) -> std::result::Result<u64, ServiceError> {
+        let mut affected = sqlx::query(SQL_MARK_PROFILE)
             .bind(id)
             .bind(millis(deleted_at))
             .execute(&mut **tx)
             .await
             .map_err(error)?
             .rows_affected();
+        let teams: Vec<Uuid> = sqlx::query_scalar(SQL_ACTIVE_OWNED_TEAMS)
+            .bind(id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(error)?;
+        for team in teams {
+            affected += self.delete_team(tx, team, deleted_at).await?;
+        }
+        Ok(affected)
     }
-    let projects: Vec<Uuid> = sqlx::query_scalar(SQL_ACTIVE_PROJECTS_OF_TEAM)
-        .bind(id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(error)?;
-    for project in projects {
-        affected += delete_project(tx, project, deleted_at).await?;
-    }
-    Ok(affected)
 }
 
-async fn delete_profile(
-    tx: &mut Transaction<'static, Postgres>,
-    id: Uuid,
-    deleted_at: DateTime<Utc>,
-) -> std::result::Result<u64, ServiceError> {
-    let mut affected = sqlx::query(SQL_MARK_PROFILE)
-        .bind(id)
-        .bind(millis(deleted_at))
-        .execute(&mut **tx)
-        .await
-        .map_err(error)?
-        .rows_affected();
-    let teams: Vec<Uuid> = sqlx::query_scalar(SQL_ACTIVE_OWNED_TEAMS)
-        .bind(id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(error)?;
-    for team in teams {
-        affected += delete_team(tx, team, deleted_at).await?;
-    }
-    Ok(affected)
+fn absorb_error(cause: sqlx::Error) -> Cause {
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("internal")),
+        (Value::kw("code"), Value::kw("library-absorb-failed")),
+        (Value::kw("hint"), Value::str(cause.to_string())),
+    ]))
 }
 
 fn error(cause: sqlx::Error) -> ServiceError {

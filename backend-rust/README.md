@@ -978,6 +978,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   binfile 97 条、rpc `binfile` 19 条、rpc 全量 325 条、fmt 与
   clippy 通过。已知偏差：组件网格用 frame 边界、boolean 内容不移动、
   DTCG tokens 未导出。
+- M231 已有：`absorb-library`。`pg::library` 按创建顺序锁住共享库的
+  每个存活消费方，解码并 realize 后吸收组件、颜色与字体排版，再按
+  `file-data-backend` 写回，消费方 `revn + 1` 并清
+  `has_media_trimmed`。关闭共享、软删共享文件与 `delete-object`
+  都会先吸收；后者在 savepoint 内执行，失败只警告。pg 库 70 条、
+  rpc `files` 151 条、fmt 与 clippy 通过。已知偏差：吸收前不跑迁移、
+  指针页写回内联数据、无 live PG 实跑。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

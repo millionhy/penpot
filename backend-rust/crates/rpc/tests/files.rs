@@ -327,7 +327,6 @@ struct Files {
     file_teams: Vec<(Uuid, Uuid)>,
     empty_file_features: bool,
     shared_state: bool,
-    shared_dependents: bool,
     team_shared_rows: Vec<TeamSharedFileRow>,
     snapshots: Vec<SnapshotRow>,
     snapshot_bundle: Option<SnapshotBundleRow>,
@@ -643,7 +642,6 @@ impl Files {
             file_teams: Vec::new(),
             empty_file_features: false,
             shared_state: false,
-            shared_dependents: false,
             team_shared_rows: Vec::new(),
             snapshots: Vec::new(),
             snapshot_bundle: None,
@@ -779,9 +777,6 @@ impl FileStore for Files {
         });
         if !self.file_alive {
             return Ok(None);
-        }
-        if self.shared_state && !is_shared && self.shared_dependents {
-            return Ok(Some(SetFileSharedOutcome::NeedsAbsorb));
         }
         let row = FileSharedRow {
             id: file_id,
@@ -7487,10 +7482,9 @@ async fn set_file_shared_is_idempotent() {
 }
 
 #[tokio::test]
-async fn set_file_shared_refuses_to_absorb_dependents() {
+async fn set_file_shared_unshares_a_library_with_dependents() {
     let mut files = Files::editor();
     files.shared_state = true;
-    files.shared_dependents = true;
     let router = app(files.clone(), Projects::same_team());
     let cookie = login_cookie(&router).await;
     let response = send(
@@ -7502,11 +7496,11 @@ async fn set_file_shared_refuses_to_absorb_dependents() {
         ),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        code(&body(response).await),
-        Some("library-absorb-unsupported")
-    );
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(
+        body(response).await.get_kw("is-shared"),
+        Some(Value::Bool(false))
+    ));
     assert_eq!(
         files.calls(),
         vec![Call::SetShared {

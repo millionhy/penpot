@@ -117,7 +117,7 @@ const SQL_INSERT_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) 
  ON CONFLICT DO NOTHING";
 
 /// `fdata/upsert!` with `file-data-backend = "db"`.
-const SQL_UPSERT_FILE_DATA: &str = "INSERT INTO file_data \
+pub(crate) const SQL_UPSERT_FILE_DATA: &str = "INSERT INTO file_data \
         (file_id, id, type, backend, metadata, data, created_at, modified_at) \
  VALUES ($1, $1, 'main', 'db', $2::jsonb, $3, \
          to_timestamp($4::bigint::double precision / 1000.0), \
@@ -130,7 +130,7 @@ const SQL_UPSERT_FILE_DATA: &str = "INSERT INTO file_data \
         modified_at = EXCLUDED.modified_at";
 
 /// `fdata/upsert!` with `file-data-backend = "storage"`.
-const SQL_UPSERT_STORAGE_FILE_DATA: &str = "INSERT INTO file_data \
+pub(crate) const SQL_UPSERT_STORAGE_FILE_DATA: &str = "INSERT INTO file_data \
         (file_id, id, type, backend, metadata, data, created_at, modified_at) \
  VALUES ($1, $1, 'main', 'storage', $2::jsonb, NULL, \
          to_timestamp($3::bigint::double precision / 1000.0), \
@@ -849,7 +849,7 @@ fn without_nils(value: Value) -> Value {
 }
 
 /// `(dissoc metadata :storage-ref-id)` for the `db` backend.
-fn metadata_without_storage_ref(raw: &str) -> String {
+pub(crate) fn metadata_without_storage_ref(raw: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
         return "{}".to_owned();
     };
@@ -862,7 +862,7 @@ fn metadata_without_storage_ref(raw: &str) -> String {
 }
 
 /// `(assoc metadata :storage-ref-id id)` for the `storage` backend.
-fn metadata_with_storage_ref(raw: &str, id: Uuid) -> String {
+pub(crate) fn metadata_with_storage_ref(raw: &str, id: Uuid) -> String {
     let mut value = serde_json::from_str::<serde_json::Value>(raw)
         .ok()
         .filter(serde_json::Value::is_object)

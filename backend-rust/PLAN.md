@@ -2095,6 +2095,15 @@ M230 补 `export-binfile` 的 `merge-libraries`：`binfile::merge::absorb_assets
 rpc `binfile` 19 条、rpc 全量 325 条、fmt 与 clippy 通过。已知偏差：
 组件网格用 frame 边界而非旋转 bounding box、boolean 内容不移动、
 DTCG tokens 未导出。
+M231 补 `absorb-library`：`pg::library::absorb_library` 按
+`sql:get-referenced-files` 顺序锁住共享库的存活消费方，解码并
+realize 指针页后调用 `binfile::merge::absorb_assets`，按
+`file-data-backend` 写回，消费方 `revn + 1`、刷新 `modified_at`
+并清 `has_media_trimmed`。`set-file-shared` 关闭共享时先吸收再删
+关系，`delete-file` 对共享文件先吸收再软删，worker 的
+`delete-object` 在 savepoint 内吸收且失败只警告。pg 库 70 条、
+rpc `files` 151 条、fmt 与 clippy 通过。已知偏差：吸收前不跑
+文件迁移、指针页写回内联数据、无 live PG 实跑。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

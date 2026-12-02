@@ -19,6 +19,8 @@ use pg::{
     PgStorageRepository, PgTaskRepository, PgTasksGc, PgTelemetryTasks, PgWebhookFanout,
     PgWebhookRunner,
 };
+use rpc::commands::files::FileBlobStore;
+use rpc::file_update::FileDataWriter;
 use session::CookiePolicy;
 use storage::{
     Bucket, Content, FsStore, PutParams, S3Config, S3Store, Storage, StorageBackend, StorageGc,
@@ -93,9 +95,16 @@ async fn task_services(
     let (telemetry_tasks, telemetry_sink, telemetry_legacy_sink) =
         telemetry_services(config, database).await;
     let blobs = file_data_blobs(config, database).await?;
+    let file_data_backend = crate::file_data_backend(config);
+    let blob_reader: Arc<dyn FileBlobStore> = blobs.clone();
+    let blob_writer: Arc<dyn FileDataWriter> = blobs.clone();
     Ok(PenpotTaskServices {
         sendmail: Arc::new(SmtpMailer::from_config(config)),
-        delete_object: Arc::new(PgDeleteObject::new(database.clone())),
+        delete_object: Arc::new(PgDeleteObject::new(database.clone()).with_file_data(
+            blob_reader,
+            blob_writer,
+            file_data_backend,
+        )),
         objects_gc: Arc::new(PgObjectsGc::new(database.clone())),
         tasks_gc: Arc::new(PgTasksGc::new(database.clone(), deletion_delay)),
         session_gc: Arc::new(PgSessionGc::new(
@@ -182,6 +191,24 @@ impl FileDataBlobReader for StorageFileDataBlobs {
             .await
             .map_err(|error| ServiceError::new(error.to_string()))?
             .ok_or_else(|| ServiceError::new(format!("storage object {id} is not readable")))
+    }
+}
+
+#[async_trait::async_trait]
+impl FileBlobStore for StorageFileDataBlobs {
+    async fn read(&self, id: Uuid) -> Result<Vec<u8>, String> {
+        FileDataBlobReader::read(self, id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[async_trait::async_trait]
+impl FileDataWriter for StorageFileDataBlobs {
+    async fn put_file_data(&self, file_id: Uuid, data: Vec<u8>) -> Result<Uuid, String> {
+        FileDataBlobStore::put(self, file_id, file_id, data)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 

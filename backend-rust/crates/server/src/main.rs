@@ -1097,16 +1097,20 @@ fn update_file_store(
     file_data_writer: Arc<dyn FileDataWriter>,
     deletion_delay: std::time::Duration,
 ) -> Arc<PgFileUpdateStore> {
-    let file_data_backend = match config.str("file-data-backend").unwrap_or("db") {
-        "storage" => FileDataBackend::Storage,
-        _ => FileDataBackend::Db,
-    };
+    let file_data_backend = file_data_backend(config);
     Arc::new(
         PgFileUpdateStore::new(database.clone())
             .with_blob_store(blob_store)
             .with_auto_snapshot(auto_snapshot_settings(config, deletion_delay))
             .with_file_data_backend(file_data_backend, Some(file_data_writer)),
     )
+}
+
+fn file_data_backend(config: &Config) -> FileDataBackend {
+    match config.str("file-data-backend").unwrap_or("db") {
+        "storage" => FileDataBackend::Storage,
+        _ => FileDataBackend::Db,
+    }
 }
 
 fn register_file_commands(
@@ -1125,7 +1129,11 @@ fn register_file_commands(
     templates: Arc<dyn TemplateSource>,
     import_limits: binfile::ArchiveLimits,
 ) {
-    let store = Arc::new(PgFileStore::new(database.clone()));
+    let store = Arc::new(PgFileStore::new(database.clone()).with_file_data(
+        Arc::clone(&blob_store),
+        Arc::clone(&file_data_writer),
+        file_data_backend(config),
+    ));
     let notifier: Arc<dyn rpc::notify::Notifier> = Arc::new(ws_runtime::BusNotifier::new(bus));
     register_file_list_commands(
         registry,

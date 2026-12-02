@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.323 为 M228（审计 webhook 分支）；§7.322 为 M227（图形字段 schema）；§7.321 为 M226（审计 telemetry 分支）；§7.320 为 M225（资产与 options schema） |
+| 最新记录 | §7.326 为 M231（absorb-library）；§7.325 为 M230（merge-libraries 导出）；§7.324 为 M229（图形标量字段 schema）；§7.323 为 M228（审计 webhook 分支） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M215 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -320,6 +320,7 @@
 | 阶段 B（M228） | **M228 ✅（2026-12-02）**：审计 webhook 分支。`Command` 增加 `webhook` 元数据，`Registry` 给 23 条参考命令打标；路由成功后按 `rpc:<name>` 入队，`update-project-pin` 按 profile+project 延迟 5 秒去重，`update-file` 保留 2 分钟批量。`server` 在 `webhooks` flag 下注入 `PgWebhookEvents`。router 36 条、rpc 全量 324 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.323 |
 | 阶段 B（M229） | **M229 ✅（2026-12-02）**：图形标量字段 schema。`check_shape_fields` 校验七个布尔、六个 keyword、透明度/圆角/描边宽度数字与 `:blur` 的类型和值。`file_schema` 12 条、rpc 全量 325 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.324。已知偏差：文本内容树与路径段未移植 |
 | 阶段 B（M230） | **M230 ✅（2026-12-02）**：`export-binfile` 的 `merge-libraries`。`binfile::merge::absorb_assets` 吸收使用中的库组件、颜色与字体排版，组件主实例放到 `Main components` 页且保持原 id，实例与资源引用改指本文件；命令递归读取全部库，单文件包不写 relations。binfile 97 条、rpc `binfile` 19 条、rpc 全量 325 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.325。已知偏差：组件网格用 frame 边界、boolean 内容不移动、DTCG tokens 未导出 |
+| 阶段 B（M231） | **M231 ✅（2026-12-02）**：`absorb-library`。`pg::library::absorb_library` 按创建顺序锁住共享库的存活消费方，解码并 realize 指针页后吸收组件、颜色与字体排版，按 `file-data-backend` 写回；消费方 `revn + 1`、刷新 `modified_at` 并清 `has_media_trimmed`。关闭共享、软删共享文件与 `delete-object` 都会先吸收，后者在 savepoint 内执行且失败只警告。pg 库 70 条、rpc `files` 151 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.326。已知偏差：吸收前不跑文件迁移、指针页写回内联数据、无 live PG 实跑 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
