@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M289 已有：rlimit 配置与查找。`crates/rpc/src/rlimit.rs` 解析
+  `backend/resources/rlimit.edn` 的 `^{...}` 元数据、`;;` 注释、`#{}`
+  命令集合与 `:default`，把 `[name strategy opts]` 转成 window/bucket
+  规格；命令名去掉 `main/` 前缀，未命中的命令回 `:default`。rpc lib
+  新增 4 条测试通过。已知偏差：计数与 429 折返留给 M290。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
