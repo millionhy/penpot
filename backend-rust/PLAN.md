@@ -1917,8 +1917,16 @@ points、矩阵、最小属性与 proportions，并对顶层 data 去 nil。
 `file_migrations` 63 条测试通过；fmt 与 clippy
 （`-p rpc -p pg --all-targets`）通过。已实现 51/86 条迁移。
 已知偏差：交互字段按当前 schema 手写解码，path/bool 根图形的
-selrect 仍用几何回退；其余 35 条变换未移植。下一步 M201：旧曲线、
-路径与空图形清洗（legacy-3/6/8/9）。
+selrect 仍用几何回退；其余 35 条变换未移植。M201 补旧路径与空组：
+`legacy-3` 把 `:curve` 转 `:path`，从旧 `:segments` 顶点生成 content
+并重建 selrect/points，修复 frame 几何与空 points 图形；`legacy-6`
+按未钳制边界识别零宽/零高 path，并从 content 重算几何。`legacy-8`
+在页面与组件容器里反复删除空 group 或缺 selrect 的 group，同步清理
+父级 shapes；`legacy-9` 在页面里删除空组和孤儿组。`file_migrations`
+67 条测试通过；rpc 全量、fmt 与 clippy 通过。已实现 55/86 条迁移。
+已知偏差：旧 segments 只读顶点 x/y，不还原控制点语义；其余 31 条
+变换未移植。下一步 M202：frame 子引用、文本 position-data 与旧几何
+清理（legacy-11/18/25/33）。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

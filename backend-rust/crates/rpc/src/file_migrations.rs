@@ -19,7 +19,7 @@
 //! `ObjectsMap`) so an objects map stays an objects map.
 
 use errors::Cause;
-use transit::{Map, PathData, Set, Value};
+use transit::{Map, PathData, SegmentKind, Set, Value};
 use uuid::Uuid;
 
 use crate::commands::cause;
@@ -28,8 +28,12 @@ use crate::commands::file_create::{AVAILABLE_MIGRATIONS, FILE_VERSION};
 /// `migrate-data` methods ported in this crate.
 pub const IMPLEMENTED: &[&str] = &[
     "legacy-2",
+    "legacy-3",
     "legacy-5",
+    "legacy-6",
     "legacy-7",
+    "legacy-8",
+    "legacy-9",
     "legacy-10",
     "legacy-12",
     "legacy-13",
@@ -191,6 +195,7 @@ fn legacy_version(name: &str) -> Option<i64> {
 fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
     match id {
         "legacy-2" => update_containers(data, |shape| Ok(normalize_shape_seq(shape))),
+        "legacy-3" => update_pages(data, |page| Ok(migrate_legacy_3_page(page))),
         "legacy-5" => {
             let Some(file_id) = data.get_kw("id").and_then(Value::as_uuid) else {
                 return Err(cause(
@@ -201,6 +206,7 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             };
             update_containers(data, move |shape| Ok(link_local_component(shape, file_id)))
         }
+        "legacy-6" => update_containers(data, |shape| Ok(fix_line_paths(shape))),
         "legacy-7" => update_pages(data, |page| {
             let Some(objects) = page.get_kw("objects") else {
                 return Ok(page.clone());
@@ -209,6 +215,11 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
                 Ok(drop_dangling_interactions(shape, objects))
             })
         }),
+        "legacy-8" => {
+            clean_group_containers(data);
+            Ok(())
+        }
+        "legacy-9" => update_pages(data, |page| Ok(clean_orphan_groups(page))),
         "legacy-10" => update_pages(data, |page| Ok(drop_page_root_rect(page))),
         "legacy-12" => update_pages(data, |page| Ok(fix_saved_grids(page))),
         "legacy-13" => update_containers(data, |shape| Ok(add_image_radius(shape))),
@@ -494,6 +505,372 @@ fn invalid_path_content(hint: &str) -> Cause {
         "file-migration-invalid-path-content",
         Some(hint),
     )
+}
+
+/// legacy-3: old paths stored a point vector in `:segments`.
+fn migrate_legacy_3_page(page: &Value) -> Value {
+    let Some(objects) = page.get_kw("objects") else {
+        return page.clone();
+    };
+    let updated = map_values_infallible(objects, migrate_legacy_3_shape);
+    let mut out = page.clone();
+    set_key(&mut out, "objects", updated);
+    out
+}
+
+fn migrate_legacy_3_shape(shape: &Value) -> Value {
+    let mut out = shape.clone();
+    let mut kind = out
+        .get_kw("type")
+        .and_then(Value::as_keyword)
+        .map(str::to_owned);
+    if kind.as_deref() == Some("curve") {
+        set_key(&mut out, "type", Value::kw("path"));
+        kind = Some("path".to_owned());
+    }
+
+    if kind.as_deref() == Some("path") && out.get_kw("content").is_none() {
+        if let Some(segments) = out.get_kw("segments") {
+            let content = legacy_points_to_content(segments, truthy(out.get_kw("close?")));
+            let selrect = path_content_selrect(&content);
+            let points = root_points(&selrect, None, "path");
+            remove_key(&mut out, "segments");
+            remove_key(&mut out, "close?");
+            set_key(&mut out, "content", content);
+            set_key(&mut out, "selrect", selrect);
+            set_key(&mut out, "points", Value::Array(points));
+        }
+    }
+
+    let is_root = out.get_kw("id").and_then(Value::as_uuid) == Some(Uuid::nil());
+    if kind.as_deref() == Some("frame") && !is_root {
+        if let Some(selrect) = geometry_selrect(&out) {
+            let points = root_points(&selrect, None, "frame");
+            set_key(&mut out, "selrect", selrect);
+            set_key(&mut out, "points", Value::Array(points));
+        }
+    }
+
+    if !is_root && is_empty_sequence(out.get_kw("points")) {
+        if let Some(selrect) = out.get_kw("selrect").cloned() {
+            set_key(&mut out, "selrect", rect_from_value(&selrect));
+        }
+        out = setup_shape_with_selrect(&out);
+    }
+    out
+}
+
+fn legacy_points_to_content(points: &Value, close: bool) -> Value {
+    let Some(points) = points.items() else {
+        return Value::Array(Vec::new());
+    };
+    let Some(first) = points.first().and_then(|point| point_xy(point)) else {
+        return Value::Array(Vec::new());
+    };
+    let mut content = vec![path_segment("move-to", &[("x", first.0), ("y", first.1)])];
+    for point in points.iter().skip(1) {
+        if let Some((x, y)) = point_xy(point) {
+            content.push(path_segment("line-to", &[("x", x), ("y", y)]));
+        }
+    }
+    if close {
+        content.push(Value::map([(
+            Value::kw("command"),
+            Value::kw("close-path"),
+        )]));
+    }
+    Value::Array(content)
+}
+
+fn point_xy(value: &Value) -> Option<(f64, f64)> {
+    Some((
+        value.get_kw("x").and_then(number_as_f64)?,
+        value.get_kw("y").and_then(number_as_f64)?,
+    ))
+}
+
+fn path_segment(command: &str, params: &[(&str, f64)]) -> Value {
+    let mut map = Map::new();
+    for (key, value) in params {
+        map.insert(Value::kw(*key), Value::Double(*value));
+    }
+    Value::map([
+        (Value::kw("command"), Value::kw(command)),
+        (Value::kw("params"), Value::Map(map)),
+    ])
+}
+
+fn path_content_selrect(content: &Value) -> Value {
+    let mut points = Vec::new();
+    match content {
+        Value::PathData(path) => {
+            for segment in path.segments() {
+                match segment.kind {
+                    SegmentKind::ClosePath => {}
+                    SegmentKind::MoveTo | SegmentKind::LineTo => {
+                        points.push((f64::from(segment.x), f64::from(segment.y)));
+                    }
+                    SegmentKind::CurveTo => {
+                        points.push((f64::from(segment.c1x), f64::from(segment.c1y)));
+                        points.push((f64::from(segment.c2x), f64::from(segment.c2y)));
+                        points.push((f64::from(segment.x), f64::from(segment.y)));
+                    }
+                }
+            }
+        }
+        Value::List(items) | Value::Array(items) => {
+            for item in items {
+                let Some(params) = item.get_kw("params").and_then(Value::as_map) else {
+                    continue;
+                };
+                let command = path_command(item);
+                if command == Some("close-path") {
+                    continue;
+                }
+                if let Some(x) = params.get_kw("x").and_then(number_as_f64) {
+                    if let Some(y) = params.get_kw("y").and_then(number_as_f64) {
+                        points.push((x, y));
+                    }
+                }
+                if command == Some("curve-to") {
+                    for prefix in ["c1", "c2"] {
+                        let x = params.get_kw(&format!("{prefix}x")).and_then(number_as_f64);
+                        let y = params.get_kw(&format!("{prefix}y")).and_then(number_as_f64);
+                        if let (Some(x), Some(y)) = (x, y) {
+                            points.push((x, y));
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    points_bbox_rect(&points)
+}
+
+fn points_bbox_rect(points: &[(f64, f64)]) -> Value {
+    let Some((first, rest)) = points.split_first() else {
+        return make_shape_rect(0.0, 0.0, 0.01, 0.01);
+    };
+    let mut min_x = first.0;
+    let mut min_y = first.1;
+    let mut max_x = first.0;
+    let mut max_y = first.1;
+    for (x, y) in rest {
+        min_x = min_x.min(*x);
+        min_y = min_y.min(*y);
+        max_x = max_x.max(*x);
+        max_y = max_y.max(*y);
+    }
+    make_shape_rect(min_x, min_y, max_x - min_x, max_y - min_y)
+}
+
+/// Bounds before `make-shape-rect` clamps a zero axis to `0.01`.
+fn raw_points_bounds(points: &Value) -> Option<(f64, f64, f64, f64)> {
+    let items = points.items()?;
+    let coords = items
+        .iter()
+        .map(|point| point_xy(point))
+        .collect::<Option<Vec<(f64, f64)>>>()?;
+    let (first, rest) = coords.split_first()?;
+    let mut min_x = first.0;
+    let mut min_y = first.1;
+    let mut max_x = first.0;
+    let mut max_y = first.1;
+    for (x, y) in rest {
+        min_x = min_x.min(*x);
+        min_y = min_y.min(*y);
+        max_x = max_x.max(*x);
+        max_y = max_y.max(*y);
+    }
+    Some((min_x, min_y, max_x, max_y))
+}
+
+fn geometry_selrect(shape: &Value) -> Option<Value> {
+    Some(make_shape_rect(
+        shape.get_kw("x").and_then(number_as_f64)?,
+        shape.get_kw("y").and_then(number_as_f64)?,
+        shape.get_kw("width").and_then(number_as_f64)?,
+        shape.get_kw("height").and_then(number_as_f64)?,
+    ))
+}
+
+fn rect_from_value(value: &Value) -> Value {
+    let Some(map) = value.as_map() else {
+        return make_shape_rect(0.0, 0.0, 0.01, 0.01);
+    };
+    make_shape_rect(
+        map.get_kw("x").and_then(number_as_f64).unwrap_or(0.0),
+        map.get_kw("y").and_then(number_as_f64).unwrap_or(0.0),
+        map.get_kw("width").and_then(number_as_f64).unwrap_or(0.01),
+        map.get_kw("height").and_then(number_as_f64).unwrap_or(0.01),
+    )
+}
+
+fn setup_shape_with_selrect(shape: &Value) -> Value {
+    let kind = shape
+        .get_kw("type")
+        .and_then(Value::as_keyword)
+        .unwrap_or("frame")
+        .to_owned();
+    let mut out = drop_nil_entries(shape);
+    apply_root_defaults(&mut out, &kind);
+    set_default(&mut out, "parent-id", Value::Uuid(Uuid::nil()));
+    set_default(&mut out, "frame-id", Value::Uuid(Uuid::nil()));
+    if out.get_kw("transform").is_none_or(Value::is_nil) {
+        set_key(&mut out, "transform", identity_matrix());
+    }
+    if out.get_kw("transform-inverse").is_none_or(Value::is_nil) {
+        set_key(&mut out, "transform-inverse", identity_matrix());
+    }
+    let selrect = out
+        .get_kw("selrect")
+        .map_or_else(|| root_selrect(&out), rect_from_value);
+    let points = root_points(&selrect, out.get_kw("transform"), &kind);
+    set_key(&mut out, "selrect", selrect.clone());
+    set_key(&mut out, "points", Value::Array(points));
+    apply_root_proportions(&mut out, &kind, &selrect);
+    out
+}
+
+/// legacy-6: line-like paths can have zero-width or zero-height points.
+fn fix_line_paths(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("path") {
+        return shape.clone();
+    }
+    let line_like = shape
+        .get_kw("points")
+        .and_then(raw_points_bounds)
+        .is_none_or(|(min_x, min_y, max_x, max_y)| {
+            (max_x - min_x).abs() < 1e-4 || (max_y - min_y).abs() < 1e-4
+        });
+    if !line_like {
+        return shape.clone();
+    }
+
+    let selrect = shape.get_kw("content").map_or_else(
+        || make_shape_rect(0.0, 0.0, 0.01, 0.01),
+        path_content_selrect,
+    );
+    let points = root_points(&selrect, None, "path");
+    let mut out = shape.clone();
+    set_key(&mut out, "selrect", selrect);
+    set_key(&mut out, "points", Value::Array(points));
+    set_key(&mut out, "transform", identity_matrix());
+    set_key(&mut out, "transform-inverse", identity_matrix());
+    out
+}
+
+/// legacy-8: remove empty groups from pages and components until the
+/// removal of a child group no longer leaves its parent empty.
+fn clean_group_containers(data: &mut Value) {
+    for key in ["pages-index", "components"] {
+        let Some(containers) = data.get_kw(key).cloned() else {
+            continue;
+        };
+        if !containers.is_map() {
+            continue;
+        }
+        let updated = map_values_infallible(&containers, clean_legacy_8_container);
+        set_key(data, key, updated);
+    }
+}
+
+fn clean_legacy_8_container(container: &Value) -> Value {
+    let Some(objects) = container.get_kw("objects").cloned() else {
+        return container.clone();
+    };
+    let mut objects = objects;
+    for _ in 0..1000 {
+        let (deleted, updated) = remove_groups_matching(&objects, |shape| {
+            shape.get_kw("type").and_then(Value::as_keyword) == Some("group")
+                && (is_empty_sequence(shape.get_kw("shapes"))
+                    || shape.get_kw("selrect").is_none_or(Value::is_nil))
+        });
+        if deleted.is_empty() {
+            break;
+        }
+        objects = updated;
+    }
+    let mut out = container.clone();
+    set_key(&mut out, "objects", objects);
+    drop_nil_entries(&out)
+}
+
+/// legacy-9: remove groups whose children all point at missing objects.
+fn clean_orphan_groups(page: &Value) -> Value {
+    let Some(objects) = page.get_kw("objects").cloned() else {
+        return page.clone();
+    };
+    let mut objects = objects;
+    loop {
+        let (deleted, updated) = remove_groups_matching(&objects, |shape| {
+            shape.get_kw("type").and_then(Value::as_keyword) == Some("group")
+                && group_has_no_existing_children(shape, &objects)
+        });
+        if deleted.is_empty() {
+            break;
+        }
+        objects = updated;
+    }
+    let mut out = page.clone();
+    set_key(&mut out, "objects", objects);
+    out
+}
+
+fn group_has_no_existing_children(shape: &Value, objects: &Value) -> bool {
+    match shape.get_kw("shapes") {
+        None | Some(Value::Nil) => true,
+        Some(value) => value.items().is_some_and(|items| {
+            items.iter().all(|child| {
+                child
+                    .as_uuid()
+                    .is_none_or(|id| objects.get(&Value::Uuid(id)).is_none())
+            })
+        }),
+    }
+}
+
+/// Delete matching objects, then remove their ids from the remaining
+/// objects' `:shapes` lists. Mirrors `process-changes :del-obj`.
+fn remove_groups_matching(
+    objects: &Value,
+    mut is_empty: impl FnMut(&Value) -> bool,
+) -> (std::collections::BTreeSet<Uuid>, Value) {
+    let Some(map) = objects.as_map() else {
+        return (std::collections::BTreeSet::new(), objects.clone());
+    };
+    let mut deleted = std::collections::BTreeSet::new();
+    let mut remaining = Map::new();
+    for (key, shape) in map.iter() {
+        if is_empty(shape) {
+            if let Some(id) = key.as_uuid() {
+                deleted.insert(id);
+            }
+            continue;
+        }
+        remaining.insert(key.clone(), shape.clone());
+    }
+    if deleted.is_empty() {
+        return (deleted, objects.clone());
+    }
+    let mut cleaned = Map::new();
+    for (key, shape) in remaining.iter() {
+        let mut shape = shape.clone();
+        if let Some(shapes) = shape.get_kw("shapes") {
+            let filtered = if shapes.is_nil() {
+                Value::Array(Vec::new())
+            } else {
+                filter_sequence(shapes, |child| {
+                    child.as_uuid().is_none_or(|id| !deleted.contains(&id))
+                })
+                .unwrap_or_else(|| shapes.clone())
+            };
+            set_key(&mut shape, "shapes", filtered);
+        }
+        cleaned.insert(key.clone(), shape);
+    }
+    (deleted, rebuild_like(objects, cleaned))
 }
 
 /// 0012: text position data came through JSON, so its typed leaves can still
@@ -4325,14 +4702,19 @@ mod tests {
 
     #[test]
     fn unimplemented_migrations_fail_closed() {
+        let missing = AVAILABLE_MIGRATIONS
+            .iter()
+            .copied()
+            .find(|name| !IMPLEMENTED.contains(name))
+            .expect("at least one migration stays unimplemented in this batch");
         let mut data = page_with(Map::new());
         let error = migrate_file(
             Some(FILE_VERSION),
-            &all_but("legacy-3"),
+            &all_but(missing),
             Uuid::nil(),
             &mut data,
         )
-        .expect_err("legacy-3 is not ported");
+        .expect_err("a pending migration must fail closed");
         let Cause::Error(payload) = error else {
             panic!("expected an ex-data error")
         };
@@ -5908,5 +6290,354 @@ mod tests {
         assert_eq!(points.len(), 4);
         assert_eq!(points[0].get_kw("x").and_then(Value::as_f64), Some(85.0));
         assert_eq!(points[0].get_kw("y").and_then(Value::as_f64), Some(-5.0));
+    }
+
+    #[test]
+    fn legacy_3_builds_path_content_and_repairs_frames() {
+        let curve_id = Uuid::from_u128(7);
+        let frame_id = Uuid::from_u128(8);
+        let mut objects = Map::new();
+        objects.insert(
+            Value::Uuid(curve_id),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(curve_id)),
+                (Value::kw("type"), Value::kw("curve")),
+                (Value::kw("close?"), Value::Bool(true)),
+                (
+                    Value::kw("segments"),
+                    Value::Array(vec![
+                        Value::map([
+                            (Value::kw("x"), Value::Integer(10)),
+                            (Value::kw("y"), Value::Integer(10)),
+                        ]),
+                        Value::map([
+                            (Value::kw("x"), Value::Integer(20)),
+                            (Value::kw("y"), Value::Integer(10)),
+                        ]),
+                    ]),
+                ),
+            ]),
+        );
+        objects.insert(
+            Value::Uuid(frame_id),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(frame_id)),
+                (Value::kw("type"), Value::kw("frame")),
+                (Value::kw("x"), Value::Integer(1)),
+                (Value::kw("y"), Value::Integer(2)),
+                (Value::kw("width"), Value::Integer(3)),
+                (Value::kw("height"), Value::Integer(4)),
+            ]),
+        );
+        let mut data = page_with(objects);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-3"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let path = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(curve_id)))
+            .expect("path");
+        assert_eq!(
+            path.get_kw("type").and_then(Value::as_keyword),
+            Some("path")
+        );
+        assert!(path.get_kw("segments").is_none());
+        let Some(content) = path.get_kw("content").and_then(Value::items) else {
+            panic!("content")
+        };
+        assert_eq!(content.len(), 3);
+        assert_eq!(
+            content[0].get_kw("command").and_then(Value::as_keyword),
+            Some("move-to")
+        );
+        assert_eq!(
+            content[1].get_kw("command").and_then(Value::as_keyword),
+            Some("line-to")
+        );
+        assert_eq!(
+            content[2].get_kw("command").and_then(Value::as_keyword),
+            Some("close-path")
+        );
+
+        let frame = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(frame_id)))
+            .expect("frame");
+        let selrect = frame.get_kw("selrect").expect("selrect");
+        assert_eq!(selrect.get_kw("x").and_then(Value::as_f64), Some(1.0));
+        assert_eq!(selrect.get_kw("height").and_then(Value::as_f64), Some(4.0));
+        assert_eq!(
+            frame
+                .get_kw("points")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn legacy_6_repairs_zero_width_paths() {
+        let shape = Value::map([
+            (Value::kw("type"), Value::kw("path")),
+            (
+                Value::kw("points"),
+                Value::Array(vec![
+                    Value::map([
+                        (Value::kw("x"), Value::Integer(10)),
+                        (Value::kw("y"), Value::Integer(10)),
+                    ]),
+                    Value::map([
+                        (Value::kw("x"), Value::Integer(10)),
+                        (Value::kw("y"), Value::Integer(20)),
+                    ]),
+                ]),
+            ),
+            (
+                Value::kw("content"),
+                Value::Array(vec![
+                    path_segment("move-to", &[("x", 10.0), ("y", 10.0)]),
+                    path_segment("line-to", &[("x", 10.0), ("y", 20.0)]),
+                ]),
+            ),
+            (
+                Value::kw("transform"),
+                Value::map([
+                    (Value::kw("a"), Value::Double(2.0)),
+                    (Value::kw("b"), Value::Double(0.0)),
+                    (Value::kw("c"), Value::Double(0.0)),
+                    (Value::kw("d"), Value::Double(2.0)),
+                    (Value::kw("e"), Value::Double(0.0)),
+                    (Value::kw("f"), Value::Double(0.0)),
+                ]),
+            ),
+        ]);
+        let shape = fix_line_paths(&shape);
+        let selrect = shape.get_kw("selrect").expect("selrect");
+        assert_eq!(selrect.get_kw("x").and_then(Value::as_f64), Some(10.0));
+        assert_eq!(selrect.get_kw("width").and_then(Value::as_f64), Some(0.01));
+        assert_eq!(selrect.get_kw("height").and_then(Value::as_f64), Some(10.0));
+        assert_eq!(
+            shape
+                .get_kw("transform")
+                .and_then(|value| value.get_kw("a"))
+                .and_then(Value::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            shape
+                .get_kw("points")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(4)
+        );
+    }
+
+    fn object_map(entries: Vec<(Uuid, Value)>) -> Map {
+        entries
+            .into_iter()
+            .map(|(id, shape)| (Value::Uuid(id), shape))
+            .collect()
+    }
+
+    fn group_shape(id: Uuid, shapes: Option<&[Uuid]>, with_selrect: bool) -> Value {
+        let mut entries = vec![
+            (Value::kw("id"), Value::Uuid(id)),
+            (Value::kw("type"), Value::kw("group")),
+        ];
+        if let Some(shapes) = shapes {
+            entries.push((
+                Value::kw("shapes"),
+                Value::Array(shapes.iter().map(|id| Value::Uuid(*id)).collect()),
+            ));
+        }
+        if with_selrect {
+            entries.push((Value::kw("selrect"), Value::Map(Map::new())));
+        }
+        Value::map(entries)
+    }
+
+    fn plain_shape(id: Uuid) -> Value {
+        Value::map([
+            (Value::kw("id"), Value::Uuid(id)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("selrect"), Value::Map(Map::new())),
+        ])
+    }
+
+    #[test]
+    fn legacy_8_removes_empty_groups_round_by_round() {
+        let keep = Uuid::from_u128(20);
+        let inner = Uuid::from_u128(21);
+        let middle = Uuid::from_u128(22);
+        let outer = Uuid::from_u128(23);
+        let parent = Uuid::from_u128(24);
+        let no_selrect = Uuid::from_u128(25);
+        let no_shapes = Uuid::from_u128(26);
+        let comp_keep = Uuid::from_u128(27);
+        let comp_child = Uuid::from_u128(28);
+        let comp_empty = Uuid::from_u128(29);
+        let component_id = Uuid::from_u128(30);
+
+        let page = Value::map([
+            (
+                Value::kw("objects"),
+                Value::ObjectsMap(object_map(vec![
+                    (keep, plain_shape(keep)),
+                    (inner, group_shape(inner, Some(&[]), true)),
+                    (middle, group_shape(middle, Some(&[inner]), true)),
+                    (outer, group_shape(outer, Some(&[middle]), true)),
+                    (
+                        parent,
+                        group_shape(parent, Some(&[no_selrect, no_shapes, keep]), true),
+                    ),
+                    (no_selrect, group_shape(no_selrect, Some(&[keep]), false)),
+                    (no_shapes, group_shape(no_shapes, None, true)),
+                ])),
+            ),
+            (Value::kw("drop-me"), Value::Nil),
+        ]);
+        let component = Value::map([(
+            Value::kw("objects"),
+            Value::ObjectsMap(object_map(vec![
+                (comp_child, plain_shape(comp_child)),
+                (comp_keep, group_shape(comp_keep, Some(&[comp_child]), true)),
+                (comp_empty, group_shape(comp_empty, Some(&[]), true)),
+            ])),
+        )]);
+        let mut data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(Value::Uuid(Uuid::nil()), page)]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(Value::Uuid(component_id), component)]),
+            ),
+        ]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-8"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let pages = data.get_kw("pages-index").expect("pages");
+        let page = pages.get(&Value::Uuid(Uuid::nil())).expect("page");
+        assert!(page.get_kw("drop-me").is_none());
+        let objects = page.get_kw("objects").expect("objects");
+        for id in [inner, middle, outer, no_selrect, no_shapes] {
+            assert!(
+                objects.get(&Value::Uuid(id)).is_none(),
+                "group {id} should be removed"
+            );
+        }
+        let parent = objects.get(&Value::Uuid(parent)).expect("parent");
+        let shapes = parent
+            .get_kw("shapes")
+            .and_then(Value::items)
+            .expect("shapes");
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes[0].as_uuid(), Some(keep));
+
+        let components = data.get_kw("components").expect("components");
+        let component = components
+            .get(&Value::Uuid(component_id))
+            .expect("component");
+        let objects = component.get_kw("objects").expect("objects");
+        assert!(objects.get(&Value::Uuid(comp_empty)).is_none());
+        assert!(objects.get(&Value::Uuid(comp_keep)).is_some());
+    }
+
+    #[test]
+    fn legacy_9_removes_orphan_groups_and_cleans_parents() {
+        let keep = Uuid::from_u128(40);
+        let missing = Uuid::from_u128(41);
+        let orphan = Uuid::from_u128(42);
+        let nested = Uuid::from_u128(43);
+        let parent = Uuid::from_u128(44);
+        let no_shapes = Uuid::from_u128(45);
+        let comp_empty = Uuid::from_u128(46);
+        let component_id = Uuid::from_u128(47);
+
+        let page = Value::map([(
+            Value::kw("objects"),
+            Value::ObjectsMap(object_map(vec![
+                (keep, plain_shape(keep)),
+                (orphan, group_shape(orphan, Some(&[missing]), true)),
+                (nested, group_shape(nested, Some(&[orphan]), true)),
+                (
+                    parent,
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(parent)),
+                        (Value::kw("type"), Value::kw("frame")),
+                        (
+                            Value::kw("shapes"),
+                            Value::Array(vec![Value::Uuid(orphan), Value::Uuid(keep)]),
+                        ),
+                    ]),
+                ),
+                (no_shapes, group_shape(no_shapes, None, true)),
+            ])),
+        )]);
+        let component = Value::map([(
+            Value::kw("objects"),
+            Value::ObjectsMap(object_map(vec![(
+                comp_empty,
+                group_shape(comp_empty, Some(&[]), true),
+            )])),
+        )]);
+        let mut data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(Value::Uuid(Uuid::nil()), page)]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(Value::Uuid(component_id), component)]),
+            ),
+        ]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-9"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let pages = data.get_kw("pages-index").expect("pages");
+        let page = pages.get(&Value::Uuid(Uuid::nil())).expect("page");
+        let objects = page.get_kw("objects").expect("objects");
+        for id in [orphan, nested, no_shapes] {
+            assert!(
+                objects.get(&Value::Uuid(id)).is_none(),
+                "group {id} should be removed"
+            );
+        }
+        let parent = objects.get(&Value::Uuid(parent)).expect("parent");
+        let shapes = parent
+            .get_kw("shapes")
+            .and_then(Value::items)
+            .expect("shapes");
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes[0].as_uuid(), Some(keep));
+
+        let components = data.get_kw("components").expect("components");
+        let component = components
+            .get(&Value::Uuid(component_id))
+            .expect("component");
+        let objects = component.get_kw("objects").expect("objects");
+        assert!(objects.get(&Value::Uuid(comp_empty)).is_some());
     }
 }

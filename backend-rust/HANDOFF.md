@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.296 为 M200（交互与根图形迁移）；§7.295 为 M199（路径内容与位置数据） |
+| 最新记录 | §7.297 为 M201（旧路径与空组迁移）；§7.296 为 M200（交互与根图形迁移） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -284,6 +284,7 @@
 | 阶段 B（M199） | **M199 ✅（2026-12-02）**：路径内容与位置数据。新增 `0003-convert-path-content-v2`（旧 segment 向量按 28 字节格式打包为 `PathData`，空 content 补空路径，已有 `PathData` 保持不变，并登记 `fdata/path-data`）与 `0012-fix-position-data`（按 schema JSON transformer 解码文本 position-data 的数字、UUID、布尔值和渐变类型，覆盖 fill、stop、image 与 transform）。`file_migrations` 61 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.295。已实现 49/86 条迁移，已知偏差：非法路径 segment 会失败，位置数据仍按当前字段手写转换 |
 
 | 阶段 B（M200） | **M200 ✅（2026-12-02）**：交互与根图形迁移。`0002-clean-shape-interactions` 解码 action/event/overlay 枚举、UUID、布尔值、point 与动画，过滤无效项；`0003-fix-root-shape` 重建零 id 根图形的 parent/frame、selrect、points、矩阵、最小属性与 proportions，并对顶层 data 去 nil。`file_migrations` 63 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.296。已实现 51/86 条迁移，已知偏差：交互字段按当前 schema 手写解码，path/bool 根图形的 selrect 仍用几何回退 |
+| 阶段 B（M201） | **M201 ✅（2026-12-02）**：旧路径与空组迁移。`legacy-3` 把 `:curve` 转 `:path`，从旧 `:segments` 顶点生成 content 并重建 selrect/points，修复 frame 几何与空 points 图形；`legacy-6` 按未钳制边界识别零宽/零高 path；`legacy-8` 在页面与组件容器反复清理空 group 或缺 selrect 的 group，并清理父级 shapes；`legacy-9` 只清理页面里的空组与孤儿组。`file_migrations` 67 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.297。已实现 55/86 条迁移，已知偏差：旧 segments 只读顶点 x/y，不还原控制点语义 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

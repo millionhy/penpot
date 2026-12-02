@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M200 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M201 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -804,6 +804,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `file_migrations` 63 条测试通过；rpc 全量、fmt 与 clippy 通过。
   已实现 51/86 条迁移。已知偏差：交互字段按当前 schema 手写解码，
   path/bool 根图形的 selrect 仍用几何回退；其余 35 条变换未移植。
+- M201 已有：旧路径与空组迁移。`legacy-3` 把 `:curve` 转 `:path`，
+  从旧 `:segments` 顶点生成 content 并重建 selrect/points，修复 frame
+  几何与空 points 图形；`legacy-6` 按未钳制边界识别零宽/零高 path。
+  `legacy-8` 在页面与组件容器反复清理空 group 或缺 selrect 的 group；
+  `legacy-9` 只清理页面里的空组与孤儿组。`file_migrations` 67 条
+  测试通过；rpc 全量、fmt 与 clippy 通过。已实现 55/86 条迁移。
+  已知偏差：旧 segments 只读顶点 x/y，不还原控制点语义；其余 31 条
+  变换未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
