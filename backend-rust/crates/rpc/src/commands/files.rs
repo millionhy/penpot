@@ -70,6 +70,7 @@ use crate::context::CommandContext;
 use crate::media;
 use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::{CommandResult, SseEvent};
 
@@ -679,6 +680,7 @@ pub struct FileCommands {
     enabled_features: BTreeSet<String>,
     clock: Clock,
     notifier: Arc<dyn Notifier>,
+    quotes: Option<Arc<QuoteChecker>>,
 }
 
 impl FileCommands {
@@ -705,6 +707,7 @@ impl FileCommands {
             enabled_features: config::enabled_features(&config::FlagSet::default()),
             clock: Arc::new(system_now_ms),
             notifier: Arc::new(NoopNotifier),
+            quotes: None,
         }
     }
 
@@ -756,6 +759,14 @@ impl FileCommands {
     #[must_use]
     pub fn with_upload_session_quota(mut self, max_sessions: i32) -> Self {
         self.max_sessions_per_profile = max_sessions;
+        self
+    }
+
+    /// Wire the `upload-sessions-per-profile` and
+    /// `media-storage-bytes-per-team` checks.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
         self
     }
 
@@ -1102,9 +1113,16 @@ impl FileCommands {
         let store = Arc::clone(&self.store);
         let max_chunks = self.max_chunks_per_session;
         let max_sessions = self.max_sessions_per_profile;
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-upload-session", move |ctx| {
-                create_upload_session(Arc::clone(&store), max_chunks, max_sessions, ctx)
+                create_upload_session(
+                    Arc::clone(&store),
+                    max_chunks,
+                    max_sessions,
+                    quotes.clone(),
+                    ctx,
+                )
             })
             .params(ParamSchema::new([ParamSpec::required(
                 "total-chunks",
@@ -2688,6 +2706,7 @@ fn create_upload_session(
     store: Arc<dyn FileStore>,
     max_chunks: i32,
     max_sessions: i32,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -2705,9 +2724,18 @@ fn create_upload_session(
         if total_chunks > max_chunks {
             return Err(max_quote_reached(max_chunks));
         }
-        let count = store.count_upload_sessions(profile_id).await?;
-        if count >= i64::from(max_sessions) {
-            return Err(session_quota_reached(max_sessions, count));
+        if let Some(quotes) = quotes {
+            quotes
+                .check(
+                    QuoteTarget::UploadSessionsPerProfile,
+                    &QuoteRequest::new(profile_id),
+                )
+                .await?;
+        } else {
+            let count = store.count_upload_sessions(profile_id).await?;
+            if count >= i64::from(max_sessions) {
+                return Err(session_quota_reached(max_sessions, count));
+            }
         }
         let session_id = Uuid::new_v4();
         store

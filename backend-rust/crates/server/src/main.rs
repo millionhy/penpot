@@ -1075,6 +1075,7 @@ fn register_file_list_commands(
     blob_store: Arc<dyn FileBlobStore>,
     media_store: Arc<dyn FileMediaStore>,
     notifier: Arc<dyn rpc::notify::Notifier>,
+    quotes: Option<Arc<QuoteChecker>>,
 ) {
     FileCommands::new(store, projects, config.tenant(), deletion_delay)
         .with_blob_store(blob_store)
@@ -1100,6 +1101,7 @@ fn register_file_list_commands(
         )
         .with_public_uri(config.public_uri())
         .with_enabled_features(config::enabled_features(config.flags()))
+        .with_quotes(quotes)
         .with_notifier(notifier)
         .register(registry);
 }
@@ -1190,6 +1192,7 @@ fn register_file_commands(
         Arc::clone(&blob_store),
         media_store,
         Arc::clone(&notifier),
+        quotes.clone(),
     );
     let update_store = update_file_store(
         database,

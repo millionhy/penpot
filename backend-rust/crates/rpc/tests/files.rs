@@ -343,6 +343,8 @@ struct Files {
     link_upload_chunk_ok: bool,
     upload_chunks: Option<UploadSessionChunks>,
     upload_sessions: i64,
+    /// Quote checker for `create-upload-session`, when the test wires one.
+    chunk_quotes: Option<Arc<QuoteChecker>>,
     insert_from_session_ok: bool,
     calls: Arc<Mutex<Vec<Call>>>,
 }
@@ -658,6 +660,7 @@ impl Files {
             link_upload_chunk_ok: true,
             upload_chunks: None,
             upload_sessions: 0,
+            chunk_quotes: None,
             insert_from_session_ok: true,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -5092,6 +5095,7 @@ fn chunk_router(
     }
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(Projects::same_team());
+    let chunk_quotes = files.chunk_quotes.clone();
     let mut files = FileCommands::new(
         Arc::new(files),
         projects,
@@ -5101,6 +5105,7 @@ fn chunk_router(
     .with_media_store(Arc::new(media))
     .with_upload_limits(max_chunks, max_chunk_size)
     .with_upload_session_quota(2)
+    .with_quotes(chunk_quotes)
     .with_clock(Arc::new(|| NOW));
     if let Some(blobs) = blobs {
         files = files.with_blob_store(blobs);
@@ -5255,6 +5260,43 @@ async fn create_upload_session_enforces_the_profile_quota() {
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(code(&body(response).await), Some("max-quote-reached"));
+    assert!(observed.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_upload_session_uses_the_quote_engine() {
+    let mut files = Files::editor();
+    files.chunk_quotes = Some(Arc::new(QuoteChecker::new(Arc::new(SnapshotQuotes {
+        limits: BTreeMap::from([(QuoteTarget::UploadSessionsPerProfile, 1)]),
+        usage: BTreeMap::from([(QuoteTarget::UploadSessionsPerProfile, 1)]),
+    }))));
+    let observed = files.clone();
+    let router = chunk_router(
+        files,
+        Media::new(UPLOAD_MEDIA_ID),
+        None,
+        20,
+        rpc::commands::files::DEFAULT_UPLOAD_MAX_CHUNK_SIZE,
+    );
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-upload-session",
+            Some(&cookie),
+            session_params(2),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("upload-sessions-per-profile")
+    );
     assert!(observed.calls().is_empty());
 }
 

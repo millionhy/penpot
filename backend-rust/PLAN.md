@@ -2438,6 +2438,12 @@ M280 补访问申请配额：`create-team-access-request` 在解析团队与 own
 两条拒绝用例，32 条通过；fmt 与 clippy 通过。已知偏差：组织初始化
 未接，剩余 2 个配额目标未接线。
 
+M281 补上传会话配额：`FileCommands` 接 `upload-sessions-per-profile`，
+`create-upload-session` 优先走 checker，无 checker 时回退到
+`count_upload_sessions` 与固定上限。文件集成新增一条拒绝用例，154 条
+通过；fmt 与 clippy 通过。已知偏差：`quotes` flag 关闭时仍用固定配置，
+仅剩 `media-storage-bytes-per-team` 未接线。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.375 为 M280（访问申请配额）；§7.374 为 M279（快照配额）；§7.373 为 M278（评论配额）；§7.372 为 M277（字体配额） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M280 已提交 |
+| 最新记录 | §7.376 为 M281（上传会话配额）；§7.375 为 M280（访问申请配额）；§7.374 为 M279（快照配额）；§7.373 为 M278（评论配额） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M281 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -370,6 +370,7 @@
 | 阶段 B（M278） | **M278 ✅（2026-12-02）**：评论配额。`CommentStore` 新增 `file_scope`，`create-comment-thread` 检查 `comment-threads-per-file` 与 `comments-per-file`，`create-comment` 检查 `comments-per-file`；评论集成 13 条通过；记录见 `rewrite.md` §7.373。已知偏差：`pg::file_scope` 未跑 live PG，剩余 6 个配额目标未接线 |
 | 阶段 B（M279） | **M279 ✅（2026-12-02）**：快照配额。`SnapshotCommands` 接 `snapshots-per-file` 与 `snapshots-per-team`，无 checker 时回退固定上限；文件集成 153 条通过；记录见 `rewrite.md` §7.374。已知偏差：`quotes` flag 关闭时仍用固定配置，剩余 4 个配额目标未接线 |
 | 阶段 B（M280） | **M280 ✅（2026-12-02）**：访问申请配额。`create-team-access-request` 检查 `team-access-requests-per-team` 与 `team-access-requests-per-requester`；邀请集成 32 条通过；记录见 `rewrite.md` §7.375。已知偏差：组织初始化未接，剩余 2 个配额目标未接线 |
+| 阶段 B（M281） | **M281 ✅（2026-12-02）**：上传会话配额。`create-upload-session` 优先走配额引擎检查 `upload-sessions-per-profile`，无 checker 时回退固定上限；文件集成 154 条通过；记录见 `rewrite.md` §7.376。已知偏差：`quotes` flag 关闭时仍用固定配置，仅剩 `media-storage-bytes-per-team` 未接线 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
