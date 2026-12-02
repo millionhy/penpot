@@ -143,6 +143,10 @@ fn check_shape(kind: &str, container: Uuid, key: &Value, shape: &Value, errors: 
             }
         }
     }
+    check_shape_fields(id, shape, errors);
+}
+
+fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
     for key in ["x", "y", "width", "height", "rotation"] {
         if let Some(value) = shape.get_kw(key) {
             if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
@@ -204,6 +208,45 @@ fn check_shape(kind: &str, container: Uuid, key: &Value, shape: &Value, errors: 
             None => errors.push(format!("shape {id} :points is not a collection")),
         }
     }
+    for key in [
+        "hidden",
+        "blocked",
+        "locked",
+        "masked-group",
+        "proportion-lock",
+        "flip-x",
+        "flip-y",
+    ] {
+        if let Some(value) = shape.get_kw(key) {
+            if !matches!(value, Value::Bool(_)) {
+                errors.push(format!("shape {id} :{key} is not a boolean"));
+            }
+        }
+    }
+    for key in [
+        "blend-mode",
+        "constraints-h",
+        "constraints-v",
+        "layout-item-h-sizing",
+        "layout-item-v-sizing",
+        "layout-item-align-self",
+    ] {
+        if let Some(value) = shape.get_kw(key) {
+            if !value.is_nil() && value.as_keyword().is_none() {
+                errors.push(format!("shape {id} :{key} is not a keyword"));
+            }
+        }
+    }
+    for key in ["opacity", "r1", "r2", "r3", "r4", "stroke-width"] {
+        if let Some(value) = shape.get_kw(key) {
+            if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
+                errors.push(format!("shape {id} :{key} is not a number"));
+            }
+        }
+    }
+    if let Some(blur) = shape.get_kw("blur") {
+        check_blur(id, blur, errors);
+    }
 }
 
 /// Check the `x`/`y`/`width`/`height` fields of one geometry map.
@@ -217,6 +260,24 @@ fn check_geometry(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<Stri
             if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
                 errors.push(format!("shape {shape} :{field} :{key} is not a number"));
             }
+        }
+    }
+}
+
+/// `:blur` is a map with an optional keyword type and numeric value.
+fn check_blur(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
+    let Some(map) = value.as_map() else {
+        errors.push(format!("shape {shape} :blur is not a map"));
+        return;
+    };
+    if let Some(kind) = map.get_kw("type") {
+        if kind.as_keyword().is_none() {
+            errors.push(format!("shape {shape} :blur :type is not a keyword"));
+        }
+    }
+    if let Some(amount) = map.get_kw("value") {
+        if !matches!(amount, Value::Integer(_)) && amount.as_f64().is_none() {
+            errors.push(format!("shape {shape} :blur :value is not a number"));
         }
     }
 }
@@ -664,6 +725,50 @@ mod tests {
         set_key(&mut data, "pages-index", pages);
         let errors = validate_file_data(&data);
         assert!(errors.iter().any(|error| error.contains("no :type")));
+    }
+
+    #[test]
+    fn bad_shape_scalar_fields_are_reported() {
+        let shape = Uuid::from_u128(2);
+        let mut data = valid_file();
+        let objects = Value::map([(
+            Value::Uuid(shape),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(shape)),
+                (Value::kw("type"), Value::kw("rect")),
+                (Value::kw("hidden"), Value::str("yes")),
+                (Value::kw("blend-mode"), Value::str("normal")),
+                (Value::kw("opacity"), Value::str("opaque")),
+                (
+                    Value::kw("blur"),
+                    Value::map([
+                        (Value::kw("type"), Value::str("gaussian")),
+                        (Value::kw("value"), Value::str("4")),
+                    ]),
+                ),
+            ]),
+        )]);
+        let pages = Value::map([(
+            Value::Uuid(Uuid::from_u128(1)),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+                (Value::kw("name"), Value::str("Page 1")),
+                (Value::kw("objects"), objects),
+            ]),
+        )]);
+        set_key(&mut data, "pages-index", pages);
+        let errors = validate_file_data(&data);
+        assert!(errors
+            .iter()
+            .any(|error| error.contains(":hidden is not a boolean")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains(":blend-mode is not a keyword")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains(":opacity is not a number")));
+        assert!(errors.iter().any(|error| error.contains(":blur :type")));
+        assert!(errors.iter().any(|error| error.contains(":blur :value")));
     }
 
     #[test]

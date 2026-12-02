@@ -2083,6 +2083,10 @@ M228 补审计 webhook 分支：`Command` 增加 `webhook` 元数据，
 增加 `dedupe` 参数，`update-file` 保留 2 分钟批量。`server` 在
 `webhooks` flag 下给 `AppState` 注入 `PgWebhookEvents`。router 36 条、
 rpc 全量 324 条、pg 库 68 条、fmt 与 clippy 通过。
+M229 补图形标量字段 schema：`check_shape_fields` 校验七个布尔字段、
+六个 keyword 字段、`opacity`/圆角/描边宽度数字，以及 `:blur` 的
+类型与数值。`file_schema` 12 条、rpc 全量 325 条、pg 库 68 条、
+fmt 与 clippy 通过。已知偏差：文本内容树与路径段未移植。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -968,6 +968,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `update-project-pin` 按 profile+project 延迟 5 秒去重，
   `update-file` 保留自身 2 分钟批量。router 36 条、rpc 全量 324 条、
   pg 库 68 条、fmt 与 clippy 通过。
+- M229 已有：图形标量字段 schema。`check_shape_fields` 校验布尔、
+  keyword、圆角/透明度/描边宽度数字与 `:blur` 结构。`file_schema`
+  12 条、rpc 全量 325 条、pg 库 68 条、fmt 与 clippy 通过。已知偏差：
+  文本内容树与路径段未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
