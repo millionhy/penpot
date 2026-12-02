@@ -1954,7 +1954,11 @@ M206 补 swap-slot 与页面选项迁移：`legacy-48` 只让 subcopy head
 把页面 options 的 grids/background/flows/guides/comment 位置迁到
 页面级；`legacy-56` 过滤 shape 与文本节点 fills，并删除 nil
 `shape-ref`。`file_migrations` 87 条测试通过；rpc 全量、fmt 与
-clippy 通过。已实现 75/86 条迁移，剩 11 条。
+clippy 通过。已实现 75/86 条迁移，剩 11 条。M207 补页面位置与
+token 状态迁移：`legacy-57` 清理 nil 页面并规范 comment 位置；
+`0016` 从 position-data 恢复文本叶节点 fills；`0027` 从 legacy
+tokens-lib 生成 tagged tokens-status。`file_migrations` 90 条测试
+通过；rpc 全量、fmt 与 clippy 通过。已实现 78/86 条迁移，剩 8 条。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

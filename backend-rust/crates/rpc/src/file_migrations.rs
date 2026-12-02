@@ -72,6 +72,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-54",
     "legacy-55",
     "legacy-56",
+    "legacy-57",
     "legacy-59",
     "legacy-65",
     "legacy-66",
@@ -92,6 +93,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "0014-clear-components-nil-objects",
     "0015-fix-text-attrs-blank-strings",
     "0015-clean-shadow-color",
+    "0016-copy-fills-from-position-data-to-text-node",
     "0017-fix-layout-flex-dir",
     "0018-remove-unneeded-objects-from-components",
     "0021-fix-shape-svg-attrs",
@@ -99,6 +101,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "0024b-fix-stroke-cap-placement",
     "0025-repair-empty-text-content",
     "0026-fix-svg-raw-shapes-uuids",
+    "0027-separate-tokens-status",
     "0028-normalize-constrained-values",
     "0029-move-background-blur-out-of-blur",
     "0030-remove-stroke-per-side-attr",
@@ -307,6 +310,10 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         "legacy-54" => update_containers(data, |shape| Ok(fix_legacy_shadows(shape))),
         "legacy-55" => update_pages(data, |page| Ok(move_page_options(page))),
         "legacy-56" => update_containers(data, |shape| Ok(fix_legacy_fills_and_refs(shape))),
+        "legacy-57" => {
+            remove_nil_pages(data);
+            update_pages(data, |page| Ok(fix_comment_thread_positions(page)))
+        }
         "legacy-59" => update_containers(data, |shape| Ok(keywordize_touched(shape))),
         "legacy-65" => {
             strip_plugin_data_nils_everywhere(data);
@@ -378,6 +385,9 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         "0015-clean-shadow-color" => {
             update_containers(data, |shape| Ok(clean_shadow_colors(shape)))
         }
+        "0016-copy-fills-from-position-data-to-text-node" => {
+            update_containers(data, |shape| Ok(copy_text_fills(shape)))
+        }
         "0017-fix-layout-flex-dir" => update_containers(data, |shape| Ok(fix_flex_dir(shape))),
         "0018-remove-unneeded-objects-from-components" => {
             fix_component_objects(data);
@@ -398,6 +408,10 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }
         "0026-fix-svg-raw-shapes-uuids" => {
             update_containers(data, |shape| Ok(fix_svg_raw_shape_uuids(shape)))
+        }
+        "0027-separate-tokens-status" => {
+            separate_tokens_status(data);
+            Ok(())
         }
         "0028-normalize-constrained-values" => {
             update_pages(data, |page| Ok(repair_constrained_page(page)))?;
@@ -3934,6 +3948,246 @@ fn filter_node_fills(node: &Value) -> Value {
     let filtered = filter_sequence(fills, valid_fill).unwrap_or_else(|| Value::Array(Vec::new()));
     set_key(&mut out, "fills", filtered);
     out
+}
+
+/// legacy-57: normalize page lists and legacy comment positions.
+fn remove_nil_pages(data: &mut Value) {
+    if let Some(pages) = data.get_kw("pages").cloned() {
+        if let Some(filtered) = filter_sequence(&pages, |page| !page.is_nil()) {
+            set_key(data, "pages", filtered);
+        }
+    }
+    let Some(pages_index) = data.get_kw("pages-index").cloned() else {
+        return;
+    };
+    let Some(map) = pages_index.as_map() else {
+        return;
+    };
+    let mut out = map.clone();
+    out.remove(&Value::Nil);
+    set_key(data, "pages-index", rebuild_like(&pages_index, out));
+}
+
+fn fix_comment_thread_positions(page: &Value) -> Value {
+    let Some(positions) = page.get_kw("comment-thread-positions") else {
+        return page.clone();
+    };
+    if !positions.is_map() {
+        return page.clone();
+    }
+    let updated = map_values_infallible(positions, |entry| {
+        let mut out = entry.clone();
+        let position = normalize_comment_position(entry.get_kw("position"));
+        set_key(&mut out, "position", position);
+        out
+    });
+    let mut out = page.clone();
+    set_key(&mut out, "comment-thread-positions", updated);
+    out
+}
+
+fn normalize_comment_position(position: Option<&Value>) -> Value {
+    let Some(position) = position else {
+        return empty_point();
+    };
+    if position.tag() == Some("point") {
+        return position.clone();
+    }
+    let Some(map) = position.as_map() else {
+        return empty_point();
+    };
+    let Some(x) = map.get_kw("x").filter(|value| is_safe_number(value)) else {
+        return empty_point();
+    };
+    let Some(y) = map.get_kw("y").filter(|value| is_safe_number(value)) else {
+        return empty_point();
+    };
+    Value::tagged(
+        "point",
+        Value::map([(Value::kw("x"), x.clone()), (Value::kw("y"), y.clone())]),
+    )
+}
+
+fn empty_point() -> Value {
+    Value::tagged(
+        "point",
+        Value::map([
+            (Value::kw("x"), Value::Integer(0)),
+            (Value::kw("y"), Value::Integer(0)),
+        ]),
+    )
+}
+
+/// 0016: restore text leaf fills from matching position data.
+fn copy_text_fills(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let Some(content) = shape.get_kw("content") else {
+        return shape.clone();
+    };
+    let Some(position_data) = shape.get_kw("position-data").and_then(Value::items) else {
+        return shape.clone();
+    };
+    let mut text_nodes = Vec::new();
+    collect_text_leaves(content, &mut text_nodes);
+    if text_nodes.is_empty()
+        || text_nodes.len() != position_data.len()
+        || !text_nodes.iter().all(|node| fills_empty(node))
+        || !position_data.iter().all(|item| {
+            item.get_kw("fills")
+                .is_some_and(|fills| !fills_empty_value(fills))
+        })
+    {
+        return shape.clone();
+    }
+
+    let mut index = 0;
+    let updated = postwalk(content, &mut |item| {
+        if !is_text_leaf(item) {
+            return item.clone();
+        }
+        let mut node = item.clone();
+        if let Some(fills) = position_data
+            .get(index)
+            .and_then(|entry| entry.get_kw("fills"))
+        {
+            set_key(&mut node, "fills", fills.clone());
+        }
+        index += 1;
+        node
+    });
+    let mut out = shape.clone();
+    set_key(&mut out, "content", updated);
+    out
+}
+
+fn collect_text_leaves<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+    if is_text_leaf(node) {
+        out.push(node);
+        return;
+    }
+    let Some(children) = node.get_kw("children").and_then(Value::items) else {
+        return;
+    };
+    for child in children {
+        collect_text_leaves(child, out);
+    }
+}
+
+fn is_text_leaf(node: &Value) -> bool {
+    node.get_kw("type").is_none_or(Value::is_nil)
+        && node.get_kw("text").and_then(Value::as_str).is_some()
+}
+
+fn fills_empty(node: &Value) -> bool {
+    node.get_kw("fills").is_none_or(fills_empty_value)
+}
+
+fn fills_empty_value(fills: &Value) -> bool {
+    fills.is_nil()
+        || fills.items().is_some_and(|items| items.is_empty())
+        || fills.as_map().is_some_and(Map::is_empty)
+}
+
+/// 0027: derive the legacy tokens status from the active tokens library data.
+fn separate_tokens_status(data: &mut Value) {
+    let Some(tokens_lib) = data.get_kw("tokens-lib").cloned() else {
+        return;
+    };
+    let active_paths: std::collections::BTreeSet<String> = tokens_lib
+        .get_kw("active-themes")
+        .and_then(Value::items)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let mut active_theme_ids = std::collections::BTreeSet::new();
+    let mut active_set_names = std::collections::BTreeSet::new();
+    let themes = tokens_lib.get_kw("themes");
+    for path in &active_paths {
+        let Some(theme) = themes.and_then(|themes| theme_by_path(themes, path)) else {
+            continue;
+        };
+        if let Some(id) = theme
+            .get_kw("id")
+            .and_then(Value::as_uuid)
+            .filter(|id| !id.is_nil())
+        {
+            active_theme_ids.insert(id);
+        }
+        if let Some(sets) = theme.get_kw("sets").and_then(Value::items) {
+            for name in sets.iter().filter_map(|value| value.as_str()) {
+                active_set_names.insert(name.to_owned());
+            }
+        }
+    }
+    let mut set_ids = std::collections::BTreeMap::new();
+    collect_token_set_ids(tokens_lib.get_kw("sets"), &mut set_ids);
+    let active_set_ids: std::collections::BTreeSet<Uuid> = active_set_names
+        .iter()
+        .filter_map(|name| set_ids.get(name).copied())
+        .collect();
+    let status = Value::tagged(
+        "penpot/tokens-status",
+        Value::map([
+            (
+                Value::kw("active-theme-ids"),
+                Value::Set(Set::from_iter(
+                    active_theme_ids.into_iter().map(Value::Uuid),
+                )),
+            ),
+            (
+                Value::kw("active-set-ids"),
+                Value::Set(Set::from_iter(active_set_ids.into_iter().map(Value::Uuid))),
+            ),
+        ]),
+    );
+    set_key(data, "tokens-status", status);
+}
+
+fn theme_by_path<'a>(themes: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut parts = path
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    let name = parts.pop()?;
+    let group = parts.join("/");
+    themes
+        .get(&Value::str(group))
+        .and_then(|group| group.get(&Value::str(name)))
+}
+
+fn collect_token_set_ids(
+    value: Option<&Value>,
+    ids: &mut std::collections::BTreeMap<String, Uuid>,
+) {
+    let Some(value) = value else {
+        return;
+    };
+    if let Value::Tagged { rep, .. } = value {
+        collect_token_set_ids(Some(rep), ids);
+        return;
+    }
+    if let Some(map) = value.as_map() {
+        if map.get_kw("tokens").is_some() {
+            if let (Some(name), Some(id)) = (
+                map.get_kw("name").and_then(Value::as_str),
+                map.get_kw("id").and_then(Value::as_uuid),
+            ) {
+                ids.insert(name.to_owned(), id);
+            }
+        }
+        for (_, item) in map.iter() {
+            collect_token_set_ids(Some(item), ids);
+        }
+    } else if let Some(items) = value.items() {
+        for item in items {
+            collect_token_set_ids(Some(item), ids);
+        }
+    }
 }
 
 /// legacy-11: a frame only names children that still exist.
@@ -8613,5 +8867,249 @@ mod tests {
                 .map(|items| items.len()),
             Some(1)
         );
+    }
+
+    #[test]
+    fn legacy_57_removes_nil_pages_and_normalizes_comment_positions() {
+        let page_id = Uuid::from_u128(1);
+        let first = Uuid::from_u128(2);
+        let second = Uuid::from_u128(3);
+        let third = Uuid::from_u128(4);
+        let page = Value::map([
+            (Value::kw("objects"), Value::ObjectsMap(Map::new())),
+            (
+                Value::kw("comment-thread-positions"),
+                Value::map([
+                    (
+                        Value::Uuid(first),
+                        Value::map([(
+                            Value::kw("position"),
+                            Value::map([
+                                (Value::kw("x"), Value::Integer(10)),
+                                (Value::kw("y"), Value::Double(20.5)),
+                            ]),
+                        )]),
+                    ),
+                    (
+                        Value::Uuid(second),
+                        Value::map([(
+                            Value::kw("position"),
+                            Value::tagged(
+                                "point",
+                                Value::map([
+                                    (Value::kw("x"), Value::Integer(1)),
+                                    (Value::kw("y"), Value::Integer(2)),
+                                ]),
+                            ),
+                        )]),
+                    ),
+                    (
+                        Value::Uuid(third),
+                        Value::map([(
+                            Value::kw("position"),
+                            Value::map([(Value::kw("x"), Value::str("bad"))]),
+                        )]),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut data = Value::map([
+            (
+                Value::kw("pages"),
+                Value::Array(vec![page.clone(), Value::Nil]),
+            ),
+            (
+                Value::kw("pages-index"),
+                Value::map([(Value::Nil, Value::map([])), (Value::Uuid(page_id), page)]),
+            ),
+        ]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-57"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        assert_eq!(
+            data.get_kw("pages")
+                .and_then(Value::items)
+                .map(|pages| pages.len()),
+            Some(1)
+        );
+        let pages = data
+            .get_kw("pages-index")
+            .and_then(Value::as_map)
+            .expect("pages-index");
+        assert!(pages.get(&Value::Nil).is_none());
+        let positions = pages
+            .get(&Value::Uuid(page_id))
+            .and_then(|page| page.get_kw("comment-thread-positions"))
+            .expect("positions");
+        for id in [first, second] {
+            let position = positions
+                .get(&Value::Uuid(id))
+                .and_then(|entry| entry.get_kw("position"))
+                .expect("position");
+            assert_eq!(position.tag(), Some("point"));
+        }
+        let first_position = positions
+            .get(&Value::Uuid(first))
+            .and_then(|entry| entry.get_kw("position"))
+            .expect("first position");
+        assert_eq!(first_position.get_kw("x").and_then(Value::as_i64), Some(10));
+        assert_eq!(
+            first_position.get_kw("y").and_then(Value::as_f64),
+            Some(20.5)
+        );
+        let third_position = positions
+            .get(&Value::Uuid(third))
+            .and_then(|entry| entry.get_kw("position"))
+            .expect("third position");
+        assert_eq!(third_position.get_kw("x").and_then(Value::as_i64), Some(0));
+        assert_eq!(third_position.get_kw("y").and_then(Value::as_i64), Some(0));
+    }
+
+    #[test]
+    fn migration_0016_copies_fills_from_position_data_to_text_leaves() {
+        let text_id = Uuid::from_u128(7);
+        let leaf = |text: &str| {
+            Value::map([
+                (Value::kw("text"), Value::str(text)),
+                (Value::kw("font-size"), Value::str("12")),
+            ])
+        };
+        let content = Value::map([
+            (Value::kw("type"), Value::str("root")),
+            (
+                Value::kw("children"),
+                Value::Array(vec![Value::map([
+                    (Value::kw("type"), Value::str("paragraph")),
+                    (
+                        Value::kw("children"),
+                        Value::Array(vec![leaf("first"), leaf("second")]),
+                    ),
+                ])]),
+            ),
+        ]);
+        let fill = |color: &str| {
+            Value::map([
+                (Value::kw("fill-color"), Value::str(color)),
+                (Value::kw("fill-opacity"), Value::Integer(1)),
+            ])
+        };
+        let mut data = page_with(object_map(vec![(
+            text_id,
+            Value::map([
+                (Value::kw("id"), Value::Uuid(text_id)),
+                (Value::kw("type"), Value::kw("text")),
+                (Value::kw("content"), content),
+                (
+                    Value::kw("position-data"),
+                    Value::Array(vec![
+                        Value::map([(Value::kw("fills"), Value::Array(vec![fill("#111111")]))]),
+                        Value::map([(Value::kw("fills"), Value::Array(vec![fill("#222222")]))]),
+                    ]),
+                ),
+            ]),
+        )]));
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0016-copy-fills-from-position-data-to-text-node"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let content = shape_in(&data).get_kw("content").expect("content");
+        let leaves = content
+            .get_kw("children")
+            .and_then(Value::items)
+            .and_then(|items| items.first().copied())
+            .and_then(|paragraph| paragraph.get_kw("children"))
+            .and_then(Value::items)
+            .expect("leaves");
+        for (index, color) in ["#111111", "#222222"].iter().enumerate() {
+            let fills = leaves[index]
+                .get_kw("fills")
+                .and_then(Value::items)
+                .expect("fills");
+            assert_eq!(
+                fills[0].get_kw("fill-color").and_then(Value::as_str),
+                Some(*color)
+            );
+        }
+    }
+
+    #[test]
+    fn migration_0027_builds_tokens_status_from_active_legacy_themes() {
+        let set_id = Uuid::from_u128(11);
+        let theme_id = Uuid::from_u128(12);
+        let token_set = Value::tagged(
+            "penpot/token-set",
+            Value::map([
+                (Value::kw("id"), Value::Uuid(set_id)),
+                (Value::kw("name"), Value::str("Base")),
+                (Value::kw("tokens"), Value::map([])),
+            ]),
+        );
+        let theme = Value::tagged(
+            "penpot/token-theme",
+            Value::map([
+                (Value::kw("id"), Value::Uuid(theme_id)),
+                (Value::kw("name"), Value::str("Dark")),
+                (Value::kw("group"), Value::str("Group")),
+                (
+                    Value::kw("sets"),
+                    Value::Set(Set::from_iter([Value::str("Base")])),
+                ),
+            ]),
+        );
+        let mut data = Value::map([(
+            Value::kw("tokens-lib"),
+            Value::tagged(
+                "penpot/tokens-lib",
+                Value::map([
+                    (
+                        Value::kw("sets"),
+                        Value::map([(Value::str("Base"), token_set)]),
+                    ),
+                    (
+                        Value::kw("themes"),
+                        Value::map([(
+                            Value::str("Group"),
+                            Value::map([(Value::str("Dark"), theme)]),
+                        )]),
+                    ),
+                    (
+                        Value::kw("active-themes"),
+                        Value::Set(Set::from_iter([Value::str("Group/Dark")])),
+                    ),
+                ]),
+            ),
+        )]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0027-separate-tokens-status"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let status = data.get_kw("tokens-status").expect("tokens-status");
+        assert_eq!(status.tag(), Some("penpot/tokens-status"));
+        let theme_ids = status
+            .get_kw("active-theme-ids")
+            .and_then(Value::items)
+            .expect("theme ids");
+        assert_eq!(theme_ids, [&Value::Uuid(theme_id)]);
+        let set_ids = status
+            .get_kw("active-set-ids")
+            .and_then(Value::items)
+            .expect("set ids");
+        assert_eq!(set_ids, [&Value::Uuid(set_id)]);
     }
 }

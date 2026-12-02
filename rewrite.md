@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M206 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.302），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（其余迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M207 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.303），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（其余迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6030,6 +6030,26 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 - 提交：本批提交（见 `git log -1`）。
 
 ---
+
+### 7.303 本轮（2026-12-02，第三百零二批：backend-rust M207 页面位置与 token 状态迁移）
+
+- 目标：补齐旧页面的 comment 位置、nil 页面清理、文本 fills 恢复和
+  token 状态拆分。
+- 新增 `legacy-57`：从 `:pages` 删除 nil 项，从 `:pages-index` 删除
+  nil 键；页面 comment-thread-positions 的 position 合法 map 转 tagged
+  point，已是 tagged point 的保留，无效值改为 `(0,0)`。
+- 新增 `0016-copy-fills-from-position-data-to-text-node`：当文本叶节点
+  全部没有 fills、position-data 全部有 fills 且数量一致时，按顺序把
+  fills 写回文本叶节点。
+- 新增 `0027-separate-tokens-status`：从 legacy tokens-lib 的
+  active-themes 解析主题 id 和主题启用的 set 名，映射为 set id，写入
+  tagged `penpot/tokens-status`。
+- 测试：`file_migrations` 90 条通过（新增 3 条）；`rpc` 全量通过；
+  fmt 与 clippy（`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已实现 78/86 条迁移。
+- 已知偏差：token 主题路径按 legacy `/` 分组名解析，不覆盖更老的
+  非 tagged token 数据形态。
+- 提交：本批提交（见 `git log -1`）。
 
 ### 7.302 本轮（2026-12-02，第三百零一批：backend-rust M206 swap-slot 与页面选项迁移）
 
