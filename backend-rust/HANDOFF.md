@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.346 为 M251（tokens-status 名称解析）；§7.345 为 M250（shape 引用与 touched）；§7.344 为 M249（default-grids）；§7.343 为 M248（container 公共字段） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M251 已提交 |
+| 最新记录 | §7.347 为 M252（token 有序 map 与重复 id）；§7.346 为 M251（tokens-status 名称解析）；§7.345 为 M250（shape 引用与 touched）；§7.344 为 M249（default-grids） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M252 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -341,6 +341,7 @@
 | 阶段 B（M249） | **M249 ✅（2026-12-02）**：default-grids。页面可带 `square`/`row`/`column` 默认网格，每项校验 color 与 opacity，square 的 size >= 0.01，row/column 的 type 取对齐闭集且 size >= 1。`file_schema` 41 条、rpc 全量 354 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.344。已知偏差：未做跨字段一致性检查 |
 | 阶段 B（M250） | **M250 ✅（2026-12-02）**：shape 引用与 touched。`page-id`、`component-id`、`component-file`、`shape-ref` 按 UUID 校验（前三个可 nil），`touched` 允许 nil 或 keyword 集合。`file_schema` 42 条、rpc 全量 355 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.345。已知偏差：touched 未做关键字闭集 |
 | 阶段 B（M251） | **M251 ✅（2026-12-02）**：tokens-status 名称解析。binfile 导入按 tokens-lib 的主题路径与集合全名把 `activeThemes`/`activeSets` 换成 UUID 集合，未知名称丢弃、重复只留一次，无库时两个集合为空。输出 `penpot/tokens-status/v1` tagged 值；`check_tokens_status` 兼容带版本标签与单字段列表，迁移 0027 的标签同步改为 `/v1`。binfile 110 条、rpc lib 355 条与全量集成测试通过；记录见 `rewrite.md` §7.346。已知偏差：`$extensions` 与 token 引用解析未移植 |
+| 阶段 B（M252） | **M252 ✅（2026-12-02）**：token 有序 map 与重复 id。tokens-lib 的 `:sets`、`:themes` 必须是 ordered map，sets 组树的组节点同样要 ordered；遍历时收集 token set 的 `:id`，重复即报错。rpc lib 356 条与全量集成测试通过；记录见 `rewrite.md` §7.347。已知偏差：完整 malli `schema:data` 仍未逐项移植 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

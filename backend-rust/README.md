@@ -1103,6 +1103,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   值，schema 兼容带版本标签与单字段列表。binfile 110 条、rpc lib
   355 条与全量集成测试通过。已知偏差：`$extensions` 与 token 引用
   解析未移植。
+- M252 已有：token 有序 map 与重复 id。tokens-lib 的 `:sets`、
+  `:themes` 必须是 ordered map，sets 组树的组节点同样要 ordered；
+  遍历时收集 token set 的 `:id`，重复即报错。rpc lib 356 条与全量
+  集成测试通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

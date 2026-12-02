@@ -2258,6 +2258,12 @@ M251 补 tokens-status 名称解析：`assemble_file` 读 `tokens-status.json`
 rpc lib 355 条与全量集成测试通过，fmt 与 clippy 通过。已知偏差：
 `$extensions` 与 token 引用解析未移植；无真实老 binfile 语料。
 
+M252 补 token 有序 map 与重复 id：tokens-lib 的 `:sets`、`:themes`
+必须是 ordered map，sets 组树的组节点同样要 ordered；遍历时收集
+token set 的 `:id`，重复即报错。rpc lib 356 条与全量集成测试通过，
+fmt 与 clippy 通过。已知偏差：完整 malli `schema:data` 仍未逐项
+移植；普通 map 形态按 Clojure schema 拒绝。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

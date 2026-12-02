@@ -7,6 +7,7 @@
 //! with the future malli port.
 
 use errors::Cause;
+use std::collections::BTreeSet;
 use transit::{Map, Value};
 use uuid::Uuid;
 
@@ -2017,20 +2018,21 @@ fn check_tokens_lib(value: Option<&Value>, errors: &mut Vec<String>) {
     };
     match sets {
         Some(sets) => {
-            if let Some(map) = sets.as_map() {
-                check_token_set_map(map, "tokens-lib :sets", 0, errors);
+            if let Value::OrderedMap(map) = sets {
+                let mut ids = BTreeSet::new();
+                check_token_set_map(map, "tokens-lib :sets", 0, &mut ids, errors);
             } else {
-                errors.push("tokens-lib :sets is not a map".to_owned());
+                errors.push("tokens-lib :sets is not an ordered map".to_owned());
             }
         }
         None => errors.push("tokens-lib has no :sets".to_owned()),
     }
     match themes {
         Some(themes) => {
-            if let Some(map) = themes.as_map() {
+            if let Value::OrderedMap(map) = themes {
                 check_token_theme_map(map, "tokens-lib :themes", errors);
             } else {
-                errors.push("tokens-lib :themes is not a map".to_owned());
+                errors.push("tokens-lib :themes is not an ordered map".to_owned());
             }
         }
         None => errors.push("tokens-lib has no :themes".to_owned()),
@@ -2113,7 +2115,13 @@ const TOKEN_TYPES: &[&str] = &[
 
 /// `ctob/schema:token-sets`: an ordered map of set names to either a token
 /// set or another group of sets.
-fn check_token_set_map(map: &Map, path: &str, depth: usize, errors: &mut Vec<String>) {
+fn check_token_set_map(
+    map: &Map,
+    path: &str,
+    depth: usize,
+    ids: &mut BTreeSet<Uuid>,
+    errors: &mut Vec<String>,
+) {
     if depth > MAX_TOKEN_NESTING {
         errors.push(format!("{path} is nested too deeply"));
         return;
@@ -2134,8 +2142,16 @@ fn check_token_set_map(map: &Map, path: &str, depth: usize, errors: &mut Vec<Str
         // A token set carries keyword attributes; a group is keyed by name.
         if node_map.keys().any(|key| matches!(key, Value::Keyword(_))) {
             check_token_set(node_map, &node_path, errors);
+            if let Some(id) = node_map.get_kw("id").and_then(Value::as_uuid) {
+                if !ids.insert(id) {
+                    errors.push(format!("{node_path} repeats a token set id {id}"));
+                }
+            }
         } else {
-            check_token_set_map(node_map, &node_path, depth + 1, errors);
+            if !matches!(node, Value::OrderedMap(_)) {
+                errors.push(format!("{node_path} is not an ordered map"));
+            }
+            check_token_set_map(node_map, &node_path, depth + 1, ids, errors);
         }
     }
 }
@@ -2221,6 +2237,9 @@ fn check_token_theme_map(map: &Map, path: &str, errors: &mut Vec<String>) {
             continue;
         };
         let group_path = format!("{path}/{group_name}");
+        if !matches!(group, Value::OrderedMap(_)) {
+            errors.push(format!("{group_path} is not an ordered map"));
+        }
         let Some(group) = group.as_map() else {
             errors.push(format!("{group_path} is not a map"));
             continue;
@@ -3891,7 +3910,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":sets is not a map")),
+                .any(|error| error.contains(":sets is not an ordered map")),
             "{dump}"
         );
         assert!(
@@ -3906,8 +3925,8 @@ mod tests {
             &mut data,
             "tokens-lib",
             Value::map([
-                (Value::kw("sets"), Value::map([])),
-                (Value::kw("themes"), Value::map([])),
+                (Value::kw("sets"), Value::ordered_map([])),
+                (Value::kw("themes"), Value::ordered_map([])),
                 (
                     Value::kw("active-themes"),
                     Value::vector([Value::str("/theme")]),
@@ -3947,12 +3966,12 @@ mod tests {
             Value::map([
                 (
                     Value::kw("sets"),
-                    Value::map([(
+                    Value::ordered_map([(
                         Value::str("core"),
-                        Value::map([(Value::str("colors"), set)]),
+                        Value::ordered_map([(Value::str("colors"), set)]),
                     )]),
                 ),
-                (Value::kw("themes"), Value::map([])),
+                (Value::kw("themes"), Value::ordered_map([])),
                 (
                     Value::kw("active-themes"),
                     Value::vector([Value::str("/theme")]),
@@ -4035,12 +4054,12 @@ mod tests {
             ),
         ]);
         let lib = Value::map([
-            (Value::kw("sets"), Value::map([])),
+            (Value::kw("sets"), Value::ordered_map([])),
             (
                 Value::kw("themes"),
-                Value::map([(
+                Value::ordered_map([(
                     Value::str("brand"),
-                    Value::map([(Value::str("Dark"), theme)]),
+                    Value::ordered_map([(Value::str("Dark"), theme)]),
                 )]),
             ),
             (
@@ -4065,12 +4084,12 @@ mod tests {
             (Value::kw("modified-at"), Value::str("now")),
         ]);
         let lib = Value::map([
-            (Value::kw("sets"), Value::map([])),
+            (Value::kw("sets"), Value::ordered_map([])),
             (
                 Value::kw("themes"),
-                Value::map([(
+                Value::ordered_map([(
                     Value::str("brand"),
-                    Value::map([(Value::str("Dark"), bad_theme)]),
+                    Value::ordered_map([(Value::str("Dark"), bad_theme)]),
                 )]),
             ),
             (Value::kw("active-themes"), Value::vector([])),
@@ -4091,6 +4110,85 @@ mod tests {
                 "missing {needle}: {errors:?}"
             );
         }
+    }
+
+    #[test]
+    fn token_libraries_require_ordered_maps_and_unique_set_ids() {
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            Value::map([
+                (Value::kw("sets"), Value::map([])),
+                (Value::kw("themes"), Value::ordered_map([])),
+                (Value::kw("active-themes"), Value::vector([])),
+            ]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":sets is not an ordered map")),
+            "{errors:?}"
+        );
+
+        let shared = Uuid::from_u128(0x41);
+        let set = |name: &str| {
+            Value::map([
+                (Value::kw("id"), Value::Uuid(shared)),
+                (Value::kw("name"), Value::str(name)),
+            ])
+        };
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            Value::map([
+                (
+                    Value::kw("sets"),
+                    Value::ordered_map([
+                        (Value::str("S-core"), set("core")),
+                        (
+                            Value::str("G-group"),
+                            Value::ordered_map([(Value::str("S-nested"), set("group/nested"))]),
+                        ),
+                    ]),
+                ),
+                (Value::kw("themes"), Value::ordered_map([])),
+                (Value::kw("active-themes"), Value::vector([])),
+            ]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("repeats a token set id")),
+            "{errors:?}"
+        );
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            Value::map([
+                (
+                    Value::kw("sets"),
+                    Value::ordered_map([(
+                        Value::str("G-group"),
+                        Value::map([(Value::str("S-core"), set("group/core"))]),
+                    )]),
+                ),
+                (Value::kw("themes"), Value::ordered_map([])),
+                (Value::kw("active-themes"), Value::vector([])),
+            ]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("is not an ordered map")),
+            "{errors:?}"
+        );
     }
 
     fn page_with_attrs(attrs: Vec<(&str, Value)>) -> Value {
