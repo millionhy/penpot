@@ -2511,6 +2511,12 @@ M299 补 rlimit 默认规则合并：Clojure 的第二遍编译把命令条目�
 在读完默认表后逐条合并并缓存结果，`limits_for` 直接返回合并切片，
 `len()` 仍只数专属条目。rpc lib 16 条 rlimit、rpc 全量 1085 条通过。
 
+M300 补 climit 空闲回收：Clojure 的 limiter 缓存带 `:keepalive "5m"`，
+Rust 之前把每个 `(limit, key)` 的状态永久留在表里，按 profile 建的桶
+会随账号数增长。现在缓存带 `last_used`，按 `min(keepalive, 60s)` 扫描，
+只淘汰没有请求持有（`Arc::strong_count == 1`）且空闲超时的桶；执行中
+与排队中的状态不会被误删。climit 12 条、rpc 全量 1087 条通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

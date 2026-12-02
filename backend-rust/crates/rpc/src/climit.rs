@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use errors::Cause;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -275,8 +275,34 @@ impl Drop for LimitGuard {
 /// `(id, key)` -> semaphore cache.
 pub struct ConcurrencyLimiter {
     table: LimitTable,
-    states: Mutex<BTreeMap<String, Arc<LimitState>>>,
+    registry: Mutex<Registry>,
+    keepalive: Duration,
 }
+
+/// One cached semaphore plus the last time a request touched it.
+struct Cached {
+    state: Arc<LimitState>,
+    last_used: Instant,
+}
+
+struct Registry {
+    states: BTreeMap<String, Cached>,
+    last_sweep: Instant,
+}
+
+impl Registry {
+    fn sweep(&mut self, now: Instant, keepalive: Duration) {
+        self.states.retain(|_, cached| {
+            Arc::strong_count(&cached.state) > 1
+                || now.saturating_duration_since(cached.last_used) < keepalive
+        });
+    }
+}
+
+/// `climit.edn` keeps each `(limit, key)` limiter for five idle minutes.
+const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(300);
+/// How often unused buckets are reaped; capped so tests can use short values.
+const MAX_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// `app.rpc.climit/global-limits`, applied before the command's own ids.
 const ROOT_LIMITS: [(&str, ClimitKey); 2] = [
@@ -290,8 +316,19 @@ impl ConcurrencyLimiter {
     pub fn new(table: LimitTable) -> Self {
         Self {
             table,
-            states: Mutex::new(BTreeMap::new()),
+            registry: Mutex::new(Registry {
+                states: BTreeMap::new(),
+                last_sweep: Instant::now(),
+            }),
+            keepalive: DEFAULT_KEEPALIVE,
         }
+    }
+
+    /// Change how long an idle bucket stays cached.
+    #[must_use]
+    pub fn with_keepalive(mut self, keepalive: Duration) -> Self {
+        self.keepalive = keepalive;
+        self
     }
 
     /// Read the table from `path`.
@@ -387,19 +424,45 @@ impl ConcurrencyLimiter {
         } else {
             format!("{id}/{key}")
         };
-        let mut states = self
-            .states
+        let now = Instant::now();
+        let mut registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(states.entry(cache_key).or_insert_with(|| {
-            Arc::new(LimitState {
-                permits: spec.permits,
-                queue: spec.queue,
-                timeout: spec.timeout,
-                semaphore: Arc::new(Semaphore::new(spec.permits)),
-                waiting: AtomicUsize::new(0),
-            })
-        }))
+        let sweep_every = self.keepalive.min(MAX_SWEEP_INTERVAL);
+        if now.saturating_duration_since(registry.last_sweep) >= sweep_every {
+            registry.sweep(now, self.keepalive);
+            registry.last_sweep = now;
+        }
+        if let Some(cached) = registry.states.get_mut(&cache_key) {
+            cached.last_used = now;
+            return Arc::clone(&cached.state);
+        }
+        let state = Arc::new(LimitState {
+            permits: spec.permits,
+            queue: spec.queue,
+            timeout: spec.timeout,
+            semaphore: Arc::new(Semaphore::new(spec.permits)),
+            waiting: AtomicUsize::new(0),
+        });
+        registry.states.insert(
+            cache_key,
+            Cached {
+                state: Arc::clone(&state),
+                last_used: now,
+            },
+        );
+        state
+    }
+
+    /// Number of cached buckets, for tests.
+    #[cfg(test)]
+    fn cached(&self) -> usize {
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .states
+            .len()
     }
 }
 
@@ -798,6 +861,49 @@ mod tests {
             .scope(&limits, None, ok_body())
             .await
             .expect_err("the command bucket holds one permit");
+        assert_eq!(code(&cause), Some("queue-full"));
+
+        release.send(()).expect("release");
+        holder.await.expect("join").expect("holder completes");
+    }
+
+    #[tokio::test]
+    async fn idle_buckets_are_evicted_after_the_keepalive() {
+        let limiter = ConcurrencyLimiter::new(table("{:root/by-profile {:permits 1 :queue 0}}"))
+            .with_keepalive(Duration::from_millis(10));
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+
+        limiter
+            .scope(&[], Some(alice), ok_body())
+            .await
+            .expect("alice");
+        assert_eq!(limiter.cached(), 1);
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        limiter.scope(&[], Some(bob), ok_body()).await.expect("bob");
+        assert_eq!(limiter.cached(), 1, "alice's idle bucket should be gone");
+    }
+
+    #[tokio::test]
+    async fn a_bucket_in_use_is_not_evicted() {
+        let limiter = Arc::new(
+            ConcurrencyLimiter::new(table("{:root/by-profile {:permits 1 :queue 0}}"))
+                .with_keepalive(Duration::from_millis(10)),
+        );
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+        let (started, release, holder) = hold_permit(Arc::clone(&limiter), Vec::new(), Some(alice));
+        started.await.expect("alice started");
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        limiter.scope(&[], Some(bob), ok_body()).await.expect("bob");
+        assert_eq!(limiter.cached(), 2, "alice is still holding her permit");
+
+        let cause = limiter
+            .scope(&[], Some(alice), ok_body())
+            .await
+            .expect_err("alice's bucket survived the sweep");
         assert_eq!(code(&cause), Some("queue-full"));
 
         release.send(()).expect("release");
