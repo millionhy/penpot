@@ -20,6 +20,7 @@ mod login_lockout;
 mod mattermost;
 mod rlimit_redis;
 mod rlimit_reporter;
+mod summary_cache;
 mod telemetry;
 mod transit_json;
 mod worker_runtime;
@@ -108,6 +109,7 @@ use crate::builtin_templates::BuiltinTemplateSource;
 use crate::login_lockout::RedisLoginLockout;
 use crate::rlimit_redis::RedisRateLimit;
 use crate::rlimit_reporter::{FanoutReporter, MattermostRateLimitReporter, PgRateLimitReporter};
+use crate::summary_cache::RedisSummaryCache;
 use crate::worker_runtime::WorkerRuntime;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6061";
@@ -291,7 +293,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         import_limits,
         quotes.clone(),
         flags.contains("subscriptions"),
-    );
+    )
+    .await;
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
 
     register_profile_commands(&mut registry, &database, &config, profile_media, &cookie);
@@ -1333,7 +1336,23 @@ fn file_data_backend(config: &Config) -> FileDataBackend {
     }
 }
 
-fn register_file_commands(
+/// `redis-cache` flag: share `get-team-shared-files` summaries through Redis.
+async fn library_summary_cache(
+    config: &Config,
+) -> Option<Arc<dyn rpc::commands::libraries::SummaryCache>> {
+    if !config.flags().contains("redis-cache") {
+        return None;
+    }
+    match RedisSummaryCache::connect(config.redis_uri()).await {
+        Ok(cache) => Some(Arc::new(cache)),
+        Err(error) => {
+            tracing::warn!(?error, "backend-rust: library summary cache unavailable");
+            None
+        }
+    }
+}
+
+async fn register_file_commands(
     registry: &mut Registry,
     database: &Database,
     config: &Config,
@@ -1390,9 +1409,13 @@ fn register_file_commands(
         .with_enabled_features(config::enabled_features(config.flags()))
         .register(registry);
     let library_store: Arc<dyn LibraryStore> = store.clone();
-    LibraryCommands::new(Arc::clone(&library_store), Arc::clone(&projects))
-        .with_blob_store(Arc::clone(&blob_store))
-        .register(registry);
+    let summary_cache = library_summary_cache(config).await;
+    let mut library = LibraryCommands::new(Arc::clone(&library_store), Arc::clone(&projects))
+        .with_blob_store(Arc::clone(&blob_store));
+    if let Some(cache) = summary_cache {
+        library = library.with_summary_cache(cache, config.tenant());
+    }
+    library.register(registry);
     let binfile_source: Arc<dyn rpc::commands::binfile::BinfileSource> =
         Arc::new(rpc::commands::binfile::FileBinfileSource::new(
             store.clone(),

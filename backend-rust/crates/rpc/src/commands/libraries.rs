@@ -42,6 +42,23 @@ pub struct TeamSharedFileRow {
     pub library_file_ids: Vec<Uuid>,
 }
 
+/// Cache of `get-team-shared-files` library summaries. The reference keeps
+/// them in Redis for 30 days when the `redis-cache` flag is on.
+#[async_trait]
+pub trait SummaryCache: Send + Sync {
+    async fn get(&self, key: &str) -> Result<Option<String>, String>;
+    async fn set(&self, key: &str, value: &str, ttl_secs: u64) -> Result<(), String>;
+}
+
+/// `file-summary-cache-key`: tenant-scoped so deployments can share Redis.
+#[must_use]
+pub fn file_summary_cache_key(tenant: &str, file_id: Uuid) -> String {
+    format!("penpot.library-summary.{tenant}.{file_id}")
+}
+
+/// `file-summary-cache-key-ttl`.
+pub const SUMMARY_CACHE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+
 /// The library reads of `app.rpc.commands.files`.
 #[async_trait]
 pub trait LibraryStore: FileStore {
@@ -103,6 +120,8 @@ pub struct LibraryCommands {
     pub store: Arc<dyn LibraryStore>,
     permissions: Arc<dyn ProjectStore>,
     blob_store: Option<Arc<dyn FileBlobStore>>,
+    summary_cache: Option<Arc<dyn SummaryCache>>,
+    tenant: String,
     clock: Clock,
 }
 
@@ -113,6 +132,8 @@ impl LibraryCommands {
             store,
             permissions,
             blob_store: None,
+            summary_cache: None,
+            tenant: "default".to_owned(),
             clock: Arc::new(system_now_ms),
         }
     }
@@ -130,6 +151,15 @@ impl LibraryCommands {
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
         self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// Enables the 30 day summary cache. `redis-cache` wiring lives in the
+    /// server crate; without it every request recomputes from the blob.
+    #[must_use]
+    pub fn with_summary_cache(mut self, cache: Arc<dyn SummaryCache>, tenant: &str) -> Self {
+        self.summary_cache = Some(cache);
+        tenant.clone_into(&mut self.tenant);
         self
     }
 
@@ -195,12 +225,16 @@ impl LibraryCommands {
         let store = Arc::clone(&self.store);
         let permissions = Arc::clone(&self.permissions);
         let blob_store = self.blob_store.clone();
+        let summary_cache = self.summary_cache.clone();
+        let tenant = self.tenant.clone();
         registry.register(
             Command::new("get-team-shared-files", move |ctx| {
                 get_team_shared_files(
                     Arc::clone(&store),
                     Arc::clone(&permissions),
                     blob_store.clone(),
+                    summary_cache.clone(),
+                    tenant.clone(),
                     ctx,
                 )
             })
@@ -396,6 +430,8 @@ fn get_team_shared_files(
     store: Arc<dyn LibraryStore>,
     permissions: Arc<dyn ProjectStore>,
     blob_store: Option<Arc<dyn FileBlobStore>>,
+    summary_cache: Option<Arc<dyn SummaryCache>>,
+    tenant: String,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -418,14 +454,60 @@ fn get_team_shared_files(
             let Some(bundle) = store.file_bundle(row.id).await? else {
                 continue;
             };
-            let data =
-                load_realized_file_data(store.as_ref(), blob_store.as_deref(), row.id, &bundle)
-                    .await?;
-            let summary = summary::calc_library_summary(&data).ok_or_else(corrupt_file_data)?;
+            let summary = cached_library_summary(
+                store.as_ref(),
+                blob_store.as_deref(),
+                summary_cache.as_deref(),
+                &tenant,
+                row.id,
+                &bundle,
+            )
+            .await?;
             files.push(shared_file_map(&bundle, summary, &row.library_file_ids));
         }
         Ok(CommandResult::ok(Value::Set(files.into_iter().collect())))
     })
+}
+
+/// `get-file-with-summary`: prefer the cached summary, otherwise decode the
+/// blob, compute it and write it back. Cache failures fall through to the
+/// database path.
+async fn cached_library_summary(
+    store: &dyn LibraryStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    cache: Option<&dyn SummaryCache>,
+    tenant: &str,
+    file_id: Uuid,
+    bundle: &FileBundleRow,
+) -> Result<Map, Cause> {
+    let key = file_summary_cache_key(tenant, file_id);
+    if let Some(cache) = cache {
+        match cache.get(&key).await {
+            Ok(Some(raw)) => match transit::decode(&raw) {
+                Ok(Value::Map(map) | Value::OrderedMap(map)) => return Ok(map),
+                Ok(other) => {
+                    tracing::warn!(?other, "library summary cache holds a non-map value");
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "library summary cache holds invalid transit");
+                }
+            },
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "library summary cache read failed");
+            }
+        }
+    }
+
+    let data = load_realized_file_data(store, blob_store, file_id, bundle).await?;
+    let summary = summary::calc_library_summary(&data).ok_or_else(corrupt_file_data)?;
+    if let Some(cache) = cache {
+        let encoded = transit::encode(&Value::Map(summary.clone()));
+        if let Err(error) = cache.set(&key, &encoded, SUMMARY_CACHE_TTL_SECS).await {
+            tracing::warn!(%error, "library summary cache write failed");
+        }
+    }
+    Ok(summary)
 }
 
 fn ignore_file_library_sync_status(

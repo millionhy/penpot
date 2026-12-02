@@ -2721,6 +2721,15 @@ changes 83 条（新增 1 条树结构表）、pg 76 条、rpc lib 347 条、rpc
 集成 159 条通过；fmt 与 clippy 通过。已知偏差：普通 map 形态的库仍未
 深校验。
 
+M334 补 get-file-with-summary 的 redis-cache 分支：rpc 新增 SummaryCache
+trait 与 file_summary_cache_key（penpot.library-summary.<tenant>.<id>，
+30 天 TTL）；get-team-shared-files 命中缓存直接回 summary，未命中算完
+写回，缓存错误 fail-open。server 新增 RedisSummaryCache（GET / SET EX），
+只在 redis-cache flag 打开时接线，连接失败不阻塞启动。rpc 新增 2 条
+（写入 TTL、命中优先）、server 32 条、rpc lib 347 条、文件集成 161 条
+通过；fmt 与 clippy 通过。已知偏差：无真实 Redis live 用例，缓存只靠
+30 天 TTL，与参考一致。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

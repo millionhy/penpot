@@ -1230,6 +1230,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M334 已有：库摘要 Redis 缓存。`SummaryCache` trait +
+  `file_summary_cache_key`（`penpot.library-summary.<tenant>.<id>`，30 天），
+  `get-team-shared-files` 命中缓存直接回摘要，未命中计算并写回，
+  缓存错误 fail-open；server 的 `RedisSummaryCache` 只在 `redis-cache`
+  flag 打开时接线。rpc lib 347 条、server 32 条、文件集成 161 条通过。
+  已知偏差：无真实 Redis live 用例。
 - M333 已有：tokens-lib 树与叶子。集合树要求有序 map 与字符串键，
   叶子走 `check_token_set_attrs`，跨树重复 id 报错；主题树要求
   组 → 名称两层有序 map，叶子走 `check_token_theme_attrs`。

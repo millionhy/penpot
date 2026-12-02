@@ -25,7 +25,8 @@ use rpc::commands::files::{
     ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, UploadSessionChunks, FILE_NAME_MAX,
 };
 use rpc::commands::libraries::{
-    LibraryCommands, LibraryReferenceRow, LibraryStore, TeamSharedFileRow,
+    file_summary_cache_key, LibraryCommands, LibraryReferenceRow, LibraryStore, SummaryCache,
+    TeamSharedFileRow, SUMMARY_CACHE_TTL_SECS,
 };
 use rpc::commands::projects::{
     AllProjectRow, ProjectCommands, ProjectCopy, ProjectDetail, ProjectFileRow, ProjectStore,
@@ -351,6 +352,8 @@ struct Files {
     insert_from_session_ok: bool,
     /// Owner-derived plan used by `delete-file` when subscriptions are on.
     subscription: Option<TeamSubscription>,
+    /// Summary cache for `get-team-shared-files`, when a test wires one.
+    summary_cache: Option<Arc<dyn SummaryCache>>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -369,6 +372,50 @@ struct Updates {
 impl Updates {
     fn calls(&self) -> Vec<FileUpdateInput> {
         self.calls.lock().expect("update calls").clone()
+    }
+}
+
+/// In-memory `SummaryCache` that records the TTL of every write.
+#[derive(Clone, Default)]
+struct MemorySummaryCache {
+    entries: Arc<Mutex<BTreeMap<String, String>>>,
+    writes: Arc<Mutex<Vec<(String, u64)>>>,
+}
+
+impl MemorySummaryCache {
+    fn insert(&self, key: &str, value: &str) {
+        self.entries
+            .lock()
+            .expect("summary cache")
+            .insert(key.to_owned(), value.to_owned());
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.entries
+            .lock()
+            .expect("summary cache")
+            .get(key)
+            .cloned()
+    }
+
+    fn writes(&self) -> Vec<(String, u64)> {
+        self.writes.lock().expect("summary writes").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl SummaryCache for MemorySummaryCache {
+    async fn get(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.get(key))
+    }
+
+    async fn set(&self, key: &str, value: &str, ttl_secs: u64) -> Result<(), String> {
+        self.insert(key, value);
+        self.writes
+            .lock()
+            .expect("summary writes")
+            .push((key.to_owned(), ttl_secs));
+        Ok(())
     }
 }
 
@@ -669,6 +716,7 @@ impl Files {
             media_quotes: None,
             insert_from_session_ok: true,
             subscription: None,
+            summary_cache: None,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -1813,7 +1861,11 @@ fn app_full(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "router test fixture"
+)]
 fn app_full_with_audit(
     files: Files,
     projects: Projects,
@@ -1846,6 +1898,7 @@ fn app_full_with_audit(
     let snapshot_quotes = files.snapshot_quotes.clone();
     let media_quotes = files.media_quotes.clone();
     let subscriptions = files.subscription.is_some();
+    let summary_cache = files.summary_cache.clone();
     let store = Arc::new(files);
     let file_store: Arc<dyn FileStore> = store.clone();
     let create_store: Arc<dyn FileCreateStore> = store.clone();
@@ -1874,6 +1927,9 @@ fn app_full_with_audit(
     .with_clock(Arc::new(|| NOW));
     let mut library =
         LibraryCommands::new(library_store, Arc::clone(&projects)).with_clock(Arc::new(|| NOW));
+    if let Some(cache) = summary_cache {
+        library = library.with_summary_cache(cache, TENANT);
+    }
     if let Some(blobs) = blobs.clone() {
         files = files.with_blob_store(blobs);
     }
@@ -7736,6 +7792,82 @@ async fn get_team_shared_files_answers_rows_with_summaries() {
         .and_then(Value::items)
         .expect("features");
     assert_eq!(features.len(), 1);
+}
+
+#[tokio::test]
+async fn get_team_shared_files_stores_the_summary_in_the_cache() {
+    let mut files = summary_files();
+    files.team_shared_rows = vec![TeamSharedFileRow {
+        id: FILE_A,
+        library_file_ids: Vec::new(),
+    }];
+    let cache = MemorySummaryCache::default();
+    files.summary_cache = Some(Arc::new(cache.clone()));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-shared-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let key = file_summary_cache_key(TENANT, FILE_A);
+    let raw = cache.get(&key).expect("summary stored");
+    let stored = transit::decode(&raw).expect("cached summary is transit");
+    assert_eq!(
+        stored.get_kw("tokens-count").and_then(Value::as_i64),
+        Some(2)
+    );
+    assert_eq!(cache.writes(), vec![(key, SUMMARY_CACHE_TTL_SECS)]);
+}
+
+#[tokio::test]
+async fn get_team_shared_files_prefers_the_cached_summary() {
+    let mut files = summary_files();
+    files.team_shared_rows = vec![TeamSharedFileRow {
+        id: FILE_A,
+        library_file_ids: Vec::new(),
+    }];
+    let cache = MemorySummaryCache::default();
+    let key = file_summary_cache_key(TENANT, FILE_A);
+    cache.insert(
+        &key,
+        &transit::encode(&Value::map([(
+            Value::kw("tokens-count"),
+            Value::Integer(99),
+        )])),
+    );
+    files.summary_cache = Some(Arc::new(cache.clone()));
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-team-shared-files",
+            Some(&cookie),
+            Value::map([(Value::kw("team-id"), Value::Uuid(TEAM))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let payload = body(response).await;
+    let rows = payload.items().expect("set of shared files");
+    assert_eq!(rows.len(), 1);
+    let summary = rows[0]
+        .get_kw("library-summary")
+        .and_then(Value::as_map)
+        .expect("library summary");
+    assert_eq!(
+        summary.get_kw("tokens-count").and_then(Value::as_i64),
+        Some(99)
+    );
+    assert!(cache.writes().is_empty());
 }
 
 #[tokio::test]
