@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M315 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M316 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M316 已有：object change schema。`changes::validate_change` 覆盖
+  add-obj、mod-obj、del-obj、mov-objects、reorder-children、reg-objects
+  与 fix-obj；检查 obj 身份字段、四种操作形状、parent-id 与 UUID shapes。
+  已补合法表与 19 个错误分支；changes 69 条、rpc lib 405 条通过。已知
+  偏差：深层 shape 仍由 rpc 的 file_schema 负责，尚未接 RPC 入口。
 - M315 已有：comment 与 page change schema。`changes::validate_change`
   增加 set-comment-thread-position 与 add/mod/del/mov-page：评论位置
   检查 thread/page UUID、可空 frame-id 与 point 坐标；页面检查 id、

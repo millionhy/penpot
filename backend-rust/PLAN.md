@@ -2603,6 +2603,13 @@ point 坐标；页面增改删除检查 UUID、name、背景与像素网格字�
 条、rpc lib 405 条通过；fmt 与 clippy 通过。已知偏差：尚未接 RPC 入口，
 对象与资源类变更 schema 留给后续批次。
 
+M316 补对象变更 schema：`changes::validate_change` 增加 add-obj、mod-obj、
+del-obj、mov-objects、reorder-children、reg-objects 与 fix-obj。add-obj
+检查 id/frame-id/obj，obj 必填 id、type 与 name；mod-obj 逐项检查四种
+操作；移动、重排与注册检查 parent-id 和 UUID shapes。新增合法表与 19 个
+错误分支；changes 69 条、rpc lib 405 条通过；fmt 与 clippy 通过。已知
+偏差：obj 的深层 shape 仍由 rpc 的 file_schema 校验，尚未接 RPC 入口。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -144,6 +144,13 @@ pub fn validate_change(change: &Value) -> Vec<String> {
             check_required_uuid(map, "id", "mov-page", &mut errors);
             check_required_integer(map, "index", "mov-page", &mut errors);
         }
+        "add-obj" => check_add_obj(map, &mut errors),
+        "mod-obj" => check_mod_obj(map, &mut errors),
+        "del-obj" => check_del_obj(map, &mut errors),
+        "mov-objects" => check_mov_objects(map, &mut errors),
+        "reorder-children" => check_reorder_children(map, &mut errors),
+        "reg-objects" => check_reg_objects(map, &mut errors),
+        "fix-obj" => check_fix_obj(map, &mut errors),
         _ => {}
     }
     errors
@@ -293,6 +300,163 @@ fn check_mod_page(change: &Map, errors: &mut Vec<String>) {
     }
 }
 
+fn check_add_obj(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "add-obj", errors);
+    check_required_uuid(change, "frame-id", "add-obj", errors);
+    check_optional_uuid(change, "page-id", "add-obj", errors);
+    check_optional_uuid(change, "component-id", "add-obj", errors);
+    check_optional_maybe_uuid(change, "parent-id", "add-obj", errors);
+    check_maybe_integer(change, "index", "add-obj", errors);
+    check_optional_bool(change, "ignore-touched", "add-obj", errors);
+    match change.get_kw("obj") {
+        None => errors.push("add-obj has no :obj".to_owned()),
+        Some(obj) => {
+            let Some(obj) = obj.as_map() else {
+                errors.push("add-obj :obj is not a map".to_owned());
+                return;
+            };
+            let label = "add-obj :obj";
+            check_required_uuid(obj, "id", label, errors);
+            match obj.get_kw("type") {
+                Some(value) if value.as_keyword().is_some() => {}
+                Some(_) => errors.push("add-obj :obj :type is not a keyword".to_owned()),
+                None => errors.push("add-obj :obj has no :type".to_owned()),
+            }
+            check_required_string(obj, "name", label, errors);
+            for key in ["x", "y", "width", "height"] {
+                if let Some(value) = obj.get_kw(key) {
+                    if !safe_number(value) {
+                        errors.push(format!("{label} :{key} is not a safe number"));
+                    }
+                }
+            }
+            check_optional_uuid(obj, "frame-id", label, errors);
+            check_optional_uuid(obj, "parent-id", label, errors);
+        }
+    }
+}
+
+fn check_mod_obj(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "mod-obj", errors);
+    check_optional_uuid(change, "page-id", "mod-obj", errors);
+    check_optional_uuid(change, "component-id", "mod-obj", errors);
+    match change.get_kw("operations") {
+        None => errors.push("mod-obj has no :operations".to_owned()),
+        Some(operations) => {
+            let Some(operations) = operations.items() else {
+                errors.push("mod-obj :operations is not a vector".to_owned());
+                return;
+            };
+            for (index, operation) in operations.into_iter().enumerate() {
+                check_operation(operation, index, errors);
+            }
+        }
+    }
+}
+
+fn check_operation(operation: &Value, index: usize, errors: &mut Vec<String>) {
+    let label = format!("mod-obj :operations[{index}]");
+    let Some(operation) = operation.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    let Some(kind) = operation.get_kw("type").and_then(Value::as_keyword) else {
+        errors.push(format!("{label} has no keyword :type"));
+        return;
+    };
+    match kind {
+        "assign" => {
+            match operation.get_kw("value") {
+                Some(value) if value.as_map().is_some() => {}
+                Some(_) => errors.push(format!("{label} :value is not a map")),
+                None => errors.push(format!("{label} has no :value")),
+            }
+            check_optional_bool(operation, "ignore-touched", &label, errors);
+            check_optional_bool(operation, "ignore-geometry", &label, errors);
+        }
+        "set" => {
+            match operation.get_kw("attr") {
+                Some(value) if value.as_keyword().is_some() => {}
+                Some(_) => errors.push(format!("{label} :attr is not a keyword")),
+                None => errors.push(format!("{label} has no :attr")),
+            }
+            if operation.get_kw("val").is_none() {
+                errors.push(format!("{label} has no :val"));
+            }
+            check_optional_bool(operation, "ignore-touched", &label, errors);
+            check_optional_bool(operation, "ignore-geometry", &label, errors);
+        }
+        "set-touched" => match operation.get_kw("touched") {
+            Some(value) if value.is_nil() => {}
+            Some(value) => {
+                let keywords = value
+                    .items()
+                    .is_some_and(|items| items.into_iter().all(|item| item.as_keyword().is_some()));
+                if !keywords {
+                    errors.push(format!("{label} :touched is not a set of keywords or nil"));
+                }
+            }
+            None => errors.push(format!("{label} has no :touched")),
+        },
+        "set-remote-synced" => {
+            if let Some(value) = operation.get_kw("remote-synced") {
+                if !value.is_nil() && !matches!(value, Value::Bool(_)) {
+                    errors.push(format!("{label} :remote-synced is not a boolean or nil"));
+                }
+            }
+        }
+        other => errors.push(format!("{label} has unknown :type {other}")),
+    }
+}
+
+fn check_del_obj(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "del-obj", errors);
+    check_optional_uuid(change, "page-id", "del-obj", errors);
+    check_optional_uuid(change, "component-id", "del-obj", errors);
+    check_optional_bool(change, "ignore-touched", "del-obj", errors);
+}
+
+fn check_mov_objects(change: &Map, errors: &mut Vec<String>) {
+    check_optional_uuid(change, "page-id", "mov-objects", errors);
+    check_optional_uuid(change, "component-id", "mov-objects", errors);
+    check_optional_bool(change, "ignore-touched", "mov-objects", errors);
+    check_optional_bool(change, "allow-altering-copies", "mov-objects", errors);
+    check_required_uuid(change, "parent-id", "mov-objects", errors);
+    check_uuid_collection(change, "shapes", "mov-objects", errors);
+    check_maybe_integer(change, "index", "mov-objects", errors);
+    if let Some(value) = change.get_kw("after-shape") {
+        if !value.is_nil() && value.as_uuid().is_none() {
+            errors.push("mov-objects :after-shape is not a uuid or nil".to_owned());
+        }
+    }
+}
+
+fn check_reorder_children(change: &Map, errors: &mut Vec<String>) {
+    check_optional_uuid(change, "page-id", "reorder-children", errors);
+    check_optional_uuid(change, "component-id", "reorder-children", errors);
+    check_optional_bool(change, "ignore-touched", "reorder-children", errors);
+    check_optional_bool(change, "allow-altering-copies", "reorder-children", errors);
+    check_required_uuid(change, "parent-id", "reorder-children", errors);
+    check_uuid_collection(change, "shapes", "reorder-children", errors);
+}
+
+fn check_reg_objects(change: &Map, errors: &mut Vec<String>) {
+    check_optional_uuid(change, "page-id", "reg-objects", errors);
+    check_optional_uuid(change, "component-id", "reg-objects", errors);
+    check_uuid_collection(change, "shapes", "reg-objects", errors);
+}
+
+fn check_fix_obj(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "fix-obj", errors);
+    check_optional_uuid(change, "page-id", "fix-obj", errors);
+    check_optional_uuid(change, "component-id", "fix-obj", errors);
+    if let Some(value) = change.get_kw("fix") {
+        if value.as_keyword().is_none() {
+            errors.push("fix-obj :fix is not a keyword".to_owned());
+        }
+    }
+}
+
 fn check_required_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
     match map.get_kw(key) {
         Some(value) if value.as_uuid().is_some() => {}
@@ -314,6 +478,14 @@ fn check_maybe_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>)
         Some(value) if value.is_nil() || value.as_uuid().is_some() => {}
         Some(_) => errors.push(format!("{label} :{key} is not a uuid or nil")),
         None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_optional_maybe_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && value.as_uuid().is_none() {
+            errors.push(format!("{label} :{key} is not a uuid or nil"));
+        }
     }
 }
 
@@ -408,6 +580,37 @@ fn check_maybe_safe_number(map: &Map, key: &str, label: &str, errors: &mut Vec<S
     match map.get_kw(key) {
         Some(value) if value.is_nil() || safe_number(value) => {}
         Some(_) => errors.push(format!("{label} :{key} is not a safe number or nil")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_maybe_integer(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && !matches!(value, Value::Integer(_)) {
+            errors.push(format!("{label} :{key} is not an integer or nil"));
+        }
+    }
+}
+
+fn check_optional_bool(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !matches!(value, Value::Bool(_)) {
+            errors.push(format!("{label} :{key} is not a boolean"));
+        }
+    }
+}
+
+fn check_uuid_collection(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) => {
+            let Some(items) = value.items() else {
+                errors.push(format!("{label} :{key} is not a vector of uuids"));
+                return;
+            };
+            if items.iter().any(|item| item.as_uuid().is_none()) {
+                errors.push(format!("{label} :{key} holds a non-uuid"));
+            }
+        }
         None => errors.push(format!("{label} has no :{key}")),
     }
 }
@@ -3543,6 +3746,311 @@ mod tests {
                     (kw("index"), Value::Double(1.5)),
                 ]),
                 "mov-page :index is not an integer",
+            ),
+        ];
+
+        for (change, expected) in cases {
+            let errors = validate_change(&change);
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_change_accepts_the_object_change_schemas() {
+        let changes = [
+            Value::map([
+                (kw("type"), kw("add-obj")),
+                (kw("id"), Value::Uuid(RECT)),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                (kw("parent-id"), Value::Nil),
+                (kw("index"), Value::Integer(0)),
+                (kw("ignore-touched"), Value::Bool(true)),
+                (kw("obj"), rect(RECT)),
+            ]),
+            Value::map([
+                (kw("type"), kw("add-obj")),
+                (kw("id"), Value::Uuid(RECT)),
+                (kw("component-id"), Value::Uuid(COMPONENT)),
+                (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                (
+                    kw("obj"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(RECT)),
+                        (kw("type"), kw("rect")),
+                        (kw("name"), Value::str("Rect")),
+                        (kw("x"), Value::Double(1.5)),
+                        (kw("y"), Value::Integer(2)),
+                        (kw("width"), Value::Integer(10)),
+                        (kw("height"), Value::Integer(20)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("mod-obj")),
+                (kw("id"), Value::Uuid(RECT)),
+                (kw("page-id"), Value::Uuid(P1)),
+                (
+                    kw("operations"),
+                    Value::Array(vec![
+                        Value::map([
+                            (kw("type"), kw("assign")),
+                            (
+                                kw("value"),
+                                Value::map([(kw("name"), Value::str("Renamed"))]),
+                            ),
+                            (kw("ignore-touched"), Value::Bool(false)),
+                        ]),
+                        Value::map([
+                            (kw("type"), kw("set")),
+                            (kw("attr"), kw("hidden")),
+                            (kw("val"), Value::Bool(true)),
+                        ]),
+                        Value::map([
+                            (kw("type"), kw("set-touched")),
+                            (
+                                kw("touched"),
+                                Value::Set(transit::Set::from_iter([kw("geometry-group")])),
+                            ),
+                        ]),
+                        Value::map([
+                            (kw("type"), kw("set-remote-synced")),
+                            (kw("remote-synced"), Value::Nil),
+                        ]),
+                    ]),
+                ),
+            ]),
+            Value::map([(kw("type"), kw("del-obj")), (kw("id"), Value::Uuid(RECT))]),
+            Value::map([
+                (kw("type"), kw("mov-objects")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("parent-id"), Value::Uuid(ROOT_ID)),
+                (kw("shapes"), Value::Array(vec![Value::Uuid(RECT)])),
+                (kw("index"), Value::Nil),
+                (kw("after-shape"), Value::Uuid(RECT2)),
+                (kw("allow-altering-copies"), Value::Bool(false)),
+            ]),
+            Value::map([
+                (kw("type"), kw("reorder-children")),
+                (kw("component-id"), Value::Uuid(COMPONENT)),
+                (kw("parent-id"), Value::Uuid(ROOT_ID)),
+                (
+                    kw("shapes"),
+                    Value::Array(vec![Value::Uuid(RECT), Value::Uuid(RECT2)]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("reg-objects")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("shapes"), Value::Array(vec![Value::Uuid(RECT)])),
+            ]),
+            Value::map([
+                (kw("type"), kw("fix-obj")),
+                (kw("id"), Value::Uuid(RECT)),
+                (kw("fix"), kw("children")),
+            ]),
+        ];
+
+        for change in changes {
+            assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of malformed change cases")]
+    fn validate_change_reports_malformed_object_shapes() {
+        let cases = [
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                    (kw("obj"), rect(RECT)),
+                ]),
+                "add-obj has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("obj"), rect(RECT)),
+                ]),
+                "add-obj has no :frame-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                    (kw("obj"), Value::str("not a shape")),
+                ]),
+                "add-obj :obj is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                    (
+                        kw("obj"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(RECT)),
+                            (kw("name"), Value::str("Rect")),
+                        ]),
+                    ),
+                ]),
+                "add-obj :obj has no :type",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                    (
+                        kw("obj"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(RECT)),
+                            (kw("type"), kw("rect")),
+                            (kw("name"), Value::Integer(1)),
+                        ]),
+                    ),
+                ]),
+                "add-obj :obj :name is not a string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                    (kw("index"), Value::Double(1.5)),
+                    (kw("obj"), rect(RECT)),
+                ]),
+                "add-obj :index is not an integer or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("frame-id"), Value::Uuid(ROOT_ID)),
+                    (
+                        kw("obj"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(RECT)),
+                            (kw("type"), kw("rect")),
+                            (kw("name"), Value::str("Rect")),
+                            (kw("width"), Value::str("wide")),
+                        ]),
+                    ),
+                ]),
+                "add-obj :obj :width is not a safe number",
+            ),
+            (
+                Value::map([(kw("type"), kw("mod-obj")), (kw("id"), Value::Uuid(RECT))]),
+                "mod-obj has no :operations",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("operations"), Value::str("nope")),
+                ]),
+                "mod-obj :operations is not a vector",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (
+                        kw("operations"),
+                        Value::Array(vec![Value::map([
+                            (kw("type"), kw("set")),
+                            (kw("val"), Value::Bool(true)),
+                        ])]),
+                    ),
+                ]),
+                ":operations[0] has no :attr",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (
+                        kw("operations"),
+                        Value::Array(vec![Value::map([
+                            (kw("type"), kw("assign")),
+                            (kw("value"), Value::str("nope")),
+                        ])]),
+                    ),
+                ]),
+                ":operations[0] :value is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (
+                        kw("operations"),
+                        Value::Array(vec![Value::map([
+                            (kw("type"), kw("set-touched")),
+                            (kw("touched"), Value::Array(vec![Value::str("no")])),
+                        ])]),
+                    ),
+                ]),
+                ":operations[0] :touched is not a set of keywords or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (
+                        kw("operations"),
+                        Value::Array(vec![Value::map([(kw("type"), kw("explode"))])]),
+                    ),
+                ]),
+                ":operations[0] has unknown :type",
+            ),
+            (
+                Value::map([(kw("type"), kw("del-obj"))]),
+                "del-obj has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mov-objects")),
+                    (kw("shapes"), Value::Array(vec![Value::Uuid(RECT)])),
+                ]),
+                "mov-objects has no :parent-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mov-objects")),
+                    (kw("parent-id"), Value::Uuid(ROOT_ID)),
+                    (kw("shapes"), Value::Array(vec![Value::str("nope")])),
+                ]),
+                "mov-objects :shapes holds a non-uuid",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("reorder-children")),
+                    (kw("parent-id"), Value::Uuid(ROOT_ID)),
+                ]),
+                "reorder-children has no :shapes",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("reg-objects")),
+                    (kw("shapes"), Value::str("nope")),
+                ]),
+                "reg-objects :shapes is not a vector of uuids",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("fix-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (kw("fix"), Value::str("children")),
+                ]),
+                "fix-obj :fix is not a keyword",
             ),
         ];
 
