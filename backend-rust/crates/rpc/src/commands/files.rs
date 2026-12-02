@@ -1866,6 +1866,43 @@ struct ReadFileData {
     migrated: bool,
 }
 
+/// Read the file data and, when the file was outdated, write the migration
+/// result back like Clojure's `migrate-file` + `update-file!` pair.
+async fn read_file_data_and_persist(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    row: &FileBundleRow,
+    file_id: Uuid,
+    client_features: Option<&Value>,
+) -> Result<ReadFileData, Cause> {
+    let read = read_file_data(store, blob_store, row, file_id, client_features).await?;
+    if read.migrated {
+        let version = read.version.ok_or_else(|| {
+            cause(
+                "internal",
+                "file-migration-version-missing",
+                Some("the migration pass produced no file version"),
+            )
+        })?;
+        let persisted = store
+            .persist_read_migration(
+                file_id,
+                &read.data,
+                version,
+                &read.migrations,
+                &read.features,
+            )
+            .await?;
+        if !persisted {
+            tracing::warn!(
+                file_id = %file_id,
+                "read-time migration was not persisted"
+            );
+        }
+    }
+    Ok(read)
+}
+
 /// Mirrors `bfc/get-file`: outdated files are realized and migrated before
 /// the feature checks, while current files only realize what the client
 /// cannot decode.
@@ -1937,6 +1974,28 @@ async fn read_file_data(
     })
 }
 
+/// Read path used by the analytics commands (`get-file-stats` and
+/// `get-file-summary`). Clojure runs `bfc/get-file` there and walks the data
+/// under `pmap/*load-fn*`, so pointers resolve even when the client claims the
+/// feature. Do the same: migrate when needed, otherwise realize every pointer.
+async fn read_file_data_for_analytics(
+    store: &dyn FileStore,
+    blob_store: Option<&dyn FileBlobStore>,
+    row: &FileBundleRow,
+    file_id: Uuid,
+) -> Result<Value, Cause> {
+    let read = read_file_data_and_persist(store, blob_store, row, file_id, None).await?;
+    if read.migrated {
+        return Ok(read.data);
+    }
+    let loader = FilePointers {
+        store,
+        blob_store,
+        file_id,
+    };
+    realize::realize_pointers(read.data, &loader).await
+}
+
 fn get_file(
     store: Arc<dyn FileStore>,
     blob_store: Option<Arc<dyn FileBlobStore>>,
@@ -1970,8 +2029,8 @@ fn get_file(
             version,
             migrations,
             features: file_features,
-            migrated,
-        } = read_file_data(
+            ..
+        } = read_file_data_and_persist(
             store.as_ref(),
             blob_store.as_deref(),
             &row,
@@ -1979,24 +2038,6 @@ fn get_file(
             client_features,
         )
         .await?;
-        if migrated {
-            let version = version.ok_or_else(|| {
-                cause(
-                    "internal",
-                    "file-migration-version-missing",
-                    Some("the migration pass produced no file version"),
-                )
-            })?;
-            let persisted = store
-                .persist_read_migration(file_id, &data, version, &migrations, &file_features)
-                .await?;
-            if !persisted {
-                tracing::warn!(
-                    file_id = %file_id,
-                    "read-time migration was not persisted"
-                );
-            }
-        }
         check_file_features(&team_features, &file_features)?;
         let features: BTreeSet<String> = file_features.into_iter().collect();
         Ok(CommandResult::ok(Value::map([
@@ -2095,8 +2136,11 @@ fn get_file_stats(
         let Some(row) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
+        // `get-file-stats` calls `bfc/get-file`, which migrates outdated files
+        // before `calc-file-stats` walks the realized data.
         let data =
-            load_realized_file_data(store.as_ref(), blob_store.as_deref(), file_id, &row).await?;
+            read_file_data_for_analytics(store.as_ref(), blob_store.as_deref(), &row, file_id)
+                .await?;
         let stats = stats::calc_file_stats(&data).ok_or_else(corrupt_file_data)?;
         let libraries = store.file_library_counts(file_id).await?;
         Ok(CommandResult::ok(Value::map([

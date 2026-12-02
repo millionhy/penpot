@@ -2887,6 +2887,13 @@ M353 修正 `get-file-fragment` 回包：解码后的内容放进 `content`，
 clippy 通过。fragment 仍不做 pointer/objects realize，与参考实现
 一致。
 
+M354 让 `get-file-stats` 对齐 `bfc/get-file`：抽出
+`read_file_data_and_persist` 给读路径与统计共用，统计走
+`read_file_data_for_analytics`，旧文件先迁移并写回
+`file`/`file_data`/`file_migration`，当前文件按 `pmap` 口径解析指针
+后再统计。rpc files 新增 2 条、全量 166 条通过；fmt 与 clippy 通过。
+已知偏差：storage 上传后回滚会留下待 GC 的孤儿对象，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

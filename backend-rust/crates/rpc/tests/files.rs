@@ -3418,9 +3418,7 @@ fn stats_files() -> Files {
         library_count: 4,
         referenced_by_count: 5,
     };
-    let mut bundle = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
-    bundle.migrations = vec!["0030-remove-stroke-per-side-attr".to_owned()];
-    files.bundle = Some(bundle);
+    files.bundle = Some(bundle_row(FileDataBackend::Db, Some(blob_value(&data))));
     files.extra_fragments = Arc::new(BTreeMap::from([(
         (FILE_A, fragment),
         FileFragmentRow {
@@ -3595,6 +3593,97 @@ async fn get_file_stats_counts_the_realized_file_and_library_links() {
         by_type.get(&Value::kw("frame")).and_then(Value::as_i64),
         Some(2)
     );
+}
+
+#[tokio::test]
+async fn get_file_stats_migrates_an_outdated_file_on_read() {
+    let mut files = Files::editor();
+    let page = Uuid::from_u128(0x50a9e);
+    let data = Value::map([
+        (Value::kw("version"), Value::Integer(10)),
+        (Value::kw("pages"), Value::vector([Value::Uuid(page)])),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("name"), Value::str("Page")),
+                    (
+                        Value::kw("objects"),
+                        Value::map([(
+                            Value::Uuid(Uuid::from_u128(0x50a9f)),
+                            Value::map([
+                                (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x50a9f))),
+                                (Value::kw("type"), Value::kw("rect")),
+                            ]),
+                        )]),
+                    ),
+                ]),
+            )]),
+        ),
+    ]);
+    let mut row = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
+    row.version = Some(10);
+    row.migrations = Vec::new();
+    files.bundle = Some(row);
+    let calls = files.calls.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-stats",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    let http_status = response.status();
+    let stats = body(response).await;
+    assert_eq!(http_status, StatusCode::OK, "{stats:?}");
+    assert_eq!(stats.get_kw("page-count").and_then(Value::as_i64), Some(1));
+    let shape_counts = stats
+        .get_kw("shape-counts")
+        .and_then(Value::as_map)
+        .expect("shape counts");
+    assert_eq!(
+        shape_counts.get_kw("total").and_then(Value::as_i64),
+        Some(1)
+    );
+    let calls = calls.lock().expect("calls");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let Call::PersistReadMigration {
+        file_id,
+        version,
+        migrations,
+        ..
+    } = &calls[0]
+    else {
+        panic!("expected a read-migration write, got {:?}", calls[0]);
+    };
+    assert_eq!(*file_id, FILE_A);
+    assert_eq!(*version, i32::try_from(FILE_VERSION).expect("version fits"));
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+}
+
+#[tokio::test]
+async fn get_file_stats_does_not_persist_a_current_file() {
+    let files = stats_files();
+    let calls = files.calls.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-stats",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(calls.lock().expect("calls").is_empty());
 }
 
 #[tokio::test]
