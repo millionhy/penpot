@@ -208,13 +208,6 @@ fn export(
             .and_then(Value::as_uuid)
             .ok_or_else(params_validation)?;
         let export_type = export_type(&ctx)?;
-        if export_type == ExportType::MergeLibraries {
-            return Err(cause(
-                "restriction",
-                "export-type-not-implemented",
-                Some("merge-libraries is not ported"),
-            ));
-        }
         if !source.can_read(profile_id, file_id).await? {
             return Err(not_found());
         }
@@ -226,6 +219,17 @@ fn export(
                 return Err(not_found());
             };
             files.push(file);
+        }
+        if export_type == ExportType::MergeLibraries {
+            let now = session::now_ms();
+            for library_id in source.libraries(&[file_id]).await? {
+                if library_id == file_id {
+                    continue;
+                }
+                if let Some(library) = source.load(library_id).await? {
+                    files[0].data = binfile::absorb_assets(&files[0].data, &library.data, now);
+                }
+            }
         }
         let relations = if export_type == ExportType::IncludeLibraries {
             export_relations(source.as_ref(), &ids).await?

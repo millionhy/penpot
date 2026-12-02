@@ -180,6 +180,7 @@ struct Setup {
     thumbnails: BTreeMap<String, Uuid>,
     objects: BTreeMap<Uuid, StoredObject>,
     libraries: Vec<Uuid>,
+    library_data: BTreeMap<Uuid, Value>,
     direct: BTreeMap<Uuid, Vec<LibraryRow>>,
     extra_files: Vec<Uuid>,
 }
@@ -193,6 +194,7 @@ impl Setup {
             thumbnails: BTreeMap::new(),
             objects: BTreeMap::new(),
             libraries: Vec::new(),
+            library_data: BTreeMap::new(),
             direct: BTreeMap::new(),
             extra_files: Vec::new(),
         }
@@ -207,6 +209,7 @@ fn app(setup: Setup) -> Harness {
         thumbnails,
         objects,
         libraries,
+        library_data,
         direct,
         extra_files,
     } = setup;
@@ -229,6 +232,9 @@ fn app(setup: Setup) -> Harness {
     let mut files = BTreeMap::from([(FILE, export_file(FILE, "Example", data))]);
     for id in extra_files {
         files.insert(id, export_file(id, "Library", empty_file_data()));
+    }
+    for (id, data) in library_data {
+        files.insert(id, export_file(id, "Library", data));
     }
     BinfileCommands {
         source: Arc::new(Source {
@@ -426,8 +432,13 @@ async fn export_binfile_hides_files_the_profile_cannot_read() {
 }
 
 #[tokio::test]
-async fn export_binfile_rejects_merge_libraries() {
-    let harness = app(Setup::new(file_data()));
+async fn export_binfile_merges_library_assets() {
+    let library = Uuid::from_u128(11);
+    let color = Uuid::from_u128(12);
+    let mut setup = Setup::new(file_data_with_library_color(color, library));
+    setup.libraries = vec![library];
+    setup.library_data = BTreeMap::from([(library, library_data(color))]);
+    let harness = app(setup);
     let cookie = login_cookie(&harness.router).await;
     for params in [
         Value::map([
@@ -440,14 +451,76 @@ async fn export_binfile_rejects_merge_libraries() {
         ]),
     ] {
         let response = send(&harness.router, export_request(&cookie, params)).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = body(response).await;
-        assert_eq!(
-            body.get_kw("code").and_then(Value::as_keyword),
-            Some("export-type-not-implemented")
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let puts = harness.storage.puts.lock().expect("puts");
+    assert_eq!(puts.len(), 2);
+    let archive = String::from_utf8_lossy(&puts[1].0);
+    assert!(
+        archive.contains(&format!("files/{FILE}/colors/{color}.json")),
+        "{archive}"
+    );
+    assert!(
+        archive.contains(&format!("\"fillColorRefFile\":\"{FILE}\"")),
+        "{archive}"
+    );
+    assert!(
+        !archive.contains(&format!("files/{library}.json")),
+        "{archive}"
+    );
+}
+
+fn file_data_with_library_color(color: Uuid, library: Uuid) -> Value {
+    let mut data = file_data();
+    if let Value::Map(map) = &mut data {
+        map.insert(Value::kw("id"), Value::Uuid(FILE));
+        map.insert(
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(PAGE),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(PAGE)),
+                    (Value::kw("name"), Value::str("Page 1")),
+                    (
+                        Value::kw("objects"),
+                        Value::map([(
+                            Value::Uuid(FRAME),
+                            Value::map([
+                                (Value::kw("id"), Value::Uuid(FRAME)),
+                                (Value::kw("type"), Value::kw("rect")),
+                                (
+                                    Value::kw("fills"),
+                                    Value::array([Value::map([
+                                        (Value::kw("fill-color-ref-id"), Value::Uuid(color)),
+                                        (Value::kw("fill-color-ref-file"), Value::Uuid(library)),
+                                    ])]),
+                                ),
+                            ]),
+                        )]),
+                    ),
+                ]),
+            )]),
         );
     }
-    assert!(harness.storage.puts.lock().expect("puts").is_empty());
+    data
+}
+
+fn library_data(color: Uuid) -> Value {
+    Value::map([
+        (Value::kw("id"), Value::Uuid(Uuid::from_u128(11))),
+        (
+            Value::kw("colors"),
+            Value::map([(
+                Value::Uuid(color),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(color)),
+                    (Value::kw("name"), Value::str("Brand")),
+                    (Value::kw("color"), Value::str("#123456")),
+                ]),
+            )]),
+        ),
+    ])
 }
 
 fn library_row(id: Uuid, name: &str, is_indirect: bool) -> LibraryRow {

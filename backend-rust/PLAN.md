@@ -2087,6 +2087,14 @@ M229 补图形标量字段 schema：`check_shape_fields` 校验七个布尔字�
 六个 keyword 字段、`opacity`/圆角/描边宽度数字，以及 `:blur` 的
 类型与数值。`file_schema` 12 条、rpc 全量 325 条、pg 库 68 条、
 fmt 与 clippy 通过。已知偏差：文本内容树与路径段未移植。
+M230 补 `export-binfile` 的 `merge-libraries`：`binfile::merge::absorb_assets`
+把被使用的库组件、颜色与字体排版吸收进文件；组件主实例放到
+`Main components` 页（无则新建），保持原 id、移动几何与 path 内容，
+并把实例与颜色/字体引用改指本文件。`export-binfile` 在 merge 模式下
+递归读取全部库后逐个吸收，单文件包且不写 relations。binfile 97 条、
+rpc `binfile` 19 条、rpc 全量 325 条、fmt 与 clippy 通过。已知偏差：
+组件网格用 frame 边界而非旋转 bounding box、boolean 内容不移动、
+DTCG tokens 未导出。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

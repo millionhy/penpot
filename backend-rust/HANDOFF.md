@@ -318,6 +318,8 @@
 | 阶段 B（M226） | **M226 ✅（2026-12-02）**：审计 telemetry 分支。`AuditRecorder` 增加双开关，telemetry 开启时额外写 `telemetry:backend` 行（时间截天、仅安全 props/context、ip 归零），基础 context 增加 `initiator`/`client-version`/`client-user-agent`/`external-session-id`；`server` 在任一 flag 开启时注册。`audit_middleware` 6 条、rpc 全量 322 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.321。已知偏差：审计 webhook 入队未接 |
 | 阶段 B（M227） | **M227 ✅（2026-12-02）**：图形字段 schema。`check_shape` 校验 `:name`、必填 keyword `:type`、组件引用 UUID、`:shapes` 的 UUID 列表、`:fills`/`:strokes` 的 map 列表与 `:selrect`/`:points` 数字字段。`file_schema` 11 条、rpc 全量 324 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.322。已知偏差：各图形类型的专属字段未逐项移植 |
 | 阶段 B（M228） | **M228 ✅（2026-12-02）**：审计 webhook 分支。`Command` 增加 `webhook` 元数据，`Registry` 给 23 条参考命令打标；路由成功后按 `rpc:<name>` 入队，`update-project-pin` 按 profile+project 延迟 5 秒去重，`update-file` 保留 2 分钟批量。`server` 在 `webhooks` flag 下注入 `PgWebhookEvents`。router 36 条、rpc 全量 324 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.323 |
+| 阶段 B（M229） | **M229 ✅（2026-12-02）**：图形标量字段 schema。`check_shape_fields` 校验七个布尔、六个 keyword、透明度/圆角/描边宽度数字与 `:blur` 的类型和值。`file_schema` 12 条、rpc 全量 325 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.324。已知偏差：文本内容树与路径段未移植 |
+| 阶段 B（M230） | **M230 ✅（2026-12-02）**：`export-binfile` 的 `merge-libraries`。`binfile::merge::absorb_assets` 吸收使用中的库组件、颜色与字体排版，组件主实例放到 `Main components` 页且保持原 id，实例与资源引用改指本文件；命令递归读取全部库，单文件包不写 relations。binfile 97 条、rpc `binfile` 19 条、rpc 全量 325 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.325。已知偏差：组件网格用 frame 边界、boolean 内容不移动、DTCG tokens 未导出 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

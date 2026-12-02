@@ -972,6 +972,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   keyword、圆角/透明度/描边宽度数字与 `:blur` 结构。`file_schema`
   12 条、rpc 全量 325 条、pg 库 68 条、fmt 与 clippy 通过。已知偏差：
   文本内容树与路径段未移植。
+- M230 已有：`export-binfile` 的 `merge-libraries`。`binfile::merge`
+  把使用中的库组件、颜色与字体排版吸收进文件，组件主实例放到
+  `Main components` 页并保持原 id，实例与资源引用改指本文件。
+  binfile 97 条、rpc `binfile` 19 条、rpc 全量 325 条、fmt 与
+  clippy 通过。已知偏差：组件网格用 frame 边界、boolean 内容不移动、
+  DTCG tokens 未导出。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
