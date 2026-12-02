@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.341 为 M246（token-theme 树）；§7.340 为 M245（token-set 与 token 叶子）；§7.339 为 M244（tokens-lib 与 tokens-status 外层结构）；§7.338 为 M243（plugin-data 与 overlay 坐标） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M246 已提交 |
+| 最新记录 | §7.342 为 M247（page 字段）；§7.341 为 M246（token-theme 树）；§7.340 为 M245（token-set 与 token 叶子）；§7.339 为 M244（tokens-lib 与 tokens-status 外层结构） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M247 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -336,6 +336,7 @@
 | 阶段 B（M244） | **M244 ✅（2026-12-02）**：tokens-lib 与 tokens-status 外层结构。`tokens-lib` 接受 `penpot/tokens-lib*` 标签的三段 `[sets themes active-themes]` 与普通 map，sets/themes 必须是 map、active-themes 必须是字符串集合；`tokens-status` 接受标签或普通 map，两个可选 ID 集合必须是 UUID 集合。`file_schema` 35 条、rpc 全量 348 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.339。已知偏差：token-set/token-theme/token 叶子字段未逐层移植 |
 | 阶段 B（M245） | **M245 ✅（2026-12-02）**：token-set 与 token 叶子。sets 组树递归校验（字符串键、map 节点、深度 64），token set 要求 UUID `:id`、规范化 `:name`、可选 `:description`/`:modified-at` 与字符串键 `:tokens`；token 要求 UUID `:id`、合法名、20 种类型之一与 `:value`。`file_schema` 36 条、rpc 全量 349 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.340。已知偏差：token-theme 树仍停在 map 层 |
 | 阶段 B（M246） | **M246 ✅（2026-12-02）**：token-theme 树。主题组按 `字符串 -> 字符串 -> 主题` 两层校验；主题要求 UUID `:id` 与字符串 `:name`，`:group`/`:description`/`:external-id` 可选字符串、`:is-source` 可选布尔、`:modified-at` 可选 instant、`:sets` 可选字符串集合。`file_schema` 37 条、rpc 全量 350 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.341。已知偏差：完整 malli schema 未逐项移植 |
+| 阶段 B（M247） | **M247 ✅（2026-12-02）**：page 字段。`background`/`pixel-grid-color` 为 hex、`pixel-grid-opacity` 为数字、`background-token` 为 token 名；`flows`/`guides`/`comment-thread-positions` 按 UUID 键与必填字段校验，页面 `plugin-data` 复用文件级检查。`file_schema` 39 条、rpc 全量 352 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.342。已知偏差：`default-grids` 未校验 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

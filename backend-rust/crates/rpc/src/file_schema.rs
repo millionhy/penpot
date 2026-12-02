@@ -123,6 +123,9 @@ fn check_container(
         None if needs_objects => errors.push(format!("{kind} {id} has no :objects")),
         None => {}
     }
+    if kind == "page" {
+        check_page_fields(id, container, errors);
+    }
 }
 
 fn check_shape(kind: &str, container: Uuid, key: &Value, shape: &Value, errors: &mut Vec<String>) {
@@ -406,6 +409,150 @@ fn check_point_at(label: &str, value: &Value, errors: &mut Vec<String>) {
             Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
             Some(_) => errors.push(format!("{label} :{key} is not a number")),
             None => errors.push(format!("{label} has no :{key}")),
+        }
+    }
+}
+
+/// `ctp/schema:page`: the page fields that live outside `:objects`.
+fn check_page_fields(id: Uuid, page: &Map, errors: &mut Vec<String>) {
+    for key in ["background", "pixel-grid-color"] {
+        if let Some(value) = page.get_kw(key) {
+            match value.as_str() {
+                Some(hex) if hex_color(hex) => {}
+                _ => errors.push(format!("page {id} :{key} is not a hex color")),
+            }
+        }
+    }
+    if let Some(value) = page.get_kw("pixel-grid-opacity") {
+        if !(matches!(value, Value::Integer(_)) || value.as_f64().is_some()) {
+            errors.push(format!("page {id} :pixel-grid-opacity is not a number"));
+        }
+    }
+    if let Some(value) = page.get_kw("background-token") {
+        if !value.is_nil() {
+            match value.as_str() {
+                Some(name) if valid_token_name(name) => {}
+                _ => errors.push(format!("page {id} :background-token is not a token name")),
+            }
+        }
+    }
+    check_plugin_data(page.get_kw("plugin-data"), errors);
+    check_page_flows(id, page.get_kw("flows"), errors);
+    check_page_guides(id, page.get_kw("guides"), errors);
+    check_comment_thread_positions(id, page.get_kw("comment-thread-positions"), errors);
+}
+
+/// `ctp/schema:flows`.
+fn check_page_flows(id: Uuid, value: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(flows) = value.as_map() else {
+        errors.push(format!("page {id} :flows is not a map"));
+        return;
+    };
+    for (key, flow) in flows.iter() {
+        if key.as_uuid().is_none() {
+            errors.push(format!("page {id} :flows has a non-uuid key"));
+            continue;
+        }
+        let Some(flow) = flow.as_map() else {
+            errors.push(format!("page {id} :flows entry is not a map"));
+            continue;
+        };
+        if flow.get_kw("id").and_then(Value::as_uuid).is_none() {
+            errors.push(format!("page {id} :flows entry has no uuid :id"));
+        }
+        if flow.get_kw("name").and_then(Value::as_str).is_none() {
+            errors.push(format!("page {id} :flows entry has no string :name"));
+        }
+        if flow
+            .get_kw("starting-frame")
+            .and_then(Value::as_uuid)
+            .is_none()
+        {
+            errors.push(format!(
+                "page {id} :flows entry has no uuid :starting-frame"
+            ));
+        }
+    }
+}
+
+/// `ctp/schema:guides`.
+fn check_page_guides(id: Uuid, value: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(guides) = value.as_map() else {
+        errors.push(format!("page {id} :guides is not a map"));
+        return;
+    };
+    for (key, guide) in guides.iter() {
+        if key.as_uuid().is_none() {
+            errors.push(format!("page {id} :guides has a non-uuid key"));
+            continue;
+        }
+        let Some(guide) = guide.as_map() else {
+            errors.push(format!("page {id} :guides entry is not a map"));
+            continue;
+        };
+        if guide.get_kw("id").and_then(Value::as_uuid).is_none() {
+            errors.push(format!("page {id} :guides entry has no uuid :id"));
+        }
+        match guide.get_kw("axis").and_then(Value::as_keyword) {
+            Some("x" | "y") => {}
+            _ => errors.push(format!("page {id} :guides entry :axis is not x or y")),
+        }
+        match guide.get_kw("position") {
+            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+            Some(_) => errors.push(format!("page {id} :guides entry :position is not a number")),
+            None => errors.push(format!("page {id} :guides entry has no :position")),
+        }
+        if let Some(frame) = guide.get_kw("frame-id") {
+            if !frame.is_nil() && frame.as_uuid().is_none() {
+                errors.push(format!("page {id} :guides entry :frame-id is not a uuid"));
+            }
+        }
+        if let Some(color) = guide.get_kw("color") {
+            if !color.is_nil() && color.as_str().is_none_or(|hex| !hex_color(hex)) {
+                errors.push(format!("page {id} :guides entry :color is not a hex color"));
+            }
+        }
+    }
+}
+
+/// `ctp/schema:comment-thread-position`.
+fn check_comment_thread_positions(id: Uuid, value: Option<&Value>, errors: &mut Vec<String>) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(positions) = value.as_map() else {
+        errors.push(format!("page {id} :comment-thread-positions is not a map"));
+        return;
+    };
+    for (key, entry) in positions.iter() {
+        if key.as_uuid().is_none() {
+            errors.push(format!(
+                "page {id} :comment-thread-positions has a non-uuid key"
+            ));
+            continue;
+        }
+        let Some(entry) = entry.as_map() else {
+            errors.push(format!(
+                "page {id} :comment-thread-positions entry is not a map"
+            ));
+            continue;
+        };
+        if entry.get_kw("frame-id").and_then(Value::as_uuid).is_none() {
+            errors.push(format!(
+                "page {id} :comment-thread-positions entry has no uuid :frame-id"
+            ));
+        }
+        match entry.get_kw("position") {
+            Some(position) => check_point_at("comment thread position", position, errors),
+            None => errors.push(format!(
+                "page {id} :comment-thread-positions entry has no :position"
+            )),
         }
     }
 }
@@ -3871,6 +4018,161 @@ mod tests {
             ":is-source is not a boolean",
             ":sets has a non-string entry",
             ":modified-at is not an instant",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+    }
+
+    fn page_with_attrs(attrs: Vec<(&str, Value)>) -> Value {
+        let mut page = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+            (Value::kw("name"), Value::str("Page 1")),
+            (Value::kw("objects"), Value::map([])),
+        ]);
+        for (key, value) in attrs {
+            set_key(&mut page, key, value);
+        }
+        page
+    }
+
+    #[test]
+    fn page_fields_are_checked() {
+        let page = Uuid::from_u128(1);
+        let flow = Uuid::from_u128(0x41);
+        let guide = Uuid::from_u128(0x42);
+        let thread = Uuid::from_u128(0x43);
+        let frame = Uuid::from_u128(0x44);
+
+        let good = page_with_attrs(vec![
+            ("background", Value::str("#ffffff")),
+            ("background-token", Value::str("color.bg")),
+            ("pixel-grid-color", Value::str("#000")),
+            ("pixel-grid-opacity", Value::Double(0.5)),
+            (
+                "plugin-data",
+                Value::map([(
+                    Value::kw("plugin-a"),
+                    Value::map([(Value::str("k"), Value::str("v"))]),
+                )]),
+            ),
+            (
+                "flows",
+                Value::map([(
+                    Value::Uuid(flow),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(flow)),
+                        (Value::kw("name"), Value::str("Onboarding")),
+                        (Value::kw("starting-frame"), Value::Uuid(frame)),
+                    ]),
+                )]),
+            ),
+            (
+                "guides",
+                Value::map([(
+                    Value::Uuid(guide),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(guide)),
+                        (Value::kw("axis"), Value::kw("x")),
+                        (Value::kw("position"), Value::Integer(10)),
+                        (Value::kw("color"), Value::str("#ff0000")),
+                    ]),
+                )]),
+            ),
+            (
+                "comment-thread-positions",
+                Value::map([(
+                    Value::Uuid(thread),
+                    Value::map([
+                        (Value::kw("frame-id"), Value::Uuid(frame)),
+                        (
+                            Value::kw("position"),
+                            Value::map([
+                                (Value::kw("x"), Value::Double(1.0)),
+                                (Value::kw("y"), Value::Double(2.0)),
+                            ]),
+                        ),
+                    ]),
+                )]),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), good)]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.contains("00000000-0000-0000-0000-000000000001")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn bad_page_fields_are_reported() {
+        let page = Uuid::from_u128(1);
+        let flow = Uuid::from_u128(0x41);
+        let guide = Uuid::from_u128(0x42);
+        let thread = Uuid::from_u128(0x43);
+        let frame = Uuid::from_u128(0x44);
+
+        let bad = page_with_attrs(vec![
+            ("background", Value::str("red")),
+            ("background-token", Value::str("bad name")),
+            ("pixel-grid-opacity", Value::str("half")),
+            (
+                "plugin-data",
+                Value::map([(Value::kw("plugin-a"), Value::str("x"))]),
+            ),
+            (
+                "flows",
+                Value::map([(
+                    Value::Uuid(flow),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(flow)),
+                        (Value::kw("starting-frame"), Value::Uuid(frame)),
+                    ]),
+                )]),
+            ),
+            (
+                "guides",
+                Value::map([(
+                    Value::Uuid(guide),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(guide)),
+                        (Value::kw("axis"), Value::kw("z")),
+                        (Value::kw("position"), Value::str("ten")),
+                        (Value::kw("color"), Value::str("blue")),
+                    ]),
+                )]),
+            ),
+            (
+                "comment-thread-positions",
+                Value::map([(Value::Uuid(thread), Value::map([]))]),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), bad)]),
+        );
+        let errors = validate_file_data(&data);
+        for needle in [
+            ":background is not a hex color",
+            ":background-token is not a token name",
+            ":pixel-grid-opacity is not a number",
+            ":flows entry has no string :name",
+            ":axis is not x or y",
+            ":position is not a number",
+            ":color is not a hex color",
+            ":comment-thread-positions entry has no uuid :frame-id",
+            "plugin-data",
         ] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),

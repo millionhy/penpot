@@ -1079,6 +1079,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `:description`、`:is-source`、`:external-id`、`:modified-at`、
   `:sets`。`file_schema` 37 条、rpc 全量 350 条、fmt 与 clippy 通过。
   已知偏差：完整 malli schema 未逐项移植。
+- M247 已有：page 字段。`background`/`pixel-grid-color` 为 hex、
+  `pixel-grid-opacity` 为数字、`background-token` 为 token 名；
+  `flows`/`guides`/`comment-thread-positions` 按 UUID 键与必填字段
+  校验，页面 `plugin-data` 复用文件级检查。`file_schema` 39 条、
+  rpc 全量 352 条、fmt 与 clippy 通过。已知偏差：`default-grids`
+  未校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

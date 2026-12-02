@@ -2222,6 +2222,15 @@ M246 补 token-theme 树：`check_token_theme_map` 校验两层
 已知偏差：完整 malli `schema:data` 未逐项移植，有序 map、重复 id 与
 主题路径一致性未检查。
 
+M247 补 page 字段：`check_page_fields` 校验 `:background`/
+`:pixel-grid-color` 为 hex 颜色、`:pixel-grid-opacity` 为数字、
+`:background-token` 为 token 名，并复用 `check_plugin_data`；
+`:flows` 要求 UUID 键与 `:id`/`:name`/`:starting-frame`；`:guides`
+要求 UUID 键、`:id`、`:axis` 为 x/y、数字 `:position` 与可选 hex
+`:color`；`:comment-thread-positions` 要求 UUID 键、`:frame-id` 与
+点坐标。`file_schema` 39 条、rpc 全量 352 条、fmt 与 clippy 通过。
+已知偏差：`:default-grids` 未校验，完整 malli schema 未逐项移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
