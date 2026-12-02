@@ -2713,6 +2713,14 @@ unsupported tag。changes 82 条（新增 1 条外层结构表）、pg 76 条、
 rpc lib 347 条、rpc 文件集成 159 条通过；fmt 与 clippy 通过。已知偏差：
 普通 map 仍未深校验，v1.1–v1.3 读侧迁移未接。
 
+M333 让 tokens-lib 内部对齐 schema:token-sets 与 schema:token-themes：
+check_token_sets_tree 递归检查组（有序 map、字符串键）与叶子
+（check_token_set_attrs），跨树重复 id 报错；check_token_themes_tree
+要求组与名称两层都是有序 map，主题叶子复用 check_token_theme_attrs。
+changes 83 条（新增 1 条树结构表）、pg 76 条、rpc lib 347 条、rpc 文件
+集成 159 条通过；fmt 与 clippy 通过。已知偏差：普通 map 形态的库仍未
+深校验。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

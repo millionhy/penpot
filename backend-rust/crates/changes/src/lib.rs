@@ -814,11 +814,13 @@ fn check_tokens_lib_value(rep: &Value, errors: &mut Vec<String>) {
                 ));
                 return;
             };
-            check_ordered_map_value(sets, "set-tokens-lib :sets", errors);
-            check_ordered_map_value(themes, "set-tokens-lib :themes", errors);
+            let mut ids = BTreeSet::new();
+            check_token_sets_tree(sets, "set-tokens-lib :sets", errors, &mut ids);
+            check_token_themes_tree(themes, "set-tokens-lib :themes", errors);
             check_string_set_value(active, "set-tokens-lib :active-themes", errors);
         }
         Value::Map(map) | Value::OrderedMap(map) => {
+            let mut ids = BTreeSet::new();
             for (key, label) in [
                 ("sets", "set-tokens-lib :sets"),
                 ("themes", "set-tokens-lib :themes"),
@@ -828,7 +830,10 @@ fn check_tokens_lib_value(rep: &Value, errors: &mut Vec<String>) {
                     Some(value) if key == "active-themes" => {
                         check_string_set_value(value, label, errors);
                     }
-                    Some(value) => check_ordered_map_value(value, label, errors),
+                    Some(value) if key == "sets" => {
+                        check_token_sets_tree(value, label, errors, &mut ids);
+                    }
+                    Some(value) => check_token_themes_tree(value, label, errors),
                     None => errors.push(format!("set-tokens-lib has no :{key}")),
                 }
             }
@@ -837,9 +842,70 @@ fn check_tokens_lib_value(rep: &Value, errors: &mut Vec<String>) {
     }
 }
 
-fn check_ordered_map_value(value: &Value, label: &str, errors: &mut Vec<String>) {
-    if !matches!(value, Value::OrderedMap(_)) {
+/// `schema:token-sets`: an ordered map of string keys whose leaves are token
+/// sets, with no repeated set ids across the tree.
+fn check_token_sets_tree(
+    value: &Value,
+    label: &str,
+    errors: &mut Vec<String>,
+    ids: &mut BTreeSet<Uuid>,
+) {
+    match value {
+        Value::Tagged { tag, .. } if tag.starts_with("penpot/token-set") => {
+            check_token_set_attrs(value, label, errors);
+            if let Some(id) = tagged_map(value)
+                .and_then(|set| set.get_kw("id"))
+                .and_then(Value::as_uuid)
+            {
+                if !ids.insert(id) {
+                    errors.push(format!("{label} has a repeated set id {id}"));
+                }
+            }
+        }
+        Value::OrderedMap(map) if map.get_kw("id").is_some() => {
+            check_token_set_attrs(value, label, errors);
+            if let Some(id) = map.get_kw("id").and_then(Value::as_uuid) {
+                if !ids.insert(id) {
+                    errors.push(format!("{label} has a repeated set id {id}"));
+                }
+            }
+        }
+        Value::OrderedMap(map) => {
+            for (key, node) in map.iter() {
+                let Some(name) = key.as_str() else {
+                    errors.push(format!("{label} has a non-string key"));
+                    continue;
+                };
+                check_token_sets_tree(node, &format!("{label}[{name}]"), errors, ids);
+            }
+        }
+        Value::Map(_) => errors.push(format!("{label} is not an ordered map")),
+        _ => errors.push(format!("{label} is not a token set or group")),
+    }
+}
+
+/// `schema:token-themes`: group -> name -> theme, both levels ordered maps.
+fn check_token_themes_tree(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let Value::OrderedMap(groups) = value else {
         errors.push(format!("{label} is not an ordered map"));
+        return;
+    };
+    for (group_key, names) in groups.iter() {
+        let Some(group) = group_key.as_str() else {
+            errors.push(format!("{label} has a non-string key"));
+            continue;
+        };
+        let Value::OrderedMap(names) = names else {
+            errors.push(format!("{label}[{group}] is not an ordered map"));
+            continue;
+        };
+        for (name_key, theme) in names.iter() {
+            let Some(name) = name_key.as_str() else {
+                errors.push(format!("{label}[{group}] has a non-string key"));
+                continue;
+            };
+            check_token_theme_attrs(theme, &format!("{label}[{group}][{name}]"), errors);
+        }
     }
 }
 
@@ -5829,6 +5895,124 @@ mod tests {
                     Value::map([(kw("sets"), ordered_map_empty())]),
                 ),
                 "has no :themes",
+            ),
+        ];
+
+        for (lib, expected) in cases {
+            let errors = validate_change(&change(lib));
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
+        }
+    }
+
+    fn ordered_map(entries: Vec<(Value, Value)>) -> Value {
+        let mut map = Map::new();
+        for (key, value) in entries {
+            map.insert(key, value);
+        }
+        Value::OrderedMap(map)
+    }
+
+    fn token_set(id: Uuid, name: &str) -> Value {
+        Value::tagged(
+            "penpot/token-set/v2",
+            Value::map([(kw("id"), Value::Uuid(id)), (kw("name"), Value::str(name))]),
+        )
+    }
+
+    fn token_theme(id: Uuid, name: &str) -> Value {
+        Value::tagged(
+            "penpot/token-theme/v1",
+            Value::map([(kw("id"), Value::Uuid(id)), (kw("name"), Value::str(name))]),
+        )
+    }
+
+    #[test]
+    fn validate_change_checks_the_tokens_library_tree() {
+        let change =
+            |lib: Value| Value::map([(kw("type"), kw("set-tokens-lib")), (kw("tokens-lib"), lib)]);
+        let sets = ordered_map(vec![(
+            Value::str("G-Group"),
+            ordered_map(vec![(Value::str("S-Core"), token_set(P1, "Core"))]),
+        )]);
+        let themes = ordered_map(vec![(
+            Value::str("Group"),
+            ordered_map(vec![(Value::str("Theme"), token_theme(P2, "Theme"))]),
+        )]);
+        let valid = tokens_lib_v14(sets, themes, string_set(&["Group/Theme"]));
+        assert_eq!(validate_change(&change(valid)), Vec::<String>::new());
+
+        let cases = [
+            (
+                tokens_lib_v14(
+                    ordered_map(vec![(Value::Integer(1), token_set(P1, "Core"))]),
+                    ordered_map_empty(),
+                    string_set(&[]),
+                ),
+                "set-tokens-lib :sets has a non-string key",
+            ),
+            (
+                tokens_lib_v14(
+                    ordered_map(vec![(Value::str("G"), Value::str("nope"))]),
+                    ordered_map_empty(),
+                    string_set(&[]),
+                ),
+                "set-tokens-lib :sets[G] is not a token set or group",
+            ),
+            (
+                tokens_lib_v14(
+                    ordered_map(vec![(
+                        Value::str("G"),
+                        Value::tagged(
+                            "penpot/token-set/v2",
+                            Value::map([(kw("id"), Value::Uuid(P1))]),
+                        ),
+                    )]),
+                    ordered_map_empty(),
+                    string_set(&[]),
+                ),
+                "set-tokens-lib :sets[G] has no :name",
+            ),
+            (
+                tokens_lib_v14(
+                    ordered_map(vec![
+                        (Value::str("G1"), token_set(P1, "A")),
+                        (Value::str("G2"), token_set(P1, "B")),
+                    ]),
+                    ordered_map_empty(),
+                    string_set(&[]),
+                ),
+                "set-tokens-lib :sets[G2] has a repeated set id",
+            ),
+            (
+                tokens_lib_v14(
+                    ordered_map_empty(),
+                    ordered_map(vec![(
+                        Value::str("G"),
+                        Value::map([(Value::str("T"), token_theme(P2, "T"))]),
+                    )]),
+                    string_set(&[]),
+                ),
+                "set-tokens-lib :themes[G] is not an ordered map",
+            ),
+            (
+                tokens_lib_v14(
+                    ordered_map_empty(),
+                    ordered_map(vec![(
+                        Value::str("G"),
+                        ordered_map(vec![(
+                            Value::str("T"),
+                            Value::tagged(
+                                "penpot/token-theme/v1",
+                                Value::map([(kw("id"), Value::Uuid(P2))]),
+                            ),
+                        )]),
+                    )]),
+                    string_set(&[]),
+                ),
+                "set-tokens-lib :themes[G][T] has no :name",
             ),
         ];
 

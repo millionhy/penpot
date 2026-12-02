@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M333 已有：tokens-lib 树与叶子。集合树要求有序 map 与字符串键，
+  叶子走 `check_token_set_attrs`，跨树重复 id 报错；主题树要求
+  组 → 名称两层有序 map，叶子走 `check_token_theme_attrs`。
+  changes 83 条、pg 76 条、rpc lib 347 条、rpc 文件集成 159 条通过。
+  已知偏差：普通 map 形态的库仍未深校验。
 - M332 已有：`set-tokens-lib` 外层结构。只接受
   `penpot/tokens-lib/v1.4`，payload 必须是三项 list/array 或三键 map，
   `sets`/`themes` 必须有序 map，`active-themes` 必须是字符串集合；
