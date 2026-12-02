@@ -2231,6 +2231,12 @@ M247 补 page 字段：`check_page_fields` 校验 `:background`/
 点坐标。`file_schema` 39 条、rpc 全量 352 条、fmt 与 clippy 通过。
 已知偏差：`:default-grids` 未校验，完整 malli schema 未逐项移植。
 
+M248 补 container 公共字段：`check_container` 给 page 与 component
+共用 `:path`（字符串或 nil）、`:modified-at`（instant）和
+`:plugin-data` 校验，页面专用检查不再重复 plugin-data。`file_schema`
+40 条、rpc 全量 353 条、fmt 与 clippy 通过。已知偏差：组件容器额外
+元数据未逐项移植，`:default-grids` 未校验。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

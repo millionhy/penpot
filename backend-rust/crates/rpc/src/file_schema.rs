@@ -104,6 +104,10 @@ fn check_container(
     if container.get_kw("name").and_then(Value::as_str).is_none() {
         errors.push(format!("{kind} {id} has no string :name"));
     }
+    let label = format!("{kind} {id}");
+    check_optional_string(container, "path", &label, errors);
+    check_optional_instant(container, "modified-at", &label, errors);
+    check_plugin_data(container.get_kw("plugin-data"), errors);
     if let Some(kind_value) = container.get_kw("type") {
         match kind_value.as_keyword() {
             Some("page" | "component") => {}
@@ -436,7 +440,6 @@ fn check_page_fields(id: Uuid, page: &Map, errors: &mut Vec<String>) {
             }
         }
     }
-    check_plugin_data(page.get_kw("plugin-data"), errors);
     check_page_flows(id, page.get_kw("flows"), errors);
     check_page_guides(id, page.get_kw("guides"), errors);
     check_comment_thread_positions(id, page.get_kw("comment-thread-positions"), errors);
@@ -4174,6 +4177,68 @@ mod tests {
             ":comment-thread-positions entry has no uuid :frame-id",
             "plugin-data",
         ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn container_path_and_modified_at_are_checked() {
+        let page = Uuid::from_u128(1);
+
+        let good = page_with_attrs(vec![
+            ("path", Value::str("pages/one")),
+            ("modified-at", Value::Instant(1_700_000_000_000)),
+        ]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), good)]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.contains("00000000-0000-0000-0000-000000000001")),
+            "{errors:?}"
+        );
+
+        let nil_path = page_with_attrs(vec![
+            ("path", Value::Nil),
+            (
+                "modified-at",
+                Value::VerboseInstant("2026-01-01T00:00:00Z".to_owned()),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), nil_path)]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.contains("00000000-0000-0000-0000-000000000001")),
+            "{errors:?}"
+        );
+
+        let bad = page_with_attrs(vec![
+            ("path", Value::Integer(1)),
+            ("modified-at", Value::str("now")),
+        ]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), bad)]),
+        );
+        let errors = validate_file_data(&data);
+        for needle in [":path is not a string", ":modified-at is not an instant"] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
                 "missing {needle}: {errors:?}"

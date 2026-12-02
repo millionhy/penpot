@@ -1085,6 +1085,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   校验，页面 `plugin-data` 复用文件级检查。`file_schema` 39 条、
   rpc 全量 352 条、fmt 与 clippy 通过。已知偏差：`default-grids`
   未校验。
+- M248 已有：container 公共字段。page 与 component 共用 `path`
+  （字符串或 nil）、`modified-at`（instant）与 `plugin-data` 检查。
+  `file_schema` 40 条、rpc 全量 353 条、fmt 与 clippy 通过。已知偏差：
+  组件容器额外元数据与 `default-grids` 未校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
