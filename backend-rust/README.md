@@ -991,6 +991,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   校验几何、`:fills`、`rtl` 与文本属性；`check_path` 要求 packed
   `path-data`。`file_schema` 14 条、rpc 全量 327 条、fmt 与
   clippy 通过。已知偏差：文本只校验结构，各图形专属字段未逐项移植。
+- M233 已有：DTCG tokens 导出。`binfile::dtcg::export_dtcg` 把
+  `penpot/tokens-lib` 展平为多集 DTCG：集合按树序、token 名按点号
+  嵌套，typography/shadow 值改名成 DTCG 键，主题与 metadata 带
+  selectedTokenSets、tokenSetOrder、activeThemes 与 activeSets。
+  `export_entries` 用该文档写 `tokens.json`，空的 tagged 库不再丢失。
+  binfile 103 条、fmt 与 clippy 通过。已知偏差：导入方向留 M234。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod assemble;
 pub mod document;
+pub mod dtcg;
 pub mod import;
 pub mod index;
 pub mod json;
@@ -27,6 +28,7 @@ pub use archive::{
 };
 pub use assemble::{assemble_file, assemble_import, ImportedFile, ImportedPage};
 pub use document::{DocumentError, FileDoc, PageDoc, DEFAULT_REVN};
+pub use dtcg::export_dtcg;
 pub use import::{
     object_hash, object_remap, plan_import, FilePlan, ImportError, ImportPlan, MediaDocument,
     StorageObjectPlan, ThumbnailDocument,

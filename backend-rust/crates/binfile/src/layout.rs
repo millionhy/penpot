@@ -238,10 +238,9 @@ pub fn export_entries(
     }
 
     if let Some(tokens) = data.get_kw("tokens-lib") {
-        if !tokens_empty(tokens) {
-            // TODO: write the DTCG export (`ctob/export-dtcg-json`) once it
-            // is ported; raw tokens would not import back.
-            entries.push((format!("files/{id}/tokens.json"), json_bytes(tokens)?));
+        if let Some(document) = crate::dtcg::export_dtcg(tokens)? {
+            let bytes = serde_json::to_vec(&document).map_err(|_| LayoutError::Serialize)?;
+            entries.push((format!("files/{id}/tokens.json"), bytes));
         }
     }
 
@@ -508,22 +507,6 @@ pub fn manifest_files(files: &[ExportFile]) -> Vec<ManifestFile> {
             features: file.entry.features.clone(),
         })
         .collect()
-}
-
-/// `ctob/empty-lib?`: no sets, and no themes besides the hidden one.
-fn tokens_empty(tokens: &Value) -> bool {
-    let sets_empty = tokens
-        .get_kw("sets")
-        .and_then(Value::as_map)
-        .is_none_or(Map::is_empty);
-    let themes_empty = tokens
-        .get_kw("themes")
-        .and_then(Value::as_map)
-        .is_none_or(|themes| {
-            themes.is_empty()
-                || (themes.len() == 1 && themes.get(&Value::Uuid(Uuid::nil())).is_some())
-        });
-    sets_empty && themes_empty
 }
 
 #[cfg(test)]
@@ -793,6 +776,49 @@ mod tests {
         assert!(!names(&entries)
             .iter()
             .any(|name| name.ends_with("tokens.json")));
+    }
+
+    #[test]
+    fn tagged_tokens_lib_is_written_as_dtcg() {
+        let mut token_map = Map::new();
+        token_map.insert(Value::kw("name"), Value::str("colors.red"));
+        token_map.insert(Value::kw("type"), Value::kw("color"));
+        token_map.insert(Value::kw("value"), Value::str("#ff0000"));
+        let token = Value::tagged("penpot/token/v1", Value::List(vec![Value::Map(token_map)]));
+
+        let mut set_map = Map::new();
+        set_map.insert(Value::kw("name"), Value::str("core"));
+        let mut tokens = Map::new();
+        tokens.insert(Value::str("colors.red"), token);
+        set_map.insert(Value::kw("tokens"), Value::OrderedMap(tokens));
+        let set = Value::tagged(
+            "penpot/token-set/v2",
+            Value::List(vec![Value::Map(set_map)]),
+        );
+
+        let mut sets = Map::new();
+        sets.insert(Value::str("S-core"), set);
+        let library = Value::tagged(
+            "penpot/tokens-lib/v1.4",
+            Value::List(vec![
+                Value::OrderedMap(sets),
+                Value::OrderedMap(Map::new()),
+                Value::Set(transit::Set::new()),
+            ]),
+        );
+
+        let data = {
+            let base = sample_data();
+            let mut map = base.as_map().expect("map").clone();
+            map.insert(Value::kw("tokens-lib"), library);
+            Value::Map(map)
+        };
+        let file = sample_file(data);
+        let entries = export_entries(&file, &options(ExportType::DetachLibraries)).expect("export");
+        let tokens = entry(&entries, &format!("files/{FILE}/tokens.json"));
+        assert_eq!(tokens["core"]["colors"]["red"]["$type"], "color");
+        assert_eq!(tokens["core"]["colors"]["red"]["$value"], "#ff0000");
+        assert_eq!(tokens["$metadata"]["tokenSetOrder"][0], "core");
     }
 
     fn map_of(entries: Vec<(Value, Value)>) -> Value {

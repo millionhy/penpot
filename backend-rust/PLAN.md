@@ -2113,6 +2113,14 @@ paragraph → 文本叶四层的 `:type`、非空 `:children`、字符串 `:text
 327 条、fmt 与 clippy 通过。已知偏差：文本只校验结构，各图形
 专属字段未逐项移植。
 
+M233 补 DTCG tokens 导出：`binfile::dtcg::export_dtcg` 按
+`ctob/export-dtcg-json` 展平 `penpot/tokens-lib` 的
+sets/themes/active-themes，token 转 `$value`/`$type`/`$description`，
+typography 与 shadow 复合值改成 DTCG 键，主题输出 selectedTokenSets，
+`$metadata` 带 tokenSetOrder/activeThemes/activeSets。`export_entries`
+改写 `tokens.json`，空的 tagged 库不再被误判而丢失。binfile 103 条、
+fmt 与 clippy 通过。已知偏差：导入方向留 M234。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
