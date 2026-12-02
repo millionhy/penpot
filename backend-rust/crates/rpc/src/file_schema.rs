@@ -2161,14 +2161,7 @@ fn check_tokens_lib(value: Option<&Value>, errors: &mut Vec<String>) {
         None => errors.push("tokens-lib has no :themes".to_owned()),
     }
     match active {
-        Some(active) => match active.items() {
-            Some(items) => {
-                if items.iter().any(|item| item.as_str().is_none()) {
-                    errors.push("tokens-lib :active-themes has a non-string entry".to_owned());
-                }
-            }
-            None => errors.push("tokens-lib :active-themes is not a collection".to_owned()),
-        },
+        Some(active) => check_string_set(active, "tokens-lib", "active-themes", errors),
         None => errors.push("tokens-lib has no :active-themes".to_owned()),
     }
 }
@@ -2199,14 +2192,7 @@ fn check_tokens_status(value: Option<&Value>, errors: &mut Vec<String>) {
     };
     for key in ["active-theme-ids", "active-set-ids"] {
         if let Some(ids) = map.get_kw(key) {
-            match ids.items() {
-                Some(items) => {
-                    if items.iter().any(|id| id.as_uuid().is_none()) {
-                        errors.push(format!("tokens-status :{key} has a non-uuid entry"));
-                    }
-                }
-                None => errors.push(format!("tokens-status :{key} is not a collection")),
-            }
+            check_uuid_set(ids, "tokens-status", key, errors);
         }
     }
 }
@@ -2452,14 +2438,29 @@ fn check_token_theme(map: &Map, path: &str, errors: &mut Vec<String>) {
     }
     check_optional_instant(map, "modified-at", path, errors);
     if let Some(sets) = map.get_kw("sets") {
-        match sets.items() {
-            Some(items) => {
-                if items.iter().any(|set| set.as_str().is_none()) {
-                    errors.push(format!("{path} :sets has a non-string entry"));
-                }
+        check_string_set(sets, path, "sets", errors);
+    }
+}
+
+fn check_string_set(value: &Value, path: &str, key: &str, errors: &mut Vec<String>) {
+    match value {
+        Value::Set(items) | Value::OrderedSet(items) => {
+            if items.iter().any(|item| item.as_str().is_none()) {
+                errors.push(format!("{path} :{key} has a non-string entry"));
             }
-            None => errors.push(format!("{path} :sets is not a collection")),
         }
+        _ => errors.push(format!("{path} :{key} is not a set")),
+    }
+}
+
+fn check_uuid_set(value: &Value, path: &str, key: &str, errors: &mut Vec<String>) {
+    match value {
+        Value::Set(items) | Value::OrderedSet(items) => {
+            if items.iter().any(|item| item.as_uuid().is_none()) {
+                errors.push(format!("{path} :{key} has a non-uuid entry"));
+            }
+        }
+        _ => errors.push(format!("{path} :{key} is not a set")),
     }
 }
 
@@ -4192,7 +4193,7 @@ mod tests {
     }
 
     #[test]
-    fn tokens_lib_and_status_structure_is_checked() {
+    fn tokens_lib_structure_is_checked() {
         let mut data = valid_file();
         set_key(
             &mut data,
@@ -4219,7 +4220,7 @@ mod tests {
                 Value::vector([
                     Value::str("sets"),
                     Value::map([]),
-                    Value::vector([Value::Integer(1)]),
+                    Value::Set([Value::Integer(1)].into_iter().collect()),
                 ]),
             ),
         );
@@ -4247,7 +4248,7 @@ mod tests {
                 (Value::kw("themes"), Value::ordered_map([])),
                 (
                     Value::kw("active-themes"),
-                    Value::vector([Value::str("/theme")]),
+                    Value::Set([Value::str("/theme")].into_iter().collect()),
                 ),
             ]),
         );
@@ -4260,12 +4261,36 @@ mod tests {
         let mut data = valid_file();
         set_key(
             &mut data,
+            "tokens-lib",
+            Value::map([
+                (Value::kw("sets"), Value::ordered_map([])),
+                (Value::kw("themes"), Value::ordered_map([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::vector([Value::str("/theme")]),
+                ),
+            ]),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":active-themes is not a set")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn tokens_status_structure_is_checked() {
+        let mut data = valid_file();
+        set_key(
+            &mut data,
             "tokens-status",
             Value::tagged(
                 "penpot/tokens-status",
                 Value::map([(
                     Value::kw("active-theme-ids"),
-                    Value::vector([Value::str("nope")]),
+                    Value::Set([Value::str("nope")].into_iter().collect()),
                 )]),
             ),
         );
@@ -4274,6 +4299,26 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains(":active-theme-ids has a non-uuid entry")),
+            "{errors:?}"
+        );
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-status",
+            Value::tagged(
+                "penpot/tokens-status",
+                Value::map([(
+                    Value::kw("active-set-ids"),
+                    Value::vector([Value::Uuid(Uuid::from_u128(0x91))]),
+                )]),
+            ),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":active-set-ids is not a set")),
             "{errors:?}"
         );
     }
@@ -4292,7 +4337,7 @@ mod tests {
                 (Value::kw("themes"), Value::ordered_map([])),
                 (
                     Value::kw("active-themes"),
-                    Value::vector([Value::str("/theme")]),
+                    Value::Set([Value::str("/theme")].into_iter().collect()),
                 ),
             ])
         }
@@ -4400,7 +4445,7 @@ mod tests {
             ),
             (
                 Value::kw("active-themes"),
-                Value::vector([Value::str("/brand/Dark")]),
+                Value::Set([Value::str("/brand/Dark")].into_iter().collect()),
             ),
         ]);
         let mut data = valid_file();
@@ -4416,7 +4461,10 @@ mod tests {
             (Value::kw("name"), Value::Integer(1)),
             (Value::kw("group"), Value::kw("brand")),
             (Value::kw("is-source"), Value::str("yes")),
-            (Value::kw("sets"), Value::vector([Value::Integer(1)])),
+            (
+                Value::kw("sets"),
+                Value::Set([Value::Integer(1)].into_iter().collect()),
+            ),
             (Value::kw("modified-at"), Value::str("now")),
         ]);
         let lib = Value::map([
@@ -4428,7 +4476,10 @@ mod tests {
                     Value::ordered_map([(Value::str("Dark"), bad_theme)]),
                 )]),
             ),
-            (Value::kw("active-themes"), Value::vector([])),
+            (
+                Value::kw("active-themes"),
+                Value::Set(transit::Set::default()),
+            ),
         ]);
         let mut data = valid_file();
         set_key(&mut data, "tokens-lib", lib);
@@ -4449,6 +4500,41 @@ mod tests {
     }
 
     #[test]
+    fn token_theme_sets_must_be_sets() {
+        let vector_sets_theme = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x32))),
+            (Value::kw("name"), Value::str("Light")),
+            (
+                Value::kw("sets"),
+                Value::vector([Value::str("core/colors")]),
+            ),
+        ]);
+        let lib = Value::map([
+            (Value::kw("sets"), Value::ordered_map([])),
+            (
+                Value::kw("themes"),
+                Value::ordered_map([(
+                    Value::str("brand"),
+                    Value::ordered_map([(Value::str("Light"), vector_sets_theme)]),
+                )]),
+            ),
+            (
+                Value::kw("active-themes"),
+                Value::Set(transit::Set::default()),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(&mut data, "tokens-lib", lib);
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":sets is not a set")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
     fn token_libraries_require_ordered_maps_and_unique_set_ids() {
         let mut data = valid_file();
         set_key(
@@ -4457,7 +4543,10 @@ mod tests {
             Value::map([
                 (Value::kw("sets"), Value::map([])),
                 (Value::kw("themes"), Value::ordered_map([])),
-                (Value::kw("active-themes"), Value::vector([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::Set(transit::Set::default()),
+                ),
             ]),
         );
         let errors = validate_file_data(&data);
@@ -4491,7 +4580,10 @@ mod tests {
                     ]),
                 ),
                 (Value::kw("themes"), Value::ordered_map([])),
-                (Value::kw("active-themes"), Value::vector([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::Set(transit::Set::default()),
+                ),
             ]),
         );
         let errors = validate_file_data(&data);
@@ -4515,7 +4607,10 @@ mod tests {
                     )]),
                 ),
                 (Value::kw("themes"), Value::ordered_map([])),
-                (Value::kw("active-themes"), Value::vector([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::Set(transit::Set::default()),
+                ),
             ]),
         );
         let errors = validate_file_data(&data);
@@ -4547,7 +4642,10 @@ mod tests {
                         Value::ordered_map([(Value::str("Dark"), theme)]),
                     )]),
                 ),
-                (Value::kw("active-themes"), Value::vector([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::Set(transit::Set::default()),
+                ),
             ]),
         );
         let errors = validate_file_data(&data);
@@ -4578,7 +4676,10 @@ mod tests {
             Value::map([
                 (Value::kw("sets"), sets),
                 (Value::kw("themes"), Value::ordered_map([])),
-                (Value::kw("active-themes"), Value::vector([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::Set(transit::Set::default()),
+                ),
             ])
         };
 

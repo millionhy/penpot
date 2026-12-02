@@ -1141,6 +1141,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M263 已有：token-set tokens 有序 map。`check_token_set` 要求
   `:tokens` 是 ordered map，普通 map 直接报错；既有夹具改用 ordered
   map，并新增拒绝断言。
+- M264 已有：token 集合字段。active-themes、theme sets 与
+  tokens-status 的两个 id 集合只接受 set/ordered-set；vector 被拒，
+  非字符串与非 uuid 条目仍逐项报错。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

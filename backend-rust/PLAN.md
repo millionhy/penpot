@@ -2335,6 +2335,12 @@ M263 补 token-set tokens 有序 map：`check_token_set` 在检查 token
 rpc lib 362 条通过，fmt 与 clippy 通过。已知偏差：`schema:token` 的
 `:value` 仍只查键存在，未逐项校验值形状。
 
+M264 补 token 集合字段：`check_string_set` 与 `check_uuid_set` 只接受
+set/ordered-set。tokens-lib 的 active-themes、token-theme 的 sets、
+tokens-status 的两个 id 集合改走这两个助手；夹具换成 set，并新增
+vector 被拒的断言。过长测试拆成三条用例。rpc lib 364 条通过，fmt
+与 clippy 通过。已知偏差：active-themes 不校验主题路径是否存在。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
