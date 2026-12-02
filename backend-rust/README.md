@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M328 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M329 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M329 已有：token-theme 集合口径。`check_token_theme_attrs` 的 `:sets`
+  只接受 transit 集合，向量报「is not a set of strings」；集合内非字符串
+  仍报错。changes 81 条、pg 76 条、rpc lib 347 条通过。已知偏差：
+  token-set 的 `:tokens` 仍接受普通 map。
 - M328 已有：处理期形状校验补齐。`mod_obj` 操作后、`mov_objects` 移动后、
   `reg_objects` 重组后都调用 `ensure_valid_shape`，失败回
   `assertion/data-validation`。changes 81 条、pg 76 条、rpc lib 347 条、

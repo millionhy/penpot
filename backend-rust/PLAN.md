@@ -2688,6 +2688,12 @@ reg_objects 候选组子先父后逐个校验，遇错保留已写入结果并�
 通过；fmt 与 clippy 通过。已知偏差：mod-obj 的 assign/set 值仍按
 ::sm/any 口径。
 
+M329 让 token-theme 的 :sets 对齐集合口径：check_token_theme_attrs 只
+接受 transit 集合，向量与普通 map 报 is not a set of strings，集合内
+非字符串仍报 holds a non-string。changes 81 条（新增 1 条向量拒绝）、
+pg 76 条、rpc lib 347 条通过；fmt 与 clippy 通过。已知偏差：token-set
+的 :tokens 仍接受普通 map，参考要求有序 map。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

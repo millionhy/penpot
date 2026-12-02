@@ -923,12 +923,13 @@ fn check_token_theme_attrs(value: &Value, label: &str, errors: &mut Vec<String>)
     check_optional_string(theme, "external-id", label, errors);
     check_optional_instant(theme, "modified-at", label, errors);
     if let Some(sets) = theme.get_kw("sets") {
-        let Some(items) = sets.items() else {
-            errors.push(format!("{label} :sets is not a set of strings"));
-            return;
-        };
-        if items.iter().any(|item| item.as_str().is_none()) {
-            errors.push(format!("{label} :sets holds a non-string"));
+        match sets {
+            Value::Set(items) | Value::OrderedSet(items) => {
+                if items.iter().any(|item| item.as_str().is_none()) {
+                    errors.push(format!("{label} :sets holds a non-string"));
+                }
+            }
+            _ => errors.push(format!("{label} :sets is not a set of strings")),
         }
     }
 }
@@ -5819,6 +5820,21 @@ mod tests {
                     ),
                 ]),
                 "set-token-theme :attrs :sets holds a non-string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-token-theme")),
+                    (kw("id"), Value::Uuid(P2)),
+                    (
+                        kw("attrs"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(P2)),
+                            (kw("name"), Value::str("Dark")),
+                            (kw("sets"), Value::List(vec![Value::str("Core")])),
+                        ]),
+                    ),
+                ]),
+                "set-token-theme :attrs :sets is not a set of strings",
             ),
             (
                 Value::map([
