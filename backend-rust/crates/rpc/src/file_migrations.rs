@@ -63,6 +63,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-44",
     "legacy-45",
     "legacy-46",
+    "legacy-47",
     "legacy-48",
     "legacy-49",
     "legacy-50",
@@ -296,6 +297,13 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             update_objects(page, |shape| Ok(fix_missing_frame_parent(shape)))
         }),
         "legacy-46" => update_containers(data, |shape| Ok(drop_thumbnail(shape))),
+        "legacy-47" => {
+            let snapshot = data.clone();
+            let file_id = data.get_kw("id").and_then(Value::as_uuid);
+            update_pages(data, |page| {
+                Ok(drop_unchanged_swap_slots(page, &snapshot, file_id))
+            })
+        }
         "legacy-48" => update_pages(data, |page| {
             update_objects(page, |shape| Ok(drop_orphan_swap_slot(shape)))
         }),
@@ -3962,6 +3970,207 @@ fn params_to_map(params: &Value) -> Value {
         map.insert((**key).clone(), (**value).clone());
     }
     Value::Map(map)
+}
+
+/// legacy-47: a swap slot that equals the slot of the referenced main shape,
+/// whose ref parent is the main instance, marks no real swap.
+fn drop_unchanged_swap_slots(page: &Value, file: &Value, file_id: Option<Uuid>) -> Value {
+    let Some(objects) = page.get_kw("objects") else {
+        return page.clone();
+    };
+    let updated = map_values_infallible(objects, |shape| {
+        let Some(slot) = swap_slot_of(shape) else {
+            return shape.clone();
+        };
+        let Some((ref_shape, ref_objects)) = find_ref_shape(file, file_id, page, shape, true, true)
+        else {
+            return shape.clone();
+        };
+        if swap_slot_of(&ref_shape) != Some(slot) {
+            return shape.clone();
+        }
+        let Some(parent) = ref_shape
+            .get_kw("parent-id")
+            .and_then(Value::as_uuid)
+            .and_then(|id| ref_objects.get(&Value::Uuid(id)))
+        else {
+            return shape.clone();
+        };
+        if !matches!(parent.get_kw("main-instance"), Some(Value::Bool(true))) {
+            return shape.clone();
+        }
+        remove_swap_slot(shape)
+    });
+    with_key(page, "objects", updated)
+}
+
+fn swap_slot_of(shape: &Value) -> Option<Uuid> {
+    let touched = shape.get_kw("touched").and_then(Value::items)?;
+    for item in touched {
+        let Some(name) = item.as_keyword() else {
+            continue;
+        };
+        let Some(raw) = name.strip_prefix("swap-slot-") else {
+            continue;
+        };
+        if let Ok(id) = Uuid::parse_str(raw) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn remove_swap_slot(shape: &Value) -> Value {
+    let Some(touched) = shape.get_kw("touched") else {
+        return shape.clone();
+    };
+    let keep = |item: &Value| {
+        !item
+            .as_keyword()
+            .is_some_and(|name| name.starts_with("swap-slot-"))
+    };
+    let filtered = match touched {
+        Value::Set(set) | Value::OrderedSet(set) => {
+            let mut out = Set::new();
+            for item in set.iter() {
+                if keep(item) {
+                    out.insert(item.clone());
+                }
+            }
+            if matches!(touched, Value::OrderedSet(_)) {
+                Value::OrderedSet(out)
+            } else {
+                Value::Set(out)
+            }
+        }
+        other => match filter_sequence(other, keep) {
+            Some(value) => value,
+            None => return shape.clone(),
+        },
+    };
+    with_key(shape, "touched", filtered)
+}
+
+/// Same-file `ctf/find-ref-shape`. `ignore-component-file` mirrors the
+/// legacy-47 workaround for files cloned with stale `:component-file` ids.
+fn find_ref_shape(
+    file: &Value,
+    file_id: Option<Uuid>,
+    container: &Value,
+    shape: &Value,
+    include_deleted: bool,
+    ignore_component_file: bool,
+) -> Option<(Value, Value)> {
+    let objects = container.get_kw("objects")?;
+    for head_id in parent_head_ids(objects, shape) {
+        let Some(head) = objects.get(&Value::Uuid(head_id)) else {
+            continue;
+        };
+        if !ignore_component_file {
+            let Some(component_file) = head.get_kw("component-file").and_then(Value::as_uuid)
+            else {
+                continue;
+            };
+            if Some(component_file) != file_id {
+                continue;
+            }
+        }
+        let Some(component_id) = head.get_kw("component-id").and_then(Value::as_uuid) else {
+            continue;
+        };
+        let Some(component) = file
+            .get_kw("components")
+            .and_then(|components| components.get(&Value::Uuid(component_id)))
+        else {
+            continue;
+        };
+        if !include_deleted && truthy(component.get_kw("deleted")) {
+            continue;
+        }
+        let shape_ref = shape.get_kw("shape-ref").and_then(Value::as_uuid)?;
+        if let Some(found) = component_shape(file, component, shape_ref) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Component heads containing `shape`, top-down.
+fn parent_head_ids(objects: &Value, shape: &Value) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut current = shape.get_kw("id").and_then(Value::as_uuid);
+    while let Some(id) = current {
+        if !seen.insert(id) {
+            break;
+        }
+        let Some(node) = objects.get(&Value::Uuid(id)) else {
+            break;
+        };
+        if node
+            .get_kw("component-id")
+            .is_some_and(|value| !value.is_nil())
+        {
+            ids.push(id);
+        }
+        current = node.get_kw("parent-id").and_then(Value::as_uuid);
+    }
+    ids.reverse();
+    ids
+}
+
+/// `ctf/get-component-shape`: returns the referenced shape plus the objects
+/// map that holds it, so callers can look up its parent.
+fn component_shape(file: &Value, component: &Value, shape_id: Uuid) -> Option<(Value, Value)> {
+    if truthy(component.get_kw("deleted")) {
+        let objects = component.get_kw("objects")?;
+        let shape = objects.get(&Value::Uuid(shape_id))?.clone();
+        return Some((shape, objects.clone()));
+    }
+    let page_id = component
+        .get_kw("main-instance-page")
+        .and_then(Value::as_uuid)?;
+    let page = file
+        .get_kw("pages-index")
+        .and_then(|pages| pages.get(&Value::Uuid(page_id)))?;
+    let objects = page.get_kw("objects")?;
+    let root = component
+        .get_kw("main-instance-id")
+        .and_then(Value::as_uuid)?;
+    let shape = find_descendant(objects, root, shape_id)?;
+    Some((shape, objects.clone()))
+}
+
+fn find_descendant(objects: &Value, root: Uuid, target: Uuid) -> Option<Value> {
+    let mut visited = std::collections::BTreeSet::new();
+    find_descendant_at(objects, root, target, &mut visited)
+}
+
+fn find_descendant_at(
+    objects: &Value,
+    current: Uuid,
+    target: Uuid,
+    visited: &mut std::collections::BTreeSet<Uuid>,
+) -> Option<Value> {
+    if !visited.insert(current) {
+        return None;
+    }
+    if current == target {
+        return objects.get(&Value::Uuid(current)).cloned();
+    }
+    let node = objects.get(&Value::Uuid(current))?;
+    for child in node
+        .get_kw("shapes")
+        .and_then(Value::items)
+        .unwrap_or_default()
+    {
+        if let Some(child_id) = child.as_uuid() {
+            if let Some(found) = find_descendant_at(objects, child_id, target, visited) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// legacy-48: only subcopy heads keep swap-slot touched groups.
@@ -9713,5 +9922,131 @@ mod tests {
             &mut empty,
         )
         .expect("migrate without components");
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the fixture builds both the main page and the copy page"
+    )]
+    fn migration_legacy_47_drops_swap_slot_equal_to_ref() {
+        let file_id = Uuid::from_u128(500);
+        let component_id = Uuid::from_u128(501);
+        let component_page = Uuid::from_u128(502);
+        let main_root = Uuid::from_u128(503);
+        let main_child = Uuid::from_u128(504);
+        let file_page = Uuid::from_u128(505);
+        let copy_head = Uuid::from_u128(506);
+        let copy_child = Uuid::from_u128(507);
+        let copy_other = Uuid::from_u128(508);
+        let slot = Uuid::from_u128(509);
+        let other_slot = Uuid::from_u128(510);
+        let touched_slot =
+            |id: Uuid| Value::Set(Set::from_iter([Value::kw(format!("swap-slot-{id}"))]));
+
+        let main_objects = object_map(vec![
+            (
+                main_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("main-instance"), Value::Bool(true)),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(main_child)]),
+                    ),
+                ]),
+            ),
+            (
+                main_child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(main_root)),
+                    (Value::kw("touched"), touched_slot(slot)),
+                ]),
+            ),
+        ]);
+        let copy_objects = object_map(vec![
+            (
+                copy_head,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_head)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("component-file"), Value::Uuid(file_id)),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(511))),
+                    (Value::kw("touched"), Value::Set(Set::new())),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(copy_child), Value::Uuid(copy_other)]),
+                    ),
+                ]),
+            ),
+            (
+                copy_child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_head)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_child)),
+                    (Value::kw("touched"), touched_slot(slot)),
+                ]),
+            ),
+            (
+                copy_other,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_other)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_head)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_child)),
+                    (Value::kw("touched"), touched_slot(other_slot)),
+                ]),
+            ),
+        ]);
+        let mut data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([
+                    (
+                        Value::Uuid(component_page),
+                        Value::map([(Value::kw("objects"), Value::ObjectsMap(main_objects))]),
+                    ),
+                    (
+                        Value::Uuid(file_page),
+                        Value::map([(Value::kw("objects"), Value::ObjectsMap(copy_objects))]),
+                    ),
+                ]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(
+                    Value::Uuid(component_id),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(component_id)),
+                        (Value::kw("main-instance-page"), Value::Uuid(component_page)),
+                        (Value::kw("main-instance-id"), Value::Uuid(main_root)),
+                    ]),
+                )]),
+            ),
+        ]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-47"),
+            file_id,
+            &mut data,
+        )
+        .expect("migrate");
+
+        let page = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(file_page)))
+            .expect("page");
+        let objects = page.get_kw("objects").expect("objects");
+        let child = objects.get(&Value::Uuid(copy_child)).expect("child");
+        assert_eq!(swap_slot_of(child), None);
+        let other = objects.get(&Value::Uuid(copy_other)).expect("other");
+        assert_eq!(swap_slot_of(other), Some(other_slot));
     }
 }

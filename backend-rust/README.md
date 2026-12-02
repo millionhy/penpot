@@ -856,6 +856,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   的图形，定位所在实例头后按 `ctk/detach-shape` 摘除整段复制的组件
   链接，嵌套实例不被连带。`file_migrations` 95 条测试通过；rpc 全量、
   fmt 与 clippy 通过。已实现 80/86 条迁移，剩 6 条。
+- M210 已有：同文件组件引用解析与 `legacy-47`。按 parent-id、组件页与
+  main-instance 定位参照图形，删除与参照相同且父级为 main instance 的
+  swap-slot；失效 `component-file` 的克隆文件按参考实现忽略该字段。
+  `file_migrations` 96 条测试通过；rpc 全量、fmt 与 clippy 通过。
+  已实现 81/86 条迁移，剩 5 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

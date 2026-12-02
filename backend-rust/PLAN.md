@@ -1966,7 +1966,10 @@ clippy 通过。已实现 79/86 条迁移，剩 7 条。M209 补组件复制环�
 `legacy-62` 找 `:id` 等于 `:shape-ref` 的图形，定位所在实例头后摘除
 整段复制的组件链接；组件对象 map 变体不变。`file_migrations` 95 条
 测试通过；rpc 全量、fmt 与 clippy 通过。已实现 80/86 条迁移，
-剩 6 条。
+剩 6 条。M210 补同文件组件引用解析与 `legacy-47`：按实例头、组件
+页与 main-instance 递归定位参照图形，删除与参照相同且父级为 main
+instance 的 swap-slot。`file_migrations` 96 条测试通过；rpc 全量、
+fmt 与 clippy 通过。已实现 81/86 条迁移，剩 5 条。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
