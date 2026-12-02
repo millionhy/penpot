@@ -2505,6 +2505,12 @@ M298 补 rlimit 配置热刷新：`LimitTable` 读取 `^{:refresh "30s"}`，
 `reload` 只在内容变化时替换，解析失败保留旧表；server 起 ticker 定时
 重读。rpc lib 14 条 rlimit、rpc 全量 1083 条通过。
 
+M299 补 rlimit 默认规则合并：Clojure 的第二遍编译把命令条目与
+`:default` 拼接后按 limit 名去重，命令自身的同名规则优先；Rust 之前
+只取命令条目，导致专属命令绕过全局窗口。现在 `LimitTable::parse`
+在读完默认表后逐条合并并缓存结果，`limits_for` 直接返回合并切片，
+`len()` 仍只数专属条目。rpc lib 16 条 rlimit、rpc 全量 1085 条通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

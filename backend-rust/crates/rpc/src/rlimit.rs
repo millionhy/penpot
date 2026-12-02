@@ -69,7 +69,10 @@ impl LimitSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitTable {
     default: Vec<LimitSpec>,
+    /// Command limits with the `:default` entry already merged in.
     by_command: BTreeMap<String, Vec<LimitSpec>>,
+    /// Commands that have their own entry, before the default merge.
+    own_count: usize,
     refresh: Duration,
 }
 
@@ -78,6 +81,7 @@ impl Default for LimitTable {
         Self {
             default: Vec::new(),
             by_command: BTreeMap::new(),
+            own_count: 0,
             refresh: Duration::from_secs(5),
         }
     }
@@ -97,6 +101,7 @@ impl LimitTable {
         parser.skip_trivia();
         parser.expect(b'{')?;
         let mut table = Self::default();
+        let mut own: BTreeMap<String, Vec<LimitSpec>> = BTreeMap::new();
         if let Some(refresh) = metadata_refresh(text) {
             table.refresh = refresh;
         }
@@ -132,9 +137,7 @@ impl LimitTable {
                 Key::Default(name) => return Err(format!("unknown entry :{name}")),
                 Key::Set(names) => {
                     for name in names {
-                        table
-                            .by_command
-                            .insert(normalize_command(&name), limits.clone());
+                        own.insert(normalize_command(&name), limits.clone());
                     }
                 }
             }
@@ -142,6 +145,12 @@ impl LimitTable {
         parser.skip_trivia();
         if parser.pos != parser.text.len() {
             return Err("trailing data after the limit map".to_owned());
+        }
+        table.own_count = own.len();
+        for (command, limits) in own {
+            table
+                .by_command
+                .insert(command, merge_limits(&limits, &table.default));
         }
         Ok(table)
     }
@@ -156,7 +165,11 @@ impl LimitTable {
         Self::parse(&text)
     }
 
-    /// The limits of `command`, or the `:default` entry.
+    /// The limits of `command`.
+    ///
+    /// A command entry is merged with `:default` and deduplicated by limit
+    /// name; the command's own limit wins on a clash. Commands without an
+    /// entry use `:default` alone.
     #[must_use]
     pub fn limits_for(&self, command: &str) -> &[LimitSpec] {
         self.by_command
@@ -176,10 +189,10 @@ impl LimitTable {
         self.refresh
     }
 
-    /// Number of commands with their own entry.
+    /// Number of commands with their own entry, before the default merge.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.by_command.len()
+        self.own_count
     }
 
     /// Whether no command has its own entry.
@@ -654,6 +667,22 @@ fn normalize_command(name: &str) -> String {
     name.strip_prefix("main/").unwrap_or(name).to_owned()
 }
 
+/// `concat own default` then keep the first limit for each name, matching
+/// `distinct-xf ::name`.
+fn merge_limits(own: &[LimitSpec], default: &[LimitSpec]) -> Vec<LimitSpec> {
+    let mut merged = Vec::with_capacity(own.len() + default.len());
+    for limit in own.iter().chain(default) {
+        if merged
+            .iter()
+            .any(|existing: &LimitSpec| existing.name() == limit.name())
+        {
+            continue;
+        }
+        merged.push(limit.clone());
+    }
+    merged
+}
+
 fn unit_duration(unit: u8) -> Option<Duration> {
     match unit {
         b'w' => Some(Duration::from_hours(7 * 24)),
@@ -963,42 +992,49 @@ mod tests {
     fn parses_the_shipped_config() {
         let table = shipped();
         assert!(table.len() > 60, "only {} commands", table.len());
+        let default = LimitSpec::Window {
+            name: "default".to_owned(),
+            permits: 200_000,
+            window: Duration::from_hours(1),
+        };
 
         assert_eq!(
             table.limits_for("login-with-password"),
-            &[LimitSpec::Bucket {
-                name: "auth-password".to_owned(),
-                capacity: 100,
-                rate: 50,
-                interval: Duration::from_mins(1),
-            }]
+            &[
+                LimitSpec::Bucket {
+                    name: "auth-password".to_owned(),
+                    capacity: 100,
+                    rate: 50,
+                    interval: Duration::from_mins(1),
+                },
+                default.clone(),
+            ]
         );
         assert_eq!(
             table.limits_for("get-file"),
-            &[LimitSpec::Bucket {
-                name: "get-file".to_owned(),
-                capacity: 180,
-                rate: 90,
-                interval: Duration::from_mins(1),
-            }]
+            &[
+                LimitSpec::Bucket {
+                    name: "get-file".to_owned(),
+                    capacity: 180,
+                    rate: 90,
+                    interval: Duration::from_mins(1),
+                },
+                default.clone(),
+            ]
         );
         assert_eq!(
             table.limits_for("get-teams"),
-            &[LimitSpec::Bucket {
-                name: "get-teams".to_owned(),
-                capacity: 5000,
-                rate: 2500,
-                interval: Duration::from_secs(30),
-            }]
+            &[
+                LimitSpec::Bucket {
+                    name: "get-teams".to_owned(),
+                    capacity: 5000,
+                    rate: 2500,
+                    interval: Duration::from_secs(30),
+                },
+                default.clone(),
+            ]
         );
-        assert_eq!(
-            table.default_limits(),
-            &[LimitSpec::Window {
-                name: "default".to_owned(),
-                permits: 200_000,
-                window: Duration::from_hours(1),
-            }]
-        );
+        assert_eq!(table.default_limits(), &[default]);
         assert_eq!(
             table.limits_for("a-command-without-an-entry"),
             table.default_limits()
@@ -1013,21 +1049,32 @@ mod tests {
               #{:main/fast} [[:fast :window \"5/s\"]]}",
         )
         .expect("table parses");
+        let default = LimitSpec::Window {
+            name: "default".to_owned(),
+            permits: 200_000,
+            window: Duration::from_hours(1),
+        };
         assert_eq!(
             table.limits_for("slow"),
-            &[LimitSpec::Window {
-                name: "slow".to_owned(),
-                permits: 7,
-                window: Duration::from_hours(168),
-            }]
+            &[
+                LimitSpec::Window {
+                    name: "slow".to_owned(),
+                    permits: 7,
+                    window: Duration::from_hours(168),
+                },
+                default.clone(),
+            ]
         );
         assert_eq!(
             table.limits_for("fast"),
-            &[LimitSpec::Window {
-                name: "fast".to_owned(),
-                permits: 5,
-                window: Duration::from_secs(1),
-            }]
+            &[
+                LimitSpec::Window {
+                    name: "fast".to_owned(),
+                    permits: 5,
+                    window: Duration::from_secs(1),
+                },
+                default,
+            ]
         );
     }
 
@@ -1115,18 +1162,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_entry_wins_over_the_default() {
+    async fn a_command_keeps_its_own_limit_alongside_the_default() {
         let limiter = limiter(
             "{:default [[:wide :window \"100/m\"]]\n\
-              #{:main/tight} [[:tight :window \"1/m\"]]}",
+              #{:main/tight} [[:tight :window \"5/m\"]]}",
         );
         let now = epoch(0);
-        assert!(allowed(limiter.check_at("main", "tight", "a", now).await));
-        assert!(!allowed(limiter.check_at("main", "tight", "a", now).await));
-        for _ in 0..100 {
-            assert!(allowed(limiter.check_at("main", "other", "a", now).await));
+        for _ in 0..5 {
+            assert!(allowed(limiter.check_at("main", "tight", "a", now).await));
         }
-        assert!(!allowed(limiter.check_at("main", "other", "a", now).await));
+        assert!(!allowed(limiter.check_at("main", "tight", "a", now).await));
+    }
+
+    #[tokio::test]
+    async fn the_default_still_caps_a_command_with_its_own_entry() {
+        let limiter = limiter(
+            "{:default [[:wide :window \"3/m\"]]\n\
+              #{:main/fast} [[:fast :bucket \"1000/1000/1s\"]]}",
+        );
+        let now = epoch(0);
+        for _ in 0..3 {
+            assert!(allowed(limiter.check_at("main", "fast", "a", now).await));
+        }
+        assert!(!allowed(limiter.check_at("main", "fast", "a", now).await));
+    }
+
+    #[test]
+    fn a_same_named_limit_in_the_command_wins() {
+        let table = LimitTable::parse(
+            "{:default [[:wide :window \"100/m\"]]\n\
+              #{:main/tight} [[:wide :window \"1/m\"]]}",
+        )
+        .expect("table parses");
+        assert_eq!(
+            table.limits_for("tight"),
+            &[LimitSpec::Window {
+                name: "wide".to_owned(),
+                permits: 1,
+                window: Duration::from_mins(1),
+            }]
+        );
     }
 
     #[tokio::test]

@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M299 已有：rlimit 默认规则合并。`LimitTable::parse` 读完 `:default` 后
+  把它并进每个命令条目，按 limit 名去重，命令自身的同名规则优先；
+  `limits_for` 返回合并后的切片，请求路径不额外分配。带专属条目的命令
+  不再绕过全局窗口。rpc lib 16 条 rlimit、rpc 全量 1085 条通过。
 - M298 已有：rlimit 配置热刷新。`LimitTable` 读取 `^{:refresh "30s"}`，
   缺省 5 秒；`RateLimiter` 把表放进 `RwLock<Arc<LimitTable>>`，新增
   `reload` 并在内容变化时换表；server 起 ticker 定时重读，解析失败保留
