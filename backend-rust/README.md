@@ -1230,6 +1230,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M306 已有：rlimit 拒绝事件落库。每次 429 生成 `RateLimitEvent`，server
+  异步写 `server_error_report`（source 5）；mattermost 未接。
 - M305 已有：rlimit 启动重试。配置文件存在但解析失败时以空表启动，
   watcher 继续按 5s 重试；修好文件无需重启，缺失路径保持关闭。
 - M304 已有：rlimit 配置改动检测。`RateLimiter` 记住上次成功加载的

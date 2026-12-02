@@ -2540,6 +2540,9 @@ M304 补 rlimit 配置改动检测：watcher 先比 `rlimit.edn` 的 mtime，相
 M305 补 rlimit 启动重试：配置文件存在但解析失败时以空表启动并继续轮询，
 缺失路径才关闭整段；修好文件后由 mtime 分支重载。
 
+M306 补 rlimit 拒绝事件落库：`RateLimiter` 在 Blocked 时调用
+`RateLimitReporter`，server 异步写 `server_error_report`（source 5）。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

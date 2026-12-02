@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use errors::Cause;
 use transit::Value;
+use uuid::Uuid;
 
 /// One rate-limit strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,8 +229,32 @@ impl RateCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitSample {
     pub name: String,
+    pub strategy: Strategy,
+    pub allowed: bool,
     pub remaining: u64,
     pub reset_epoch_secs: i64,
+}
+
+/// One rejected request, shaped like the `::rlimit/*` event Clojure sends to
+/// the mattermost and database loggers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitEvent {
+    pub id: Uuid,
+    /// Module and command joined with a dot, e.g. `main.get-file`.
+    pub method: String,
+    /// Profile id, client address, or the zero UUID.
+    pub uid: String,
+    pub tenant: String,
+    /// Every limit that ran for the request, in config order.
+    pub results: Vec<LimitSample>,
+}
+
+/// Sink for rejected requests.
+///
+/// The server persists them as `server_error_report` rows; tests use an
+/// in-memory sink.
+pub trait RateLimitReporter: Send + Sync {
+    fn report(&self, event: RateLimitEvent);
 }
 
 /// What one backend evaluation produced.
@@ -507,6 +532,8 @@ fn window_step(
         .then(|| Duration::from_millis(u64::try_from(reset_ms - now_ms).unwrap_or(0)));
     let sample = LimitSample {
         name: name.to_owned(),
+        strategy: Strategy::Window,
+        allowed: blocked.is_none(),
         remaining: permits.saturating_sub(total),
         reset_epoch_secs: reset_ms.div_euclid(1000),
     };
@@ -564,6 +591,8 @@ fn bucket_step(
     let reset_ms = now_ms.saturating_add(i64::try_from(refill_ms).unwrap_or(i64::MAX));
     let sample = LimitSample {
         name: name.to_owned(),
+        strategy: Strategy::Bucket,
+        allowed: blocked.is_none(),
         remaining,
         reset_epoch_secs: reset_ms.div_euclid(1000),
     };
@@ -583,6 +612,7 @@ pub struct RateLimiter {
     soft: bool,
     /// Mtime of the last successful load, used by [`Self::reload_if_modified`].
     modified: Mutex<Option<SystemTime>>,
+    reporter: Option<Arc<dyn RateLimitReporter>>,
 }
 
 impl RateLimiter {
@@ -595,6 +625,7 @@ impl RateLimiter {
             tenant: "default".to_owned(),
             soft: false,
             modified: Mutex::new(None),
+            reporter: None,
         }
     }
 
@@ -611,6 +642,7 @@ impl RateLimiter {
             tenant: tenant.into(),
             soft: false,
             modified: Mutex::new(None),
+            reporter: None,
         }
     }
 
@@ -618,6 +650,13 @@ impl RateLimiter {
     #[must_use]
     pub fn with_soft(mut self, soft: bool) -> Self {
         self.soft = soft;
+        self
+    }
+
+    /// Persist or forward rejected requests.
+    #[must_use]
+    pub fn with_reporter(mut self, reporter: Arc<dyn RateLimitReporter>) -> Self {
+        self.reporter = Some(reporter);
         self
     }
 
@@ -735,6 +774,17 @@ impl RateLimiter {
             subject,
         };
         let outcome = self.backend.check(limits, &key, now).await?;
+        if let RateCheck::Blocked { .. } = outcome.check {
+            if let Some(reporter) = &self.reporter {
+                reporter.report(RateLimitEvent {
+                    id: Uuid::new_v4(),
+                    method: format!("{module}.{command}"),
+                    uid: subject.to_owned(),
+                    tenant: self.tenant.clone(),
+                    results: outcome.samples.clone(),
+                });
+            }
+        }
         if self.soft {
             if let RateCheck::Blocked { retry_after } = outcome.check {
                 tracing::warn!(
@@ -1466,11 +1516,62 @@ mod tests {
         assert_eq!(backend.cached(), 2, "a's bucket is still refilling");
     }
 
+    struct CollectingReporter {
+        events: Mutex<Vec<RateLimitEvent>>,
+    }
+
+    impl RateLimitReporter for CollectingReporter {
+        fn report(&self, event: RateLimitEvent) {
+            self.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+        }
+    }
+
     #[tokio::test]
     async fn soft_mode_counts_but_never_blocks() {
-        let limiter = limiter("{:default [[:w :window \"1/m\"]]}").with_soft(true);
+        let sink = Arc::new(CollectingReporter {
+            events: Mutex::new(Vec::new()),
+        });
+        let reporter: Arc<dyn RateLimitReporter> = sink.clone();
+        let limiter = limiter("{:default [[:w :window \"1/m\"]]}")
+            .with_soft(true)
+            .with_reporter(reporter);
         assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
         assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
+        assert_eq!(
+            sink.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1,
+            "the blocked call is still reported in soft mode"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_request_reports_the_rejection() {
+        let sink = Arc::new(CollectingReporter {
+            events: Mutex::new(Vec::new()),
+        });
+        let reporter: Arc<dyn RateLimitReporter> = sink.clone();
+        let limiter = limiter("{:default [[:w :window \"1/m\"]]}").with_reporter(reporter);
+        let now = epoch(0);
+        assert!(allowed(limiter.check_at("main", "x", "a", now).await));
+        assert!(!allowed(limiter.check_at("main", "x", "a", now).await));
+
+        let events = sink
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].method, "main.x");
+        assert_eq!(events[0].uid, "a");
+        assert_eq!(events[0].tenant, "default");
+        assert_eq!(events[0].results.len(), 1);
+        assert!(!events[0].results[0].allowed);
+        assert_eq!(events[0].results[0].strategy, Strategy::Window);
     }
 
     #[tokio::test]

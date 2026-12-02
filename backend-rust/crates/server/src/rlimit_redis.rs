@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use rpc::rlimit::{
     bucket_key, truncated_epoch_millis, window_key, BackendOutcome, LimitSample, LimitSpec,
-    RateCheck, RateLimitBackend, RateLimitKey,
+    RateCheck, RateLimitBackend, RateLimitKey, Strategy,
 };
 
 const WINDOW_SCRIPT: &str = r"
@@ -159,6 +159,8 @@ impl RedisRateLimit {
             .await?;
         let sample = LimitSample {
             name: name.to_owned(),
+            strategy: Strategy::Window,
+            allowed: allowed != 0,
             remaining: u64::try_from(remaining).unwrap_or(0),
             reset_epoch_secs: reset.div_euclid(1000),
         };
@@ -195,6 +197,8 @@ impl RedisRateLimit {
         let reset_ms = now_ms.saturating_add(i64::try_from(wait_ms).unwrap_or(i64::MAX));
         let sample = LimitSample {
             name: name.to_owned(),
+            strategy: Strategy::Bucket,
+            allowed: allowed != 0,
             remaining,
             reset_epoch_secs: reset_ms.div_euclid(1000),
         };

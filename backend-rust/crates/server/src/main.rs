@@ -17,6 +17,7 @@ mod audit_archive;
 mod builtin_templates;
 mod login_lockout;
 mod rlimit_redis;
+mod rlimit_reporter;
 mod telemetry;
 mod transit_json;
 mod worker_runtime;
@@ -104,6 +105,7 @@ use uuid::Uuid;
 use crate::builtin_templates::BuiltinTemplateSource;
 use crate::login_lockout::RedisLoginLockout;
 use crate::rlimit_redis::RedisRateLimit;
+use crate::rlimit_reporter::PgRateLimitReporter;
 use crate::worker_runtime::WorkerRuntime;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6061";
@@ -336,7 +338,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     if flags.contains("rlimit") {
-        if let Some(limiter) = load_rate_limiter(&config, flags).await {
+        if let Some(limiter) = load_rate_limiter(&config, flags, &database).await {
             state = state.with_rate_limiter(limiter);
         }
     }
@@ -475,7 +477,11 @@ fn resolve_climit_path(path: &str) -> PathBuf {
 /// A missing file leaves the stage off, like `get-config-path` returning nil.
 /// When Redis is reachable the counters are shared; otherwise the
 /// process-local backend keeps the stage working on one server.
-async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<Arc<RateLimiter>> {
+async fn load_rate_limiter(
+    config: &Config,
+    flags: &config::FlagSet,
+    database: &Database,
+) -> Option<Arc<RateLimiter>> {
     let path = config
         .str("rpc-rlimit-config")
         .unwrap_or("resources/rlimit.edn");
@@ -498,7 +504,16 @@ async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<A
             RateLimiter::new(table)
         }
     };
-    let limiter = Arc::new(limiter.with_soft(flags.contains("soft-rpc-rlimit")));
+    let limiter = Arc::new(
+        limiter
+            .with_soft(flags.contains("soft-rpc-rlimit"))
+            .with_reporter(Arc::new(PgRateLimitReporter::new(
+                database.clone(),
+                config.tenant().to_owned(),
+                config.public_uri().to_owned(),
+                config::release_version().full.unwrap_or_default(),
+            ))),
+    );
     spawn_rlimit_watcher(Arc::clone(&limiter), path);
     Some(limiter)
 }
