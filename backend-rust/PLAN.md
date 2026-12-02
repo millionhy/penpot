@@ -2942,6 +2942,10 @@ M362 补 `create-file` 的审计属性：`CommandResult` 增加 `props`，
 19 条通过；fmt 与 clippy 通过。已知偏差：其余带 `::audit/props`
 的命令仍只写请求参数。
 
+M363 补评论审计属性：`create-comment-thread` 与 `create-comment`
+用 `with_props` 把整行结果挂到结果上，审计与 webhook 据此合并；
+rpc comments 14 条通过；fmt 与 clippy 通过。已知偏差：未单测审计行。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

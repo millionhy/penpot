@@ -6032,6 +6032,23 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.458 本轮（2026-12-03，第四百五十七批：backend-rust M363 评论审计属性）
+
+- 目标：继续销 M34 登记的“评论审计未接”。Clojure 的
+  `create-comment-thread` 与 `create-comment` 用
+  `vary-meta ... ::audit/props <row>`，把整行结果作为审计与
+  webhook 属性。
+- rpc：两条命令在返回结果时用 M362 的 `CommandResult::with_props`
+  挂同一份行映射，与响应体一致；审计与 webhook 阶段按
+  `(merge params result-props)` 处理。
+- 测试：rpc comments 14 条通过（响应体断言保持不变）；fmt 与
+  clippy（rpc，all targets，`-D warnings`）通过。
+- 已知偏差：属性与响应共用同一份 map，未单独加审计行断言；评论
+  邮件、配额以外的 webhook 负载仍未做 live 验证。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.457 本轮（2026-12-03，第四百五十六批：backend-rust M362 命令级审计属性）
 
 - 目标：补 `create-file` 的审计与 webhook 事件属性。Clojure 的

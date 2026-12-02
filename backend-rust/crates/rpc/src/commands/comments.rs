@@ -599,7 +599,9 @@ impl CommentCommands {
                     now_ms: now(),
                 })
                 .await?;
-            Ok(CommandResult::ok(created_thread_map(&thread)))
+            // `(vary-meta thread assoc ::audit/props thread)`.
+            let result = created_thread_map(&thread);
+            Ok(CommandResult::ok(result.clone()).with_props(result))
         })
     }
 
@@ -669,7 +671,9 @@ impl CommentCommands {
                     now_ms: now(),
                 })
                 .await?;
-            Ok(CommandResult::ok(comment_map(&comment)))
+            // `(vary-meta comment assoc ::audit/props comment)`.
+            let result = comment_map(&comment);
+            Ok(CommandResult::ok(result.clone()).with_props(result))
         })
     }
 

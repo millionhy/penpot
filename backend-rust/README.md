@@ -1245,6 +1245,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `{:team-id ...}`，与参考的 `::audit/props` 一致。rpc lib 357 条、
   audit 5 条、`create_file` 19 条通过；fmt 与 clippy 通过。已知
   偏差：其余带 `::audit/props` 的命令仍只写请求参数。
+- M363 已有：评论审计属性。`create-comment-thread` 与
+  `create-comment` 把整行结果挂到 `with_props`，审计与 webhook 合并
+  后写入；rpc comments 14 条通过；fmt 与 clippy 通过。已知偏差：
+  未单测审计行。
 - M359 已有：缩略图 props 持久化。`create-file-thumbnail` 接受可选
   `props`，缺省为空 map；PG 用 verbose transit 写
   `file_thumbnail.props`，不再固定 `{}`。rpc files 新增 1 条、缩略图
