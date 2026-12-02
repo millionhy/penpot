@@ -1240,6 +1240,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `page_name`，PG 的 INSERT 不再硬编码 `NULL`。rpc comments 14 条、
   rpc lib 355 条、pg lib 76 条通过；fmt 与 clippy 通过。已知偏差：
   查询与写入不在同一事务，未跑 live PG。
+- M362 已有：命令级审计属性。`CommandResult` 带 `props`，审计与
+  webhook 中间件先合并结果属性再清洗；`create-file` 回
+  `{:team-id ...}`，与参考的 `::audit/props` 一致。rpc lib 357 条、
+  audit 5 条、`create_file` 19 条通过；fmt 与 clippy 通过。已知
+  偏差：其余带 `::audit/props` 的命令仍只写请求参数。
 - M359 已有：缩略图 props 持久化。`create-file-thumbnail` 接受可选
   `props`，缺省为空 map；PG 用 verbose transit 写
   `file_thumbnail.props`，不再固定 `{}`。rpc files 新增 1 条、缩略图

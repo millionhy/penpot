@@ -6032,6 +6032,28 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.457 本轮（2026-12-03，第四百五十六批：backend-rust M362 命令级审计属性）
+
+- 目标：补 `create-file` 的审计与 webhook 事件属性。Clojure 的
+  `::create-file` 用 `vary-meta` 给结果挂
+  `::audit/props {:team-id team-id}`，审计与 webhook 取
+  `(merge params result-props)`；Rust 的中间件只看请求参数。
+- rpc：`CommandResult` 新增 `props` 与 `with_props`；
+  `AuditRecorder::record`、`build_row`、`build_telemetry_row` 接受
+  结果属性并覆盖同名参数后再走 `clean-props`；webhook
+  `event_payload` 用同一份合并结果。router 在命令成功后把结果属性
+  同时交给审计与 webhook 两个阶段。
+- 命令：`create-file` 返回结果时带上 `team-id`，与参考实现的
+  `::audit/props` 一致。
+- 测试：rpc lib 357 条（新增合并覆盖与 `create-file` 属性 2 条）、
+  audit 5 条、`create_file` 19 条通过；fmt 与 clippy
+  （rpc/server，all targets，`-D warnings`）通过。
+- 已知偏差：只有 `create-file` 接了结果属性；评论、邀请、团队等
+  其余带 `::audit/props` 的命令仍只写请求参数，后续按需补。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.456 本轮（2026-12-03，第四百五十五批：backend-rust M361 评论线程页面名）
 
 - 目标：补掉 M34 登记的偏差。Clojure 的评论命令先调

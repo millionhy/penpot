@@ -6,8 +6,9 @@
 //! and the owner relation in one transaction.
 //!
 //! The PG store merges the new features into the team row under a lock.
-//! The audit event and the webhook stay out of this slice; see
-//! `rewrite.md` section 7.188. The `files-per-project` quote runs when
+//! The generic audit and webhook stages record the command; this module only
+//! adds the `{:team-id ...}` result props the reference attaches with
+//! `vary-meta`. The `files-per-project` quote runs when
 //! [`CreateFileCommands`] is given a checker.
 
 use std::collections::BTreeSet;
@@ -323,8 +324,14 @@ fn create_file(
             (Value::kw("project-id"), Value::Uuid(project_id)),
             (Value::kw("created-at"), Value::Instant(now_ms)),
             (Value::kw("data"), data),
-        ])))
+        ]))
+        .with_props(audit_props(team_id)))
     })
+}
+
+/// `vary-meta ... ::audit/props {:team-id team-id}`.
+fn audit_props(team_id: Uuid) -> Value {
+    Value::map([(Value::kw("team-id"), Value::Uuid(team_id))])
 }
 
 /// `[:name [:string {:max 250}]]`; the stored value keeps its whitespace.
@@ -370,7 +377,19 @@ fn system_now_ms() -> i64 {
 mod tests {
     use std::path::PathBuf;
 
-    use super::AVAILABLE_MIGRATIONS;
+    use super::{audit_props, AVAILABLE_MIGRATIONS};
+    use transit::Value;
+    use uuid::Uuid;
+
+    #[test]
+    fn audit_props_carry_the_team_id() {
+        let team_id = Uuid::from_u128(5);
+        let props = audit_props(team_id);
+        assert_eq!(
+            props.get_kw("team-id").and_then(Value::as_uuid),
+            Some(team_id)
+        );
+    }
 
     #[test]
     fn available_migrations_match_the_clojure_source() {

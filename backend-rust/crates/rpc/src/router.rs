@@ -408,14 +408,16 @@ async fn dispatch_inner(
     );
     if result.is_ok() && command.audit {
         if let Some(audit) = &state.audit {
-            if let Err(error) = audit.record(&ctx).await {
+            let props = result.as_ref().ok().and_then(CommandResult::props);
+            if let Err(error) = audit.record(&ctx, props).await {
                 tracing::warn!(command = %name, ?error, "audit event could not be stored");
             }
         }
     }
     if result.is_ok() && command.webhook {
         if let Some(webhooks) = &state.webhooks {
-            let payload = webhook_events::event_payload(now_ms(), &command.name, &ctx);
+            let props = result.as_ref().ok().and_then(CommandResult::props);
+            let payload = webhook_events::event_payload(now_ms(), &command.name, &ctx, props);
             let (label, delay_ms, dedupe) = webhook_batch(&command.name, &ctx);
             if let Err(error) = webhooks.submit(payload, label, delay_ms, dedupe).await {
                 tracing::warn!(command = %name, ?error, "webhook event could not be queued");

@@ -38,6 +38,9 @@ pub enum CommandBody {
 pub struct CommandResult {
     status: Option<StatusCode>,
     headers: Vec<(String, String)>,
+    /// `::audit/props` metadata: merged over the request params when the
+    /// audit and webhook stages build their event.
+    props: Option<Value>,
     body: CommandBody,
 }
 
@@ -47,6 +50,7 @@ impl CommandResult {
         Self {
             status: None,
             headers: Vec::new(),
+            props: None,
             body: CommandBody::Transit(value),
         }
     }
@@ -57,6 +61,7 @@ impl CommandResult {
         Self {
             status: None,
             headers: Vec::new(),
+            props: None,
             body: CommandBody::None,
         }
     }
@@ -67,6 +72,7 @@ impl CommandResult {
         Self {
             status: None,
             headers: Vec::new(),
+            props: None,
             body: CommandBody::Text(body.into()),
         }
     }
@@ -76,6 +82,7 @@ impl CommandResult {
         Self {
             status: None,
             headers: Vec::new(),
+            props: None,
             body: CommandBody::Sse(events.into_iter().collect()),
         }
     }
@@ -92,6 +99,18 @@ impl CommandResult {
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
+    }
+
+    /// `::audit/props`: extra audit/webhook fields that win over params.
+    #[must_use]
+    pub fn with_props(mut self, props: Value) -> Self {
+        self.props = Some(props);
+        self
+    }
+
+    #[must_use]
+    pub fn props(&self) -> Option<&Value> {
+        self.props.as_ref()
     }
 
     #[must_use]

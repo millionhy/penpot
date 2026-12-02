@@ -2935,6 +2935,13 @@ M361 补评论线程页面名：新增 `CommentFileData` 与 `FilePageNames`，
 通过；fmt 与 clippy 通过。已知偏差：查询与写入不在同一事务，未跑
 live PG。
 
+M362 补 `create-file` 的审计属性：`CommandResult` 增加 `props`，
+审计与 webhook 中间件先 `(merge params result-props)` 再
+`clean-props`；`create-file` 返回 `{:team-id ...}`，与参考的
+`::audit/props` 一致。rpc lib 357 条、audit 5 条、`create_file`
+19 条通过；fmt 与 clippy 通过。已知偏差：其余带 `::audit/props`
+的命令仍只写请求参数。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

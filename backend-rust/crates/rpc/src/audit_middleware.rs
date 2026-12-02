@@ -78,14 +78,14 @@ impl AuditRecorder {
     /// # Errors
     ///
     /// Returns the store error; the router logs it and keeps the response.
-    pub async fn record(&self, ctx: &CommandContext) -> Result<(), Cause> {
+    pub async fn record(&self, ctx: &CommandContext, props: Option<&Value>) -> Result<(), Cause> {
         let now_ms = (self.clock)();
         let mut rows = Vec::with_capacity(2);
         if self.audit {
-            rows.push(build_row(now_ms, ctx));
+            rows.push(build_row(now_ms, ctx, props));
         }
         if self.telemetry {
-            rows.push(build_telemetry_row(now_ms, ctx));
+            rows.push(build_telemetry_row(now_ms, ctx, props));
         }
         if rows.is_empty() {
             return Ok(());
@@ -104,12 +104,13 @@ fn system_now_ms() -> i64 {
 
 /// Build the `audit_log` row for a command, mirroring `prepare-rpc-event`.
 #[must_use]
-pub fn build_row(now_ms: i64, ctx: &CommandContext) -> AuditRow {
+pub fn build_row(now_ms: i64, ctx: &CommandContext, props: Option<&Value>) -> AuditRow {
     let name = if ctx.module.as_str() == "main" {
         ctx.name.clone()
     } else {
         format!("{}-{}", ctx.module.as_str(), ctx.name)
     };
+    let props = merge_props(&ctx.params, props);
     AuditRow {
         id: Uuid::new_v4(),
         name,
@@ -122,9 +123,21 @@ pub fn build_row(now_ms: i64, ctx: &CommandContext) -> AuditRow {
             .client_ip
             .clone()
             .unwrap_or_else(|| "0.0.0.0".to_owned()),
-        props: clean_props(&ctx.params),
+        props: clean_props(&props),
         context: context_map(ctx),
     }
+}
+
+/// `(merge params result-props)`: the command's extra props win.
+fn merge_props(params: &Value, extra: Option<&Value>) -> Value {
+    let Some(extra) = extra.and_then(Value::as_map) else {
+        return params.clone();
+    };
+    let mut out = params.as_map().cloned().unwrap_or_default();
+    for (key, value) in extra.iter() {
+        out.insert(key.clone(), value.clone());
+    }
+    Value::Map(out)
 }
 
 /// `clean-props`: drop nil values, qualified keys and reserved params.
@@ -150,8 +163,8 @@ pub fn clean_props(params: &Value) -> Value {
 
 /// The `telemetry:backend` copy: safe props only, day precision, no ip.
 #[must_use]
-pub fn build_telemetry_row(now_ms: i64, ctx: &CommandContext) -> AuditRow {
-    let base = build_row(now_ms, ctx);
+pub fn build_telemetry_row(now_ms: i64, ctx: &CommandContext, props: Option<&Value>) -> AuditRow {
+    let base = build_row(now_ms, ctx, props);
     AuditRow {
         id: Uuid::new_v4(),
         name: base.name,
@@ -303,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_main_row_carries_identity_and_request_context() {
-        let row = build_row(1000, &context(Value::map([])));
+        let row = build_row(1000, &context(Value::map([])), None);
         assert_eq!(row.name, "update-file");
         assert_eq!(row.source, "backend");
         assert_eq!(row.kind, "action");
@@ -317,10 +330,34 @@ mod tests {
     }
 
     #[test]
+    fn result_props_are_merged_over_the_request_params() {
+        let params = Value::map([
+            (Value::kw("name"), Value::str("Board")),
+            (Value::kw("project-id"), Value::Uuid(Uuid::from_u128(2))),
+        ]);
+        let ctx = context(params);
+        let extra = Value::map([
+            (Value::kw("team-id"), Value::Uuid(Uuid::from_u128(3))),
+            (Value::kw("name"), Value::str("Override")),
+        ]);
+        let row = build_row(0, &ctx, Some(&extra));
+        let props = row.props.as_map().expect("props");
+        assert_eq!(
+            props.get(&Value::kw("team-id")).and_then(Value::as_uuid),
+            Some(Uuid::from_u128(3))
+        );
+        assert_eq!(
+            props.get(&Value::kw("name")).and_then(Value::as_str),
+            Some("Override")
+        );
+        assert_eq!(props.len(), 3);
+    }
+
+    #[test]
     fn management_commands_get_a_module_prefix() {
         let mut ctx = context(Value::map([]));
         ctx.module = crate::context::Module::Management;
-        assert_eq!(build_row(0, &ctx).name, "management-update-file");
+        assert_eq!(build_row(0, &ctx, None).name, "management-update-file");
     }
 
     #[test]
@@ -328,7 +365,7 @@ mod tests {
         let mut ctx = context(Value::map([]));
         ctx.identity = Identity::default();
         ctx.client_ip = None;
-        let row = build_row(0, &ctx);
+        let row = build_row(0, &ctx, None);
         assert_eq!(row.profile_id, Uuid::nil());
         assert_eq!(row.ip_addr, "0.0.0.0");
     }
@@ -344,7 +381,7 @@ mod tests {
             "user-agent",
             axum::http::HeaderValue::from_static("penpot-test"),
         );
-        let row = build_row(0, &ctx);
+        let row = build_row(0, &ctx, None);
         assert_eq!(
             row.context.get_kw("client-version").and_then(Value::as_str),
             Some("1.2.3")
@@ -377,7 +414,7 @@ mod tests {
             "x-frontend-version",
             axum::http::HeaderValue::from_static("1.2.3"),
         );
-        recorder.record(&ctx).await.expect("record");
+        recorder.record(&ctx, None).await.expect("record");
         let rows = store.rows.lock().expect("lock");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].source, "backend");
