@@ -6031,6 +6031,22 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.388 本轮（2026-12-02，第三百八十七批：backend-rust M293 订阅保留期接入 delete-project）
+
+- 目标：把 `ldel/get-deletion-delay` 的套餐规则扩到 `delete-project`。
+- 实现：`ProjectStore` 增加默认返回 `None` 的 `team_subscription(project_id)`；
+  `PgProjectStore` 从项目所属团队的 owner profile `props` 读取 `subscription`。
+  `ProjectCommands` 增加 `with_subscriptions(bool)`，只有 `subscriptions` flag
+  打开时才查询，`delete-project` 用结果写入 `deleted_at`。
+- 接线：server 建 `ProjectCommands` 时传入与文件命令相同的
+  `flags.contains("subscriptions")`。
+- 测试：`projects` 集成新增 1 条，覆盖 enterprise 90 天与 unpaid 回 7 天；
+  22 条通过；fmt 与 clippy（rpc/pg/server，all targets，`-D warnings`）通过。
+- 已知偏差：快照与字体删除仍用全局延迟；未跑 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.387 本轮（2026-12-02，第三百八十六批：backend-rust M292 订阅保留期接入 delete-team）
 
 - 目标：把 `ldel/get-deletion-delay` 的套餐规则扩到 `delete-team`。

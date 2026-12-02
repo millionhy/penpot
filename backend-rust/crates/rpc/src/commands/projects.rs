@@ -138,6 +138,16 @@ pub trait ProjectStore: Send + Sync {
     /// The live project's team, or `None` when the project is gone.
     async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause>;
 
+    /// `teams/get-team`'s owner-derived `:subscription` for the project's
+    /// team, used by `ldel/get-deletion-delay`. The default keeps fakes
+    /// simple: no plan information means the global `deletion-delay`.
+    async fn team_subscription(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Option<crate::logical_deletion::TeamSubscription>, Cause> {
+        Ok(None)
+    }
+
     /// The live project row, or `None` when the project is gone.
     async fn project_detail(&self, project_id: Uuid) -> Result<Option<ProjectDetail>, Cause>;
 
@@ -209,6 +219,9 @@ pub struct ProjectCommands {
     /// `quotes/check!` for `projects-per-team`; `None` keeps the old
     /// behaviour when the `quotes` flag is off.
     quotes: Option<Arc<QuoteChecker>>,
+    /// Query the team owner's plan for `delete-project` when the
+    /// `subscriptions` flag is on.
+    subscriptions: bool,
     clock: Clock,
 }
 
@@ -223,6 +236,7 @@ impl ProjectCommands {
             blob_store: None,
             enabled_features: BTreeSet::new(),
             quotes: None,
+            subscriptions: false,
             clock: Arc::new(system_now_ms),
         }
     }
@@ -231,6 +245,14 @@ impl ProjectCommands {
     #[must_use]
     pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
         self.quotes = quotes;
+        self
+    }
+
+    /// Query the team owner's plan for `delete-project` when the
+    /// `subscriptions` flag is on.
+    #[must_use]
+    pub fn with_subscriptions(mut self, subscriptions: bool) -> Self {
+        self.subscriptions = subscriptions;
         self
     }
 
@@ -302,6 +324,7 @@ impl ProjectCommands {
         let clock = Arc::clone(&self.clock);
         let queue = self.queue.clone();
         let deletion_delay_ms = self.deletion_delay_ms;
+        let subscriptions = self.subscriptions;
         registry.register(
             Command::new("delete-project", move |ctx| {
                 delete_project(
@@ -309,6 +332,7 @@ impl ProjectCommands {
                     Arc::clone(&clock),
                     queue.clone(),
                     deletion_delay_ms,
+                    subscriptions,
                     ctx,
                 )
             })
@@ -469,6 +493,7 @@ fn delete_project(
     clock: Clock,
     queue: String,
     deletion_delay_ms: i64,
+    subscriptions: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -479,7 +504,18 @@ fn delete_project(
             Some(_) | None => return Err(not_found()),
         }
         let now_ms = clock();
-        let deleted_at_ms = now_ms.saturating_add(deletion_delay_ms);
+        let delay_ms = if subscriptions {
+            match store.team_subscription(project_id).await? {
+                Some(subscription) => crate::logical_deletion::deletion_delay_ms(
+                    deletion_delay_ms,
+                    Some(&subscription),
+                ),
+                None => deletion_delay_ms,
+            }
+        } else {
+            deletion_delay_ms
+        };
+        let deleted_at_ms = now_ms.saturating_add(delay_ms);
         store
             .delete_project(project_id, deleted_at_ms, now_ms, &queue)
             .await?;

@@ -221,6 +221,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     ProjectCommands::new(Arc::clone(&projects), config.tenant(), deletion_delay)
         .with_enabled_features(config::enabled_features(flags))
         .with_quotes(quotes.clone())
+        .with_subscriptions(flags.contains("subscriptions"))
         .with_file_store(
             Arc::new(PgFileStore::new(database.clone())),
             Some(Arc::clone(&blob_store)),

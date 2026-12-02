@@ -79,6 +79,23 @@ const SQL_PROJECT_DETAIL: &str = "SELECT id, team_id, name, is_default, \
   WHERE id = $1 \
     AND deleted_at IS NULL";
 
+/// The owner-derived subscription of a project's team.
+const SQL_PROJECT_SUBSCRIPTION: &str = "SELECT jsonb_build_object( \
+                'type', COALESCE(op.props->'~:subscription'->>'~:type', 'professional'), \
+                'status', CASE COALESCE(op.props->'~:subscription'->>'~:type', 'professional') \
+                            WHEN 'professional' THEN 'active' \
+                            ELSE COALESCE(op.props->'~:subscription'->>'~:status', 'incomplete') \
+                          END)::text AS subscription \
+          FROM project AS p \
+          JOIN team AS t ON (t.id = p.team_id) \
+          JOIN team_profile_rel AS tpr \
+            ON (tpr.team_id = t.id AND tpr.is_owner IS true) \
+          JOIN profile AS op ON (op.id = tpr.profile_id) \
+         WHERE p.id = $1 \
+           AND p.deleted_at IS NULL \
+           AND t.deleted_at IS NULL \
+         LIMIT 1";
+
 /// `sql:all-projects`: live projects the profile may edit through either the
 /// team relation or a direct project relation.
 const SQL_ALL_PROJECTS: &str = "SELECT p.id, p.name, p.team_id, p.is_default, \
@@ -230,6 +247,24 @@ impl ProjectStore for PgProjectStore {
         .map_err(db::map_sqlx)?;
         row.map(|row| row.try_get("team_id").map_err(db::map_sqlx))
             .transpose()
+    }
+
+    async fn team_subscription(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<rpc::logical_deletion::TeamSubscription>, Cause> {
+        let row = sqlx::query(SQL_PROJECT_SUBSCRIPTION)
+            .bind(project_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(row
+            .and_then(|row| {
+                row.try_get::<Option<String>, _>("subscription")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|raw| rpc::logical_deletion::TeamSubscription::parse(&raw)))
     }
 
     async fn project_detail(&self, project_id: Uuid) -> Result<Option<ProjectDetail>, Cause> {

@@ -124,6 +124,7 @@ struct Store {
     team_features: Vec<String>,
     dest_features: Vec<String>,
     file_features: Vec<Vec<String>>,
+    subscription: Option<rpc::logical_deletion::TeamSubscription>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -148,6 +149,7 @@ impl Store {
             team_features: vec!["components/v2".to_owned()],
             dest_features: vec!["components/v2".to_owned()],
             file_features: vec![vec!["components/v2".to_owned()]],
+            subscription: None,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -188,6 +190,15 @@ impl ProjectStore for Store {
 
     async fn project_team(&self, project_id: Uuid) -> Result<Option<Uuid>, Cause> {
         Ok((project_id == PROJECT).then_some(TEAM))
+    }
+
+    async fn team_subscription(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<rpc::logical_deletion::TeamSubscription>, Cause> {
+        Ok((project_id == PROJECT)
+            .then(|| self.subscription.clone())
+            .flatten())
     }
 
     async fn project_detail(&self, project_id: Uuid) -> Result<Option<ProjectDetail>, Cause> {
@@ -335,6 +346,18 @@ fn app(store: Store) -> Router {
 }
 
 fn app_with_quotes(store: Store, quotes: Option<Arc<QuoteChecker>>) -> Router {
+    app_with_quotes_and_subscriptions(store, quotes, false)
+}
+
+fn app_with_subscriptions(store: Store) -> Router {
+    app_with_quotes_and_subscriptions(store, None, true)
+}
+
+fn app_with_quotes_and_subscriptions(
+    store: Store,
+    quotes: Option<Arc<QuoteChecker>>,
+    subscriptions: bool,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -351,6 +374,7 @@ fn app_with_quotes(store: Store, quotes: Option<Arc<QuoteChecker>>) -> Router {
     ProjectCommands::new(store, TENANT, Duration::from_millis((7 * DAY_MS) as u64))
         .with_clock(Arc::new(|| NOW))
         .with_quotes(quotes)
+        .with_subscriptions(subscriptions)
         .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -733,6 +757,64 @@ async fn rename_project_trims_the_name_and_answers_204() {
 async fn delete_project_answers_204_and_uses_the_deletion_delay() {
     let store = Store::editor();
     let router = app(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-project",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(PROJECT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Delete {
+            project_id: PROJECT,
+            deleted_at_ms: NOW + 7 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn delete_project_uses_the_team_plan_retention() {
+    let plan = |status: &str| {
+        Some(rpc::logical_deletion::TeamSubscription {
+            kind: "enterprise".to_owned(),
+            status: status.to_owned(),
+        })
+    };
+
+    let mut store = Store::editor();
+    store.subscription = plan("active");
+    let router = app_with_subscriptions(store.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-project",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(PROJECT))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        store.calls(),
+        vec![Call::Delete {
+            project_id: PROJECT,
+            deleted_at_ms: NOW + 90 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+
+    let mut store = Store::editor();
+    store.subscription = plan("unpaid");
+    let router = app_with_subscriptions(store.clone());
     let cookie = login_cookie(&router).await;
     let response = send(
         &router,
