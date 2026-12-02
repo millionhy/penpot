@@ -6031,6 +6031,20 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.421 本轮（2026-12-03，第四百二十批：backend-rust M326 add-obj 处理期形状校验）
+
+- 目标：对齐参考 `process-change :add-obj` 的 `validate-shape`：即使
+  `skip-validate` 跳过 schema，处理期仍要拒绝坏形状。
+- 实现：`add_obj` 写入前调用 `ensure_valid_shape`；失败回
+  `assertion/data-validation`，hint 为 `invalid shape found '<id>'`，并带
+  page-id、shape-id 与 fileschema 的 details。
+- 测试：changes 78 条（新增 1 条）、pg 76 条、rpc 文件集成 159 条通过；
+  fmt 与 clippy（changes/rpc/pg，all targets，`-D warnings`）通过。
+- 已知偏差：mod-obj/reg-objects/mov-objects 的处理期校验还没接。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.420 本轮（2026-12-03，第四百一十九批：backend-rust M325 set-touched 只接受集合）
 
 - 目标：对齐 `schema:operation` 的 `[:set :keyword]`，`mod-obj` 的

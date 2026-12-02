@@ -2667,6 +2667,12 @@ OrderedSet，非集合报 not a set，集合内非 keyword 单独报错；向量
 changes 77 条、rpc lib 347 条、pg 76 条通过；fmt 与 clippy 通过。已知偏差：
 assign/set 操作值仍按 ::sm/any 口径。
 
+M326 给 add-obj 补处理期形状校验：add_obj 写入前调用 ensure_valid_shape，
+失败回 assertion/data-validation，hint 为 invalid shape found '<id>'，带
+page-id、shape-id 与 details。changes 78 条、pg 76 条、rpc 文件集成 159 条
+通过；fmt 与 clippy 通过。已知偏差：mod-obj/reg-objects/mov-objects 的
+处理期校验未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

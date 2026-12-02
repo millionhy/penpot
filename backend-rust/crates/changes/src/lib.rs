@@ -1590,9 +1590,11 @@ fn mov_page(data: &mut Value, change: &Value) -> Result<(), Cause> {
 /// then append its id to the parent's `:shapes`.
 fn add_obj(data: &mut Value, change: &Value) -> Result<(), Cause> {
     let id = required_uuid(change, "id")?;
-    let Some(shape) = required(change, "obj")?.clone().into_map() else {
+    let obj = required(change, "obj")?.clone();
+    let Some(shape) = obj.clone().into_map() else {
         return Err(invalid_change(":obj must be a map"));
     };
+    ensure_valid_shape(&obj, change)?;
     let frame_id = change.get_kw("frame-id").and_then(Value::as_uuid);
     let parent_id = change
         .get_kw("parent-id")
@@ -3266,6 +3268,34 @@ fn kw(name: &str) -> Value {
 
 fn is_true(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::Bool(true)))
+}
+
+/// `validate-shape`: the reference checks the final shape on the backend even
+/// when the change schema was skipped.
+fn ensure_valid_shape(shape: &Value, change: &Value) -> Result<(), Cause> {
+    let errors = fileschema::validate_shape(shape);
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let shape_id = shape.get_kw("id").and_then(Value::as_uuid);
+    let hint = match shape_id {
+        Some(id) => format!("invalid shape found '{id}'"),
+        None => "invalid shape found".to_owned(),
+    };
+    let mut entries = vec![
+        (kw("type"), kw("assertion")),
+        (kw("code"), kw("data-validation")),
+        (kw("hint"), Value::str(hint)),
+    ];
+    if let Some(page) = change.get_kw("page-id") {
+        entries.push((kw("page-id"), page.clone()));
+    }
+    if let Some(id) = shape_id {
+        entries.push((kw("shape-id"), Value::Uuid(id)));
+    }
+    let details: Vec<Value> = errors.into_iter().map(Value::str).collect();
+    entries.push((kw("details"), Value::vector(details)));
+    Err(Cause::error(Value::map(entries)))
 }
 
 fn invalid_change(hint: &str) -> Cause {
@@ -6010,6 +6040,23 @@ mod tests {
 
         apply(&mut data, change);
         assert_eq!(shapes_of(&objects(&data, P1), ROOT_ID), vec![RECT]);
+    }
+
+    #[test]
+    fn add_obj_validates_the_shape_at_process_time() {
+        let mut data = base_data();
+        let mut shape = rect(RECT);
+        if let Value::Map(map) = &mut shape {
+            map.remove(&kw("selrect"));
+        }
+        let change = add_obj_change(RECT, P1, shape);
+        let Err(cause) = process_changes_at(&mut data, std::slice::from_ref(&change), AT) else {
+            panic!("shape validation error expected");
+        };
+        let text = format!("{cause:?}");
+        assert!(text.contains("data-validation"), "{text}");
+        assert!(text.contains("invalid shape found"), "{text}");
+        assert!(text.contains("has no :selrect"), "{text}");
     }
 
     #[test]

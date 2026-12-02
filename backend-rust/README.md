@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M326 已有：add-obj 处理期形状校验。`add_obj` 写入前调
+  `ensure_valid_shape`，失败回 `assertion/data-validation` 并带 shape-id 与
+  details。changes 78 条、pg 76 条、rpc 文件集成 159 条通过。已知偏差：
+  mod-obj/reg-objects/mov-objects 的处理期校验未接。
 - M325 已有：set-touched 只接受集合。`check_operation` 只接 transit set，
   向量不再放行，集合内非 keyword 单独报错。changes 77 条、rpc lib 347 条、
   pg 76 条通过。已知偏差：assign/set 值仍按 `::sm/any`。
