@@ -115,6 +115,271 @@ fn process_change(data: &mut Value, change: &Value, timestamp_ms: i64) -> Result
     }
 }
 
+/// Validate the declared shape of the page-level change types ported here.
+///
+/// Application stays tolerant for old or synthesized changes; this function
+/// is the schema check callers can run before applying. Unknown change types
+/// return no messages so the dispatcher remains the authority for support.
+#[must_use]
+pub fn validate_change(change: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(map) = change.as_map() else {
+        errors.push("change is not a map".to_owned());
+        return errors;
+    };
+    let Some(kind) = map.get_kw("type").and_then(Value::as_keyword) else {
+        errors.push("change has no keyword :type".to_owned());
+        return errors;
+    };
+    match kind {
+        "set-guide" => check_set_guide(map, &mut errors),
+        "set-flow" => check_set_flow(map, &mut errors),
+        "set-default-grid" => check_set_default_grid(map, &mut errors),
+        "set-plugin-data" => check_set_plugin_data(map, &mut errors),
+        _ => {}
+    }
+    errors
+}
+
+fn check_set_guide(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "page-id", "set-guide", errors);
+    check_required_uuid(change, "id", "set-guide", errors);
+    match change.get_kw("params") {
+        None => errors.push("set-guide has no :params".to_owned()),
+        Some(params) if params.is_nil() => {}
+        Some(params) => {
+            let Some(params) = params.as_map() else {
+                errors.push("set-guide :params is not a map".to_owned());
+                return;
+            };
+            let label = "set-guide :params";
+            check_required_uuid(params, "id", label, errors);
+            check_keyword_one_of(params, "axis", &["x", "y"], label, errors);
+            check_required_safe_number(params, "position", label, errors);
+            check_optional_uuid(params, "frame-id", label, errors);
+            check_optional_hex(params, "color", label, errors);
+        }
+    }
+}
+
+fn check_set_flow(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "page-id", "set-flow", errors);
+    check_required_uuid(change, "id", "set-flow", errors);
+    match change.get_kw("params") {
+        None => errors.push("set-flow has no :params".to_owned()),
+        Some(params) if params.is_nil() => {}
+        Some(params) => {
+            let Some(params) = params.as_map() else {
+                errors.push("set-flow :params is not a map".to_owned());
+                return;
+            };
+            let label = "set-flow :params";
+            check_required_uuid(params, "id", label, errors);
+            check_required_string(params, "name", label, errors);
+            check_required_uuid(params, "starting-frame", label, errors);
+        }
+    }
+}
+
+fn check_set_default_grid(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "page-id", "set-default-grid", errors);
+    let grid_type = match change.get_kw("grid-type") {
+        Some(value) => value.as_keyword(),
+        None => None,
+    };
+    match grid_type {
+        Some("square" | "column" | "row") => {}
+        Some(_) => errors.push("set-default-grid :grid-type is not known".to_owned()),
+        None => errors.push("set-default-grid has no keyword :grid-type".to_owned()),
+    }
+    match change.get_kw("params") {
+        None => errors.push("set-default-grid has no :params".to_owned()),
+        Some(params) if params.is_nil() => {}
+        Some(params) => {
+            let Some(params) = params.as_map() else {
+                errors.push("set-default-grid :params is not a map".to_owned());
+                return;
+            };
+            let label = "set-default-grid :params";
+            check_grid_color(params, label, errors);
+            match grid_type {
+                Some("square") => {
+                    check_optional_number(params, "size", 0.01, label, errors);
+                }
+                Some("column" | "row") => {
+                    check_optional_keyword(
+                        params,
+                        "type",
+                        &["stretch", "left", "center", "right"],
+                        label,
+                        errors,
+                    );
+                    check_optional_number(params, "size", 1.0, label, errors);
+                    for key in ["margin", "item-length", "gutter"] {
+                        check_optional_number(params, key, f64::NEG_INFINITY, label, errors);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn check_set_plugin_data(change: &Map, errors: &mut Vec<String>) {
+    let object_type = check_keyword_one_of(
+        change,
+        "object-type",
+        &["file", "page", "shape", "color", "typography", "component"],
+        "set-plugin-data",
+        errors,
+    );
+    check_optional_uuid(change, "object-id", "set-plugin-data", errors);
+    check_optional_uuid(change, "page-id", "set-plugin-data", errors);
+    if object_type == Some("shape") && change.get_kw("page-id").and_then(Value::as_uuid).is_none() {
+        errors.push("set-plugin-data :shape requires a uuid :page-id".to_owned());
+    }
+    match change.get_kw("namespace") {
+        Some(value) if value.as_keyword().is_some() => {}
+        Some(_) => errors.push("set-plugin-data :namespace is not a keyword".to_owned()),
+        None => errors.push("set-plugin-data has no :namespace".to_owned()),
+    }
+    check_required_string(change, "key", "set-plugin-data", errors);
+    match change.get_kw("value") {
+        Some(value) if value.is_nil() || value.as_str().is_some() => {}
+        Some(_) => errors.push("set-plugin-data :value is not a string or nil".to_owned()),
+        None => errors.push("set-plugin-data has no :value".to_owned()),
+    }
+}
+
+fn check_required_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.as_uuid().is_some() => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a uuid")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_optional_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && value.as_uuid().is_none() {
+            errors.push(format!("{label} :{key} is not a uuid"));
+        }
+    }
+}
+
+fn check_required_string(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.as_str().is_some() => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a string")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_keyword_one_of<'a>(
+    map: &'a Map,
+    key: &str,
+    allowed: &[&str],
+    label: &str,
+    errors: &mut Vec<String>,
+) -> Option<&'a str> {
+    if let Some(value) = map.get_kw(key) {
+        match value.as_keyword() {
+            Some(value) if allowed.contains(&value) => Some(value),
+            Some(_) => {
+                errors.push(format!("{label} :{key} is not an allowed value"));
+                None
+            }
+            None => {
+                errors.push(format!("{label} :{key} is not a keyword"));
+                None
+            }
+        }
+    } else {
+        errors.push(format!("{label} has no :{key}"));
+        None
+    }
+}
+
+fn check_optional_keyword(
+    map: &Map,
+    key: &str,
+    allowed: &[&str],
+    label: &str,
+    errors: &mut Vec<String>,
+) {
+    if let Some(value) = map.get_kw(key) {
+        match value.as_keyword() {
+            Some(value) if allowed.contains(&value) => {}
+            Some(_) => errors.push(format!("{label} :{key} is not an allowed value")),
+            None => errors.push(format!("{label} :{key} is not a keyword")),
+        }
+    }
+}
+
+fn check_required_safe_number(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if safe_number(value) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a safe number")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_optional_number(map: &Map, key: &str, min: f64, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if value.is_nil() {
+            return;
+        }
+        let number = value.as_f64();
+        if number.is_none_or(|number| !safe_number(value) || number < min) {
+            errors.push(format!(
+                "{label} :{key} is below {min} or not a safe number"
+            ));
+        }
+    }
+}
+
+fn check_grid_color(params: &Map, label: &str, errors: &mut Vec<String>) {
+    match params.get_kw("color") {
+        Some(value) => {
+            let Some(color) = value.as_map() else {
+                errors.push(format!("{label} :color is not a map"));
+                return;
+            };
+            check_optional_hex(color, "color", &format!("{label} :color"), errors);
+            if color.get_kw("color").and_then(Value::as_str).is_none() {
+                errors.push(format!("{label} :color has no string :color"));
+            }
+            check_required_safe_number(color, "opacity", &format!("{label} :color"), errors);
+        }
+        None => errors.push(format!("{label} has no :color")),
+    }
+}
+
+fn check_optional_hex(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && !value.as_str().is_some_and(hex_color) {
+            errors.push(format!("{label} :{key} is not a hex color"));
+        }
+    }
+}
+
+fn safe_number(value: &Value) -> bool {
+    match value {
+        Value::Integer(number) => number.unsigned_abs() <= 2_147_483_647,
+        other => other
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && number.abs() <= 2_147_483_647.0),
+    }
+}
+
+fn hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let digits = bytes.len().checked_sub(1);
+    matches!(digits, Some(3 | 6))
+        && bytes.first() == Some(&b'#')
+        && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
 fn set_comment_thread_position(data: &mut Value, change: &Value) -> Result<(), Cause> {
     let page_id = page_id(change)?;
     let thread_id = required(change, "comment-thread-id")?.clone();
@@ -2696,6 +2961,282 @@ mod tests {
             data.get_kw("code").and_then(Value::as_keyword),
             Some("invalid-change")
         );
+    }
+
+    #[test]
+    fn validate_change_accepts_the_page_level_schemas() {
+        let changes = [
+            Value::map([
+                (kw("type"), kw("set-guide")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("id"), Value::Uuid(THREAD)),
+                (
+                    kw("params"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(THREAD)),
+                        (kw("axis"), kw("x")),
+                        (kw("position"), Value::Double(12.5)),
+                        (kw("frame-id"), Value::Nil),
+                        (kw("color"), Value::str("#abc")),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-guide")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("id"), Value::Uuid(THREAD)),
+                (kw("params"), Value::Nil),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-flow")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("id"), Value::Uuid(THREAD)),
+                (
+                    kw("params"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(THREAD)),
+                        (kw("name"), Value::str("Flow")),
+                        (kw("starting-frame"), Value::Uuid(RECT)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-default-grid")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("grid-type"), kw("square")),
+                (
+                    kw("params"),
+                    Value::map([
+                        (kw("size"), Value::Nil),
+                        (
+                            kw("color"),
+                            Value::map([
+                                (kw("color"), Value::str("#ffffff")),
+                                (kw("opacity"), Value::Double(0.4)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-default-grid")),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("grid-type"), kw("column")),
+                (
+                    kw("params"),
+                    Value::map([
+                        (kw("type"), kw("stretch")),
+                        (kw("size"), Value::Integer(12)),
+                        (kw("margin"), Value::Integer(0)),
+                        (kw("item-length"), Value::Nil),
+                        (kw("gutter"), Value::Integer(8)),
+                        (
+                            kw("color"),
+                            Value::map([
+                                (kw("color"), Value::str("#123456")),
+                                (kw("opacity"), Value::Double(0.1)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-plugin-data")),
+                (kw("object-type"), kw("file")),
+                (kw("namespace"), kw("acme")),
+                (kw("key"), Value::str("flag")),
+                (kw("value"), Value::Nil),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-plugin-data")),
+                (kw("object-type"), kw("shape")),
+                (kw("object-id"), Value::Uuid(RECT)),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("namespace"), kw("acme")),
+                (kw("key"), Value::str("flag")),
+                (kw("value"), Value::str("on")),
+            ]),
+        ];
+
+        for change in changes {
+            assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of malformed change cases")]
+    fn validate_change_reports_malformed_page_level_shapes() {
+        let cases = [
+            (Value::str("not a change"), "change is not a map"),
+            (
+                Value::map([(kw("type"), Value::str("set-guide"))]),
+                "change has no keyword :type",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-guide")),
+                    (kw("id"), Value::Uuid(THREAD)),
+                    (kw("params"), Value::Nil),
+                ]),
+                "set-guide has no :page-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-guide")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("id"), Value::Uuid(THREAD)),
+                    (
+                        kw("params"),
+                        Value::map([(kw("axis"), kw("x")), (kw("position"), Value::Integer(10))]),
+                    ),
+                ]),
+                "set-guide :params has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-guide")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("id"), Value::Uuid(THREAD)),
+                    (
+                        kw("params"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(THREAD)),
+                            (kw("axis"), kw("z")),
+                            (kw("position"), Value::Integer(10)),
+                        ]),
+                    ),
+                ]),
+                "set-guide :params :axis is not an allowed value",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-guide")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("id"), Value::Uuid(THREAD)),
+                    (
+                        kw("params"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(THREAD)),
+                            (kw("axis"), kw("y")),
+                            (kw("position"), Value::str("10")),
+                            (kw("color"), Value::str("red")),
+                        ]),
+                    ),
+                ]),
+                "set-guide :params :position is not a safe number",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-flow")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("id"), Value::Uuid(THREAD)),
+                    (
+                        kw("params"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(THREAD)),
+                            (kw("name"), Value::str("Flow")),
+                        ]),
+                    ),
+                ]),
+                "set-flow :params has no :starting-frame",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-default-grid")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("grid-type"), kw("spiral")),
+                    (kw("params"), Value::Nil),
+                ]),
+                "set-default-grid :grid-type is not known",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-default-grid")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("grid-type"), kw("square")),
+                    (kw("params"), Value::map([(kw("size"), Value::Integer(8))])),
+                ]),
+                "set-default-grid :params has no :color",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-default-grid")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("grid-type"), kw("square")),
+                    (
+                        kw("params"),
+                        Value::map([
+                            (kw("size"), Value::Double(0.001)),
+                            (
+                                kw("color"),
+                                Value::map([
+                                    (kw("color"), Value::str("#fff")),
+                                    (kw("opacity"), Value::Integer(1)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "set-default-grid :params :size is below 0.01",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-default-grid")),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("grid-type"), kw("column")),
+                    (
+                        kw("params"),
+                        Value::map([
+                            (kw("type"), kw("diagonal")),
+                            (kw("size"), Value::Double(0.5)),
+                            (
+                                kw("color"),
+                                Value::map([
+                                    (kw("color"), Value::str("#fff")),
+                                    (kw("opacity"), Value::Integer(1)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+                "set-default-grid :params :size is below 1",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-plugin-data")),
+                    (kw("object-type"), kw("file")),
+                    (kw("namespace"), kw("acme")),
+                    (kw("key"), Value::str("flag")),
+                    (kw("value"), Value::Bool(true)),
+                ]),
+                "set-plugin-data :value is not a string or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-plugin-data")),
+                    (kw("object-type"), kw("shape")),
+                    (kw("object-id"), Value::Uuid(RECT)),
+                    (kw("namespace"), kw("acme")),
+                    (kw("key"), Value::str("flag")),
+                    (kw("value"), Value::Nil),
+                ]),
+                "set-plugin-data :shape requires a uuid :page-id",
+            ),
+        ];
+
+        for (change, expected) in cases {
+            let errors = validate_change(&change);
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_change_leaves_unknown_types_to_the_dispatcher() {
+        let change = Value::map([(kw("type"), kw("unknown-change"))]);
+        assert!(validate_change(&change).is_empty());
     }
 
     fn rect(id: Uuid) -> Value {

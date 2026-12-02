@@ -2585,6 +2585,16 @@ M313 补 file metadata schema：`file_schema::validate_file_metadata`
 map、错误类型与非 map 四条断言，rpc lib 405 条通过；fmt 与 clippy
 通过。已知偏差：尚未接完整 `check-file` 入口，留给 M8。
 
+M314 补 page-level change schema：`changes::validate_change` 检查
+set-guide、set-flow、set-default-grid 与 set-plugin-data 的字段形状。
+guide 检查 axis、position、frame-id 与颜色；flow 检查 name 与
+starting-frame；grid 按 square/column/row 分派尺寸、轨道和颜色；plugin
+data 检查对象类型、shape 的 page-id、namespace、key 与 value。未知
+类型返回空错误，保留 dispatcher 的权威。新增 7 个合法、13 个错误分支
+与未知类型放行测试；changes 65 条、rpc lib 405 条通过；fmt 与 clippy
+通过。已知偏差：尚未接 RPC 入口，comment-thread-position 与页面增删
+移动 schema 留给下一片。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
