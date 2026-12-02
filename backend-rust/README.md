@@ -958,6 +958,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `audit-log` 或 `telemetry` 任一开启时注册。`audit_middleware`
   6 条、rpc 全量 322 条、fmt 与 clippy 通过。已知偏差：审计 webhook
   入队未接。
+- M227 已有：图形字段 schema。`check_shape` 校验 `:name`、必填
+  keyword `:type`、组件引用 UUID、`:shapes`/`:fills`/`:strokes` 与
+  `:selrect`/`:points` 几何字段。`file_schema` 11 条、rpc 全量
+  324 条、pg 库 68 条、fmt 与 clippy 通过。已知偏差：各图形类型的
+  专属字段未逐项移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

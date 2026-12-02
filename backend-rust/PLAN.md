@@ -2071,6 +2071,11 @@ props 只留 UUID/布尔/数字、context 只留安全键；基础 context 增�
 `external-session-id`。`server` 在任一 flag 开启时注册中间件。
 `audit_middleware` 6 条、rpc 全量 322 条、fmt 与 clippy 通过。
 已知偏差：审计 webhook 入队未接。
+M227 补图形字段 schema：`check_shape` 新增 `:name` 字符串、必填
+keyword `:type`、组件引用 UUID、`:shapes` 的 UUID 列表、
+`:fills`/`:strokes` 的 map 列表，以及 `:selrect`/`:points` 的
+数字几何字段。`file_schema` 11 条、rpc 全量 324 条、pg 库 68 条、
+fmt 与 clippy 通过。已知偏差：各图形类型的专属字段未逐项移植。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.321 为 M226（审计 telemetry 分支）；§7.320 为 M225（资产与 options schema）；§7.319 为 M224（file-gc storage 写回）；§7.318 为 M223（文件 schema 校验） |
+| 最新记录 | §7.322 为 M227（图形字段 schema）；§7.321 为 M226（审计 telemetry 分支）；§7.320 为 M225（资产与 options schema）；§7.319 为 M224（file-gc storage 写回） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M215 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -316,6 +316,7 @@
 | 阶段 B（M224） | **M224 ✅（2026-12-02）**：`file-gc` 的 `storage` 写回。`PgFileGc` 增加 `FileDataBlobStore` 写端，清理结果重编码后写入新对象并更新 `storage-ref-id`，旧对象交给 touched-object GC；`server` 注入读端与写端。`file_gc` 新增写回用例，pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.319。已知偏差：无 live PG 用例 |
 | 阶段 B（M225） | **M225 ✅（2026-12-02）**：资产与 options schema。`validate_file_data` 新增 `colors`（键与 `:id`、`:name`、`:opacity`、三种颜色属性恰有一个）、`typographies`（`:id` 与十个必填字符串）、`options` 与 `tokens-source`，容器 `:type` 限定 `:page`/`:component`。`file_schema` 9 条、rpc 全量 320 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.320。已知偏差：图形与 token 库的完整 malli 结构未移植 |
 | 阶段 B（M226） | **M226 ✅（2026-12-02）**：审计 telemetry 分支。`AuditRecorder` 增加双开关，telemetry 开启时额外写 `telemetry:backend` 行（时间截天、仅安全 props/context、ip 归零），基础 context 增加 `initiator`/`client-version`/`client-user-agent`/`external-session-id`；`server` 在任一 flag 开启时注册。`audit_middleware` 6 条、rpc 全量 322 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.321。已知偏差：审计 webhook 入队未接 |
+| 阶段 B（M227） | **M227 ✅（2026-12-02）**：图形字段 schema。`check_shape` 校验 `:name`、必填 keyword `:type`、组件引用 UUID、`:shapes` 的 UUID 列表、`:fills`/`:strokes` 的 map 列表与 `:selrect`/`:points` 数字字段。`file_schema` 11 条、rpc 全量 324 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.322。已知偏差：各图形类型的专属字段未逐项移植 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

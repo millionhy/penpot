@@ -150,6 +150,75 @@ fn check_shape(kind: &str, container: Uuid, key: &Value, shape: &Value, errors: 
             }
         }
     }
+    if let Some(name) = shape.get_kw("name") {
+        if name.as_str().is_none() {
+            errors.push(format!("shape {id} :name is not a string"));
+        }
+    }
+    match shape.get_kw("type") {
+        Some(value) if value.as_keyword().is_some() => {}
+        Some(_) => errors.push(format!("shape {id} :type is not a keyword")),
+        None => errors.push(format!("shape {id} has no :type")),
+    }
+    for key in ["component-id", "component-file", "shape-ref"] {
+        if let Some(value) = shape.get_kw(key) {
+            if !value.is_nil() && value.as_uuid().is_none() {
+                errors.push(format!("shape {id} :{key} is not a uuid"));
+            }
+        }
+    }
+    if let Some(shapes) = shape.get_kw("shapes") {
+        match shapes.items() {
+            Some(items) => {
+                for item in items {
+                    if item.as_uuid().is_none() {
+                        errors.push(format!("shape {id} :shapes has a non-uuid entry"));
+                    }
+                }
+            }
+            None => errors.push(format!("shape {id} :shapes is not a collection")),
+        }
+    }
+    for key in ["fills", "strokes"] {
+        if let Some(paints) = shape.get_kw(key) {
+            match paints.items() {
+                Some(items) => {
+                    if items.iter().any(|item| item.as_map().is_none()) {
+                        errors.push(format!("shape {id} :{key} has a non-map entry"));
+                    }
+                }
+                None => errors.push(format!("shape {id} :{key} is not a collection")),
+            }
+        }
+    }
+    if let Some(selrect) = shape.get_kw("selrect") {
+        check_geometry(id, "selrect", selrect, errors);
+    }
+    if let Some(points) = shape.get_kw("points") {
+        match points.items() {
+            Some(items) => {
+                for item in items {
+                    check_geometry(id, "points", item, errors);
+                }
+            }
+            None => errors.push(format!("shape {id} :points is not a collection")),
+        }
+    }
+}
+
+/// Check the `x`/`y`/`width`/`height` fields of one geometry map.
+fn check_geometry(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(map) = value.as_map() else {
+        errors.push(format!("shape {shape} :{field} is not a map"));
+        return;
+    };
+    for key in ["x", "y", "width", "height"] {
+        if let Some(value) = map.get_kw(key) {
+            if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
+                errors.push(format!("shape {shape} :{field} :{key} is not a number"));
+            }
+        }
+    }
 }
 
 /// `schema:colors`: UUID-keyed library colors with exactly one color kind.
@@ -521,6 +590,80 @@ mod tests {
         let errors = validate_file_data(&data);
         assert!(errors.iter().any(|error| error.contains("parent-id")));
         assert!(errors.iter().any(|error| error.contains("width")));
+    }
+
+    #[test]
+    fn bad_shape_children_and_geometry_are_reported() {
+        let shape = Uuid::from_u128(2);
+        let data = Value::map([
+            (
+                Value::kw("pages"),
+                Value::vector([Value::Uuid(Uuid::from_u128(1))]),
+            ),
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(Uuid::from_u128(1)),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+                        (Value::kw("name"), Value::str("Page 1")),
+                        (
+                            Value::kw("objects"),
+                            Value::map([(
+                                Value::Uuid(shape),
+                                Value::map([
+                                    (Value::kw("id"), Value::Uuid(shape)),
+                                    (Value::kw("type"), Value::kw("frame")),
+                                    (Value::kw("name"), Value::Integer(3)),
+                                    (Value::kw("shapes"), Value::vector([Value::str("nope")])),
+                                    (Value::kw("fills"), Value::vector([Value::Integer(1)])),
+                                    (
+                                        Value::kw("selrect"),
+                                        Value::map([(Value::kw("x"), Value::str("wide"))]),
+                                    ),
+                                    (
+                                        Value::kw("points"),
+                                        Value::vector([Value::map([(
+                                            Value::kw("y"),
+                                            Value::str("tall"),
+                                        )])]),
+                                    ),
+                                ]),
+                            )]),
+                        ),
+                    ]),
+                )]),
+            ),
+        ]);
+        let errors = validate_file_data(&data);
+        assert!(errors
+            .iter()
+            .any(|error| error.contains(":name is not a string")));
+        assert!(errors.iter().any(|error| error.contains("non-uuid entry")));
+        assert!(errors.iter().any(|error| error.contains("non-map entry")));
+        assert!(errors.iter().any(|error| error.contains(":selrect :x")));
+        assert!(errors.iter().any(|error| error.contains(":points :y")));
+    }
+
+    #[test]
+    fn a_shape_without_a_type_is_reported() {
+        let shape = Uuid::from_u128(2);
+        let mut data = valid_file();
+        let objects = Value::map([(
+            Value::Uuid(shape),
+            Value::map([(Value::kw("id"), Value::Uuid(shape))]),
+        )]);
+        let pages = Value::map([(
+            Value::Uuid(Uuid::from_u128(1)),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(1))),
+                (Value::kw("name"), Value::str("Page 1")),
+                (Value::kw("objects"), objects),
+            ]),
+        )]);
+        set_key(&mut data, "pages-index", pages);
+        let errors = validate_file_data(&data);
+        assert!(errors.iter().any(|error| error.contains("no :type")));
     }
 
     #[test]
