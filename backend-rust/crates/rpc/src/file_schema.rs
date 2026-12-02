@@ -363,6 +363,10 @@ fn check_shape_specific(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>
             for key in ["hide-fill-on-export", "show-content", "use-for-thumbnail"] {
                 check_bool(&label, shape, key, errors);
             }
+            check_uuid(&label, shape, "variant-id", errors);
+            check_optional_string(shape, "variant-name", &label, errors);
+            check_optional_string(shape, "variant-error", &label, errors);
+            check_optional_bool(&label, shape, "is-variant-container", errors);
         }
         Some("rect" | "circle") => check_radii(id, shape, errors),
         Some("image") => check_image_metadata(id, shape, errors),
@@ -4191,6 +4195,32 @@ mod tests {
                     "{kind}: {errors:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn frame_variant_fields_are_checked() {
+        let shape = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(2))),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("shapes"), Value::vector([])),
+            (Value::kw("variant-id"), Value::str("nope")),
+            (Value::kw("variant-name"), Value::Integer(1)),
+            (Value::kw("variant-error"), Value::Integer(2)),
+            (Value::kw("is-variant-container"), Value::str("yes")),
+        ]);
+        let errors = validate_file_data(&file_with_shape(shape));
+        let dump = format!("{errors:?}");
+        for needle in [
+            ":variant-id is not a uuid",
+            ":variant-name is not a string",
+            ":variant-error is not a string",
+            ":is-variant-container is not a boolean",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {dump}"
+            );
         }
     }
 

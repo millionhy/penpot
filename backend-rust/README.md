@@ -1151,6 +1151,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M267 已有：typography 附加字段。每条排版的 `modified-at` 必须是
   instant，`plugin-data` 按 keyword 插件 id 与 string→string 条目
   校验。
+- M268 已有：frame variant 字段。`variant-id` 必须是 uuid，
+  `variant-name`/`variant-error` 必须是字符串，
+  `is-variant-container` 必须是布尔。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
