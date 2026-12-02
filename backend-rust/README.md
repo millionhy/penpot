@@ -866,6 +866,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   component-id/file 并迭代到稳定，`0022` 先归一 component-root false
   再重跑两者。`file_migrations` 99 条测试通过；rpc 全量、fmt 与
   clippy 通过。已实现 84/86 条迁移，剩 2 条（`0009`、`0010`）。
+- M212–M213 已有：最后两条文件迁移。`0010-fix-swap-slots-pointing-
+  non-existent-shapes` 沿实例头与同文件组件引用链解析 swap-slot，
+  失败时删除；`0009-add-partial-text-touched-flags` 只处理带
+  `shape-ref` 的文本复制件，按文本、属性和结构差异补 touched。
+  `file_migrations` 102 条测试通过；rpc 全量、fmt 与 clippy 通过。
+  已实现 86/86 条迁移。已知偏差：`0010` 的外部库引用仍按未解析处理。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

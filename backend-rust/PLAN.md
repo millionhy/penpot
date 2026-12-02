@@ -1974,7 +1974,13 @@ fmt 与 clippy 通过。已实现 81/86 条迁移，剩 5 条。M211 把引用�
 subcopy head 补 near-match swap-slot，`0020` 回写 component-id/file
 并迭代到稳定，`0022` 先归一 component-root false 再重跑两者。
 `file_migrations` 99 条测试通过；rpc 全量、fmt 与 clippy 通过。
-已实现 84/86 条迁移，剩 2 条（`0009`、`0010`）。
+已实现 84/86 条迁移，剩 2 条（`0009`、`0010`）。M212–M213 收口：
+`0010-fix-swap-slots-pointing-non-existent-shapes` 沿实例头与组件
+引用链解析 swap-slot，失败时删除；`0009-add-partial-text-touched-flags`
+只处理带 `shape-ref` 的文本复制件，按文本、属性和结构差异补 touched。
+`file_migrations` 102 条测试通过；rpc 全量、fmt 与 clippy 通过。
+已实现 86/86 条迁移。已知偏差：`0010` 仍只解析本文件引用，外部库
+引用按未解析处理。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

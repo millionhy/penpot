@@ -1,9 +1,8 @@
 //! `app.common.files.migrations` (M191).
 //!
 //! The Clojure namespace mixes four navigation rules and 86 data
-//! transformations. This module keeps the navigation rules and the first
-//! batch of transforms; the rest of `migrate-data` stays unimplemented and
-//! fails closed with `internal/migration-not-implemented`.
+//! transformations. This module ports every registered transform and fails
+//! closed with `internal/migration-not-implemented` for unknown ids.
 //!
 //! * `need_migration?` is true for a missing version, a version other than
 //!   the current one, or any available migration the file has not recorded.
@@ -88,6 +87,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "0006-fix-old-texts-fills",
     "0008-fix-library-colors-v4",
     "0009-clean-library-colors",
+    "0009-add-partial-text-touched-flags",
+    "0010-fix-swap-slots-pointing-non-existent-shapes",
     "0011-fix-invalid-text-touched-flags",
     "0012-fix-position-data",
     "0013-fix-component-path",
@@ -163,10 +164,8 @@ pub fn need_migration(version: Option<i64>, migrations: &[String]) -> bool {
 ///
 /// # Errors
 ///
-/// Returns `internal/migration-not-implemented` for a pending id whose
-/// transform has not landed. Normal files record every migration, so this
-/// only fires for a legacy file that would otherwise be silently reported as
-/// migrated.
+/// Returns `internal/migration-not-implemented` for an unknown id. This keeps
+/// future migration rows from being silently reported as applied.
 pub fn migrate_file(
     declared_version: Option<i64>,
     migrations: &[String],
@@ -350,6 +349,14 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }
         "0009-clean-library-colors" => {
             clean_library_colors(data);
+            Ok(())
+        }
+        "0009-add-partial-text-touched-flags" => {
+            add_partial_text_touched_flags(data)?;
+            Ok(())
+        }
+        "0010-fix-swap-slots-pointing-non-existent-shapes" => {
+            fix_swap_slots_pointing_non_existent_shapes(data)?;
             Ok(())
         }
         "0002-normalize-bool-content-v2" => {
@@ -1419,6 +1426,180 @@ fn add_touched_group(touched: &Value, group: &str) -> Value {
             Value::Set(out)
         }
         other => other.clone(),
+    }
+}
+
+const TEXT_NODE_ATTRS: [&str; 17] = [
+    "typography-ref-id",
+    "typography-ref-file",
+    "font-id",
+    "font-family",
+    "font-variant-id",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "line-height",
+    "letter-spacing",
+    "text-decoration",
+    "text-transform",
+    "fill-color",
+    "fill-opacity",
+    "fill-color-ref-id",
+    "fill-color-ref-file",
+    "fill-color-gradient",
+];
+
+/// 0009: copied text shapes may have diverged before partial text touched
+/// groups existed. Add the groups that explain the current difference.
+fn add_partial_text_touched_flags(data: &mut Value) -> Result<(), Cause> {
+    let snapshot = data.clone();
+    let file_id = data.get_kw("id").and_then(Value::as_uuid);
+    update_pages(data, |page| {
+        update_objects(page, |shape| {
+            if shape.get_kw("type").and_then(Value::as_keyword) != Some("text")
+                || shape.get_kw("shape-ref").is_none_or(Value::is_nil)
+            {
+                return Ok(shape.clone());
+            }
+            let Some((ref_shape, _)) = find_ref_shape(&snapshot, file_id, page, shape, true, false)
+            else {
+                return Ok(shape.clone());
+            };
+            let content = shape.get_kw("content").cloned().unwrap_or(Value::Nil);
+            let ref_content = ref_shape.get_kw("content").cloned().unwrap_or(Value::Nil);
+            let groups = text_diff_type(&content, &ref_content);
+            if groups.is_empty() {
+                return Ok(shape.clone());
+            }
+            let touched = shape.get_kw("touched").cloned().unwrap_or(Value::Nil);
+            let touched = groups
+                .iter()
+                .fold(touched, |touched, group| add_touched_group(&touched, group));
+            let mut out = shape.clone();
+            set_key(&mut out, "touched", touched);
+            Ok(out)
+        })
+    })
+}
+
+fn text_diff_type(a: &Value, b: &Value) -> std::collections::BTreeSet<&'static str> {
+    let mut out = std::collections::BTreeSet::new();
+    compare_text_content(a, b, &mut out);
+    out
+}
+
+fn compare_text_content(a: &Value, b: &Value, out: &mut std::collections::BTreeSet<&'static str>) {
+    if a == b {
+        return;
+    }
+    let (Some(a), Some(b)) = (a.as_map(), b.as_map()) else {
+        out.insert("text-content-structure");
+        return;
+    };
+    let mut keys = std::collections::BTreeSet::new();
+    for key in a.keys().chain(b.keys()) {
+        if let Some(name) = key.as_keyword() {
+            if name != "key" {
+                keys.insert(name.to_owned());
+            }
+        }
+    }
+    for key in keys {
+        let before = a.get_kw(&key);
+        let after = b.get_kw(&key);
+        match key.as_str() {
+            "children" => {
+                let left = before.and_then(Value::items).unwrap_or_default();
+                let right = after.and_then(Value::items).unwrap_or_default();
+                if left.len() == right.len() {
+                    for (left, right) in left.iter().zip(right.iter()) {
+                        compare_text_content(left, right, out);
+                    }
+                } else {
+                    out.insert("text-content-structure");
+                }
+            }
+            "text" => {
+                if before != after {
+                    out.insert("text-content-text");
+                }
+            }
+            _ => {
+                if compare_text_attr(&key, before, after) {
+                    out.insert("text-content-attribute");
+                }
+            }
+        }
+    }
+}
+
+enum NormalizedTextAttr {
+    Scalar(String),
+    Other(Value),
+}
+
+fn compare_text_attr(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    if !TEXT_NODE_ATTRS.contains(&key) {
+        return false;
+    }
+    let default = default_text_attr(key);
+    match (
+        normalize_text_attr(a, default),
+        normalize_text_attr(b, default),
+    ) {
+        (None, None) => false,
+        (Some(NormalizedTextAttr::Scalar(a)), Some(NormalizedTextAttr::Scalar(b))) => {
+            if a == b {
+                return false;
+            }
+            match (a.parse::<f64>(), b.parse::<f64>()) {
+                (Ok(a), Ok(b)) => (a - b).abs() > 0.001,
+                _ => true,
+            }
+        }
+        (Some(NormalizedTextAttr::Other(a)), Some(NormalizedTextAttr::Other(b))) => a != b,
+        _ => true,
+    }
+}
+
+fn normalize_text_attr(value: Option<&Value>, default: Option<&str>) -> Option<NormalizedTextAttr> {
+    let value = value?;
+    match value {
+        Value::Nil => None,
+        Value::Str(text) => normalize_text_scalar(text.clone(), default),
+        Value::Integer(number) => normalize_text_scalar(number.to_string(), default),
+        Value::Double(number) => normalize_text_scalar(number.to_string(), default),
+        Value::BigInteger(number) | Value::BigDecimal(number) => {
+            normalize_text_scalar(number.clone(), default)
+        }
+        Value::List(items) | Value::Array(items) if items.is_empty() => None,
+        Value::Set(items) | Value::OrderedSet(items) if items.is_empty() => None,
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) if map.is_empty() => None,
+        other => Some(NormalizedTextAttr::Other(other.clone())),
+    }
+}
+
+fn normalize_text_scalar(text: String, default: Option<&str>) -> Option<NormalizedTextAttr> {
+    if text.is_empty() || Some(text.as_str()) == default {
+        None
+    } else {
+        Some(NormalizedTextAttr::Scalar(text))
+    }
+}
+
+fn default_text_attr(key: &str) -> Option<&'static str> {
+    match key {
+        "font-id" | "font-family" => Some("sourcesanspro"),
+        "font-variant-id" => Some("regular"),
+        "font-size" => Some("14"),
+        "font-weight" => Some("400"),
+        "font-style" => Some("normal"),
+        "line-height" => Some("1.2"),
+        "letter-spacing" => Some("0"),
+        "text-transform" | "text-decoration" => Some("none"),
+        "text-align" => Some("left"),
+        "text-direction" => Some("ltr"),
+        _ => None,
     }
 }
 
@@ -4163,6 +4344,56 @@ fn find_descendant(objects: &Value, root: Uuid, target: Uuid) -> Option<Value> {
     find_descendant_at(objects, root, target, &mut visited)
 }
 
+fn find_descendant_where(
+    objects: &Value,
+    root: Uuid,
+    predicate: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let mut visited = std::collections::BTreeSet::new();
+    let parent = objects.get(&Value::Uuid(root))?;
+    for child in parent
+        .get_kw("shapes")
+        .and_then(Value::items)
+        .unwrap_or_default()
+    {
+        let Some(child_id) = child.as_uuid() else {
+            continue;
+        };
+        if let Some(found) = find_child_where(objects, child_id, &predicate, &mut visited) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_child_where(
+    objects: &Value,
+    id: Uuid,
+    predicate: &impl Fn(&Value) -> bool,
+    visited: &mut std::collections::BTreeSet<Uuid>,
+) -> Option<Value> {
+    if !visited.insert(id) {
+        return None;
+    }
+    let shape = objects.get(&Value::Uuid(id))?;
+    if predicate(shape) {
+        return Some(shape.clone());
+    }
+    for child in shape
+        .get_kw("shapes")
+        .and_then(Value::items)
+        .unwrap_or_default()
+    {
+        let Some(child_id) = child.as_uuid() else {
+            continue;
+        };
+        if let Some(found) = find_child_where(objects, child_id, predicate, visited) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn find_descendant_at(
     objects: &Value,
     current: Uuid,
@@ -4372,6 +4603,84 @@ fn set_swap_slot(shape: &Value, slot: Uuid) -> Value {
         _ => Value::Set(Set::from_iter([group])),
     };
     with_key(shape, "touched", updated)
+}
+
+/// 0010: a swap slot that no longer resolves through the component reference
+/// chain would prevent the copy from syncing, so drop it.
+fn fix_swap_slots_pointing_non_existent_shapes(data: &mut Value) -> Result<(), Cause> {
+    let snapshot = data.clone();
+    let file_id = data.get_kw("id").and_then(Value::as_uuid);
+    update_pages(data, |page| {
+        update_objects(page, |shape| {
+            if swap_slot_of(shape).is_none() {
+                return Ok(shape.clone());
+            }
+            if find_ref_id_for_swapped(&snapshot, file_id, page, shape).is_some() {
+                Ok(shape.clone())
+            } else {
+                Ok(remove_swap_slot(shape))
+            }
+        })
+    })
+}
+
+fn find_ref_id_for_swapped(
+    file: &Value,
+    file_id: Option<Uuid>,
+    container: &Value,
+    shape: &Value,
+) -> Option<Uuid> {
+    let swap_slot = swap_slot_of(shape)?;
+    let objects = container.get_kw("objects")?;
+    let parent_id = shape.get_kw("parent-id").and_then(Value::as_uuid)?;
+    let parent = objects.get(&Value::Uuid(parent_id))?;
+    let parent_head = head_shape(objects, parent)?;
+    let (parent_ref, ref_objects) =
+        find_ref_shape(file, file_id, container, parent_head, true, false)?;
+    let ref_container = Value::map([(Value::kw("objects"), ref_objects)]);
+    find_next_related_swap_shape_id(
+        file,
+        file_id,
+        &ref_container,
+        &parent_ref,
+        swap_slot,
+        &mut std::collections::BTreeSet::new(),
+    )
+}
+
+fn find_next_related_swap_shape_id(
+    file: &Value,
+    file_id: Option<Uuid>,
+    container: &Value,
+    parent: &Value,
+    swap_slot: Uuid,
+    visited: &mut std::collections::BTreeSet<Uuid>,
+) -> Option<Uuid> {
+    let parent_id = parent.get_kw("id").and_then(Value::as_uuid)?;
+    if !visited.insert(parent_id) {
+        return None;
+    }
+    let objects = container.get_kw("objects")?;
+    if let Some(found) = find_descendant_where(objects, parent_id, |shape| {
+        shape.get_kw("id").and_then(Value::as_uuid) == Some(swap_slot)
+    }) {
+        return found.get_kw("id").and_then(Value::as_uuid);
+    }
+
+    let (parent_ref, ref_objects) = find_ref_shape(file, file_id, container, parent, true, false)?;
+    let ref_container = Value::map([(Value::kw("objects"), ref_objects)]);
+    let next_id = find_next_related_swap_shape_id(
+        file,
+        file_id,
+        &ref_container,
+        &parent_ref,
+        swap_slot,
+        visited,
+    )?;
+    find_descendant_where(objects, parent_id, |shape| {
+        shape.get_kw("shape-ref").and_then(Value::as_uuid) == Some(next_id)
+    })
+    .and_then(|shape| shape.get_kw("id").and_then(Value::as_uuid))
 }
 
 /// 0020 and 0022: keep subcopy heads pointing at the component of their ref
@@ -5642,6 +5951,7 @@ mod tests {
             .filter(|name| IMPLEMENTED.contains(name))
             .collect();
         assert_eq!(expected, IMPLEMENTED);
+        assert_eq!(IMPLEMENTED.len(), AVAILABLE_MIGRATIONS.len());
     }
 
     #[test]
@@ -6383,20 +6693,10 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_migrations_fail_closed() {
-        let missing = AVAILABLE_MIGRATIONS
-            .iter()
-            .copied()
-            .find(|name| !IMPLEMENTED.contains(name))
-            .expect("at least one migration stays unimplemented in this batch");
+    fn unknown_migrations_fail_closed() {
         let mut data = page_with(Map::new());
-        let error = migrate_file(
-            Some(FILE_VERSION),
-            &all_but(missing),
-            Uuid::nil(),
-            &mut data,
-        )
-        .expect_err("a pending migration must fail closed");
+        let error = apply_one(&mut data, "future-migration")
+            .expect_err("an unknown migration must fail closed");
         let Cause::Error(payload) = error else {
             panic!("expected an ex-data error")
         };
@@ -6464,16 +6764,22 @@ mod tests {
     }
 
     #[test]
-    fn missing_prior_rows_seed_the_legacy_set() {
+    fn missing_prior_rows_seed_the_legacy_set_and_run_the_rest() {
         let mut data = single_shape(Value::map([(Value::kw("name"), Value::str("x"))]));
-        let error = migrate_file(Some(FILE_VERSION), &[], Uuid::nil(), &mut data)
-            .expect_err("the non-legacy transforms are not ported");
-        let Cause::Error(payload) = error else {
-            panic!("expected an ex-data error")
-        };
+        let outcome = migrate_file(Some(FILE_VERSION), &[], Uuid::nil(), &mut data)
+            .expect("migrate all non-legacy transforms");
+        let expected: Vec<String> = AVAILABLE_MIGRATIONS
+            .iter()
+            .filter(|name| !name.starts_with("legacy-"))
+            .map(|name| (*name).to_owned())
+            .collect();
+        assert_eq!(outcome.applied, expected);
         assert_eq!(
-            payload.data.get_kw("code").and_then(Value::as_keyword),
-            Some("migration-not-implemented")
+            outcome.migrations,
+            AVAILABLE_MIGRATIONS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -10299,6 +10605,365 @@ mod tests {
         assert_eq!(swap_slot_of(child), None);
         let other = objects.get(&Value::Uuid(copy_other)).expect("other");
         assert_eq!(swap_slot_of(other), Some(other_slot));
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the fixture builds the main component page and three copies"
+    )]
+    fn swap_slot_repair_fixture() -> (Value, Uuid, Uuid, Uuid, Uuid) {
+        let file_id = Uuid::from_u128(700);
+        let main_page = Uuid::from_u128(701);
+        let main_root = Uuid::from_u128(702);
+        let main_child = Uuid::from_u128(703);
+        let component_id = Uuid::from_u128(704);
+        let file_page = Uuid::from_u128(705);
+        let copy_root = Uuid::from_u128(706);
+        let valid_copy = Uuid::from_u128(707);
+        let invalid_copy = Uuid::from_u128(708);
+        let plain_copy = Uuid::from_u128(709);
+        let invalid_slot = Uuid::from_u128(710);
+
+        let main_objects = object_map(vec![
+            (
+                main_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("main-instance"), Value::Bool(true)),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(main_child)]),
+                    ),
+                ]),
+            ),
+            (
+                main_child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(main_root)),
+                ]),
+            ),
+        ]);
+        let copy_objects = object_map(vec![
+            (
+                Uuid::nil(),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(copy_root)]),
+                    ),
+                ]),
+            ),
+            (
+                copy_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("component-root"), Value::Bool(true)),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("component-file"), Value::Uuid(file_id)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_root)),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![
+                            Value::Uuid(valid_copy),
+                            Value::Uuid(invalid_copy),
+                            Value::Uuid(plain_copy),
+                        ]),
+                    ),
+                ]),
+            ),
+            (
+                valid_copy,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(valid_copy)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_root)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_child)),
+                    (
+                        Value::kw("touched"),
+                        Value::Set(Set::from_iter([Value::kw(format!(
+                            "swap-slot-{main_child}"
+                        ))])),
+                    ),
+                ]),
+            ),
+            (
+                invalid_copy,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(invalid_copy)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_root)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_child)),
+                    (
+                        Value::kw("touched"),
+                        Value::Set(Set::from_iter([Value::kw(format!(
+                            "swap-slot-{invalid_slot}"
+                        ))])),
+                    ),
+                ]),
+            ),
+            (
+                plain_copy,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(plain_copy)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_root)),
+                ]),
+            ),
+        ]);
+        let data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([
+                    (
+                        Value::Uuid(main_page),
+                        Value::map([(Value::kw("objects"), Value::ObjectsMap(main_objects))]),
+                    ),
+                    (
+                        Value::Uuid(file_page),
+                        Value::map([(Value::kw("objects"), Value::ObjectsMap(copy_objects))]),
+                    ),
+                ]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(
+                    Value::Uuid(component_id),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(component_id)),
+                        (Value::kw("main-instance-page"), Value::Uuid(main_page)),
+                        (Value::kw("main-instance-id"), Value::Uuid(main_root)),
+                    ]),
+                )]),
+            ),
+        ]);
+        (data, file_page, valid_copy, invalid_copy, plain_copy)
+    }
+
+    #[test]
+    fn migration_0010_drops_only_unresolved_swap_slots() {
+        let (mut data, file_page, valid_copy, invalid_copy, plain_copy) =
+            swap_slot_repair_fixture();
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0010-fix-swap-slots-pointing-non-existent-shapes"),
+            Uuid::from_u128(700),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let valid = shape_in_data(&data, file_page, valid_copy);
+        assert_eq!(
+            swap_slot_of(valid),
+            Some(Uuid::from_u128(703)),
+            "a resolvable slot stays"
+        );
+        let invalid = shape_in_data(&data, file_page, invalid_copy);
+        assert_eq!(swap_slot_of(invalid), None);
+        let plain = shape_in_data(&data, file_page, plain_copy);
+        assert_eq!(swap_slot_of(plain), None);
+    }
+
+    fn text_content(text: &str, font_size: &str, leaves: usize) -> Value {
+        let children = (0..leaves)
+            .map(|index| {
+                Value::map([
+                    (Value::kw("text"), Value::str(format!("{text}-{index}"))),
+                    (Value::kw("font-size"), Value::str(font_size)),
+                ])
+            })
+            .collect();
+        Value::map([
+            (Value::kw("type"), Value::str("root")),
+            (
+                Value::kw("children"),
+                Value::List(vec![Value::map([
+                    (Value::kw("type"), Value::str("paragraph")),
+                    (Value::kw("children"), Value::List(children)),
+                ])]),
+            ),
+        ])
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the fixture builds the main component page and two copy shapes"
+    )]
+    fn text_copy_fixture(ref_content: Value, copy_content: Value) -> (Value, Uuid, Uuid, Uuid) {
+        let file_id = Uuid::from_u128(800);
+        let main_page = Uuid::from_u128(801);
+        let main_root = Uuid::from_u128(802);
+        let main_text = Uuid::from_u128(803);
+        let component_id = Uuid::from_u128(804);
+        let file_page = Uuid::from_u128(805);
+        let copy_root = Uuid::from_u128(806);
+        let copy_text = Uuid::from_u128(807);
+        let plain_text = Uuid::from_u128(808);
+
+        let main_objects = object_map(vec![
+            (
+                main_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("main-instance"), Value::Bool(true)),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(main_text)]),
+                    ),
+                ]),
+            ),
+            (
+                main_text,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_text)),
+                    (Value::kw("type"), Value::kw("text")),
+                    (Value::kw("parent-id"), Value::Uuid(main_root)),
+                    (Value::kw("content"), ref_content),
+                ]),
+            ),
+        ]);
+        let copy_objects = object_map(vec![
+            (
+                Uuid::nil(),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(copy_root)]),
+                    ),
+                ]),
+            ),
+            (
+                copy_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("component-root"), Value::Bool(true)),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("component-file"), Value::Uuid(file_id)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_root)),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(copy_text), Value::Uuid(plain_text)]),
+                    ),
+                ]),
+            ),
+            (
+                copy_text,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_text)),
+                    (Value::kw("type"), Value::kw("text")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_root)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_text)),
+                    (Value::kw("content"), copy_content.clone()),
+                ]),
+            ),
+            (
+                plain_text,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(plain_text)),
+                    (Value::kw("type"), Value::kw("text")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_root)),
+                    (Value::kw("content"), text_content("unlinked", "20", 1)),
+                ]),
+            ),
+        ]);
+        let data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([
+                    (
+                        Value::Uuid(main_page),
+                        Value::map([(Value::kw("objects"), Value::ObjectsMap(main_objects))]),
+                    ),
+                    (
+                        Value::Uuid(file_page),
+                        Value::map([(Value::kw("objects"), Value::ObjectsMap(copy_objects))]),
+                    ),
+                ]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(
+                    Value::Uuid(component_id),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(component_id)),
+                        (Value::kw("main-instance-page"), Value::Uuid(main_page)),
+                        (Value::kw("main-instance-id"), Value::Uuid(main_root)),
+                    ]),
+                )]),
+            ),
+        ]);
+        (data, file_page, copy_text, plain_text)
+    }
+
+    #[test]
+    fn migration_0009_adds_partial_text_touched_flags() {
+        let (mut data, file_page, copy_text, plain_text) = text_copy_fixture(
+            text_content("same", "15", 1),
+            text_content("changed", "20", 1),
+        );
+        let page = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(file_page)))
+            .expect("page");
+        let copy = shape_in_data(&data, file_page, copy_text);
+        let (ref_shape, _) =
+            find_ref_shape(&data, Some(Uuid::from_u128(800)), page, copy, true, false)
+                .expect("text reference");
+        assert!(!text_diff_type(
+            copy.get_kw("content").expect("content"),
+            ref_shape.get_kw("content").expect("ref content"),
+        )
+        .is_empty());
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0009-add-partial-text-touched-flags"),
+            Uuid::from_u128(800),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let copy = shape_in_data(&data, file_page, copy_text);
+        let touched = copy.get_kw("touched").expect("touched");
+        assert!(touched.items().is_some_and(|items| items
+            .iter()
+            .any(|item| item.as_keyword() == Some("text-content-text"))));
+        assert!(touched.items().is_some_and(|items| items
+            .iter()
+            .any(|item| item.as_keyword() == Some("text-content-attribute"))));
+        assert!(!touched.items().is_some_and(|items| items
+            .iter()
+            .any(|item| item.as_keyword() == Some("text-content-structure"))));
+        let plain = shape_in_data(&data, file_page, plain_text);
+        assert!(plain.get_kw("touched").is_none());
+    }
+
+    #[test]
+    fn text_diff_ignores_keys_defaults_and_small_numeric_drift() {
+        let reference = text_content("same", "15", 1);
+        let mut copy = text_content("same", "15.0005", 1);
+        if let Some(root) = copy.as_map() {
+            let mut root = root.clone();
+            root.insert(Value::kw("key"), Value::str("draft"));
+            copy = Value::Map(root);
+        }
+        assert!(text_diff_type(&reference, &copy).is_empty());
+        let structural = text_diff_type(
+            &text_content("same", "15", 1),
+            &text_content("same", "15", 2),
+        );
+        assert_eq!(
+            structural,
+            std::collections::BTreeSet::from(["text-content-structure"])
+        );
     }
 
     #[allow(
