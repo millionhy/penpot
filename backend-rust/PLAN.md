@@ -1959,6 +1959,10 @@ token 状态迁移：`legacy-57` 清理 nil 页面并规范 comment 位置；
 `0016` 从 position-data 恢复文本叶节点 fills；`0027` 从 legacy
 tokens-lib 生成 tagged tokens-status。`file_migrations` 90 条测试
 通过；rpc 全量、fmt 与 clippy 通过。已实现 78/86 条迁移，剩 8 条。
+M208 补 token 集 id 去重：`0014-fix-tokens-lib-duplicate-ids` 递归
+扫描 `:sets` 分组，保留首个 id，重复项换新 UUID，tagged 与 map 形态
+都原样保留。`file_migrations` 93 条测试通过；rpc 全量、fmt 与
+clippy 通过。已实现 79/86 条迁移，剩 7 条。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

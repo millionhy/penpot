@@ -848,6 +848,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `0027` 从 legacy tokens-lib 生成 tagged tokens-status。
   `file_migrations` 90 条测试通过；rpc 全量、fmt 与 clippy 通过。
   已实现 78/86 条迁移，剩 8 条。
+- M208 已有：token 集 id 去重。`0014-fix-tokens-lib-duplicate-ids`
+  递归扫描 `:sets`，保留首个 id，重复项换新 UUID，tagged token-set
+  与 map/list 形态原样保留。`file_migrations` 93 条测试通过；rpc
+  全量、fmt 与 clippy 通过。已实现 79/86 条迁移，剩 7 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

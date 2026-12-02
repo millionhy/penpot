@@ -90,6 +90,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "0012-fix-position-data",
     "0013-fix-component-path",
     "0013-clear-invalid-strokes-and-fills",
+    "0014-fix-tokens-lib-duplicate-ids",
     "0014-clear-components-nil-objects",
     "0015-fix-text-attrs-blank-strings",
     "0015-clean-shadow-color",
@@ -367,6 +368,12 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }
         "0013-clear-invalid-strokes-and-fills" => {
             update_containers(data, |shape| Ok(clear_invalid_paints(shape)))
+        }
+        "0014-fix-tokens-lib-duplicate-ids" => {
+            if let Some(tokens) = data.get_kw("tokens-lib").cloned() {
+                set_key(data, "tokens-lib", dedupe_token_set_ids(&tokens));
+            }
+            Ok(())
         }
         "0014-clear-components-nil-objects" => {
             let Some(components) = data.get_kw("components").cloned() else {
@@ -4187,6 +4194,144 @@ fn collect_token_set_ids(
         for item in items {
             collect_token_set_ids(Some(item), ids);
         }
+    }
+}
+
+/// 0014: `ctob/fix-duplicate-token-set-ids`; the first occurrence of an id
+/// wins and every later set with the same id gets a fresh one.
+fn dedupe_token_set_ids(tokens_lib: &Value) -> Value {
+    let Some(sets) = tokens_lib_sets(tokens_lib) else {
+        return tokens_lib.clone();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let updated = dedupe_set_node(&sets, &mut seen);
+    tokens_lib_with_sets(tokens_lib, updated)
+}
+
+fn tokens_lib_sets(tokens_lib: &Value) -> Option<Value> {
+    match tokens_lib {
+        Value::Tagged { rep, .. } => match &**rep {
+            Value::List(items) | Value::Array(items) => items.first().cloned(),
+            Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+                map.get_kw("sets").cloned()
+            }
+            _ => None,
+        },
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            map.get_kw("sets").cloned()
+        }
+        _ => None,
+    }
+}
+
+fn tokens_lib_with_sets(tokens_lib: &Value, sets: Value) -> Value {
+    match tokens_lib {
+        Value::Tagged { tag, rep } => match &**rep {
+            Value::List(items) => {
+                let mut items = items.clone();
+                if items.is_empty() {
+                    return tokens_lib.clone();
+                }
+                items[0] = sets;
+                Value::tagged(tag.clone(), Value::List(items))
+            }
+            Value::Array(items) => {
+                let mut items = items.clone();
+                if items.is_empty() {
+                    return tokens_lib.clone();
+                }
+                items[0] = sets;
+                Value::tagged(tag.clone(), Value::Array(items))
+            }
+            Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+                let mut map = map.clone();
+                map.insert(Value::kw("sets"), sets);
+                Value::tagged(tag.clone(), rebuild_like(rep, map))
+            }
+            _ => tokens_lib.clone(),
+        },
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            let mut map = map.clone();
+            map.insert(Value::kw("sets"), sets);
+            rebuild_like(tokens_lib, map)
+        }
+        _ => tokens_lib.clone(),
+    }
+}
+
+fn dedupe_set_node(value: &Value, seen: &mut std::collections::BTreeSet<Option<Uuid>>) -> Value {
+    if is_token_set_node(value) {
+        let id = token_set_attrs(value)
+            .and_then(|map| map.get_kw("id"))
+            .and_then(Value::as_uuid);
+        if seen.insert(id) {
+            return value.clone();
+        }
+        let mut fresh = Uuid::new_v4();
+        while seen.contains(&Some(fresh)) {
+            fresh = Uuid::new_v4();
+        }
+        seen.insert(Some(fresh));
+        return replace_token_set_id(value, fresh);
+    }
+    match value {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            let mut out = Map::new();
+            for (key, item) in map.iter() {
+                out.insert(key.clone(), dedupe_set_node(item, seen));
+            }
+            rebuild_like(value, out)
+        }
+        Value::Tagged { tag, rep } => {
+            let inner = dedupe_set_node(rep, seen);
+            Value::tagged(tag.clone(), inner)
+        }
+        _ => value.clone(),
+    }
+}
+
+fn is_token_set_node(value: &Value) -> bool {
+    token_set_attrs(value).is_some()
+}
+
+fn token_set_attrs(value: &Value) -> Option<&Map> {
+    let map = match value {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => map,
+        Value::Tagged { rep, .. } => match &**rep {
+            Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => map,
+            Value::List(items) | Value::Array(items) => match items.first() {
+                Some(Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map)) => map,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    map.get_kw("tokens").map(|_| map)
+}
+
+fn replace_token_set_id(value: &Value, id: Uuid) -> Value {
+    let mut out = value.clone();
+    if let Some(map) = token_set_attrs_mut(&mut out) {
+        map.insert(Value::kw("id"), Value::Uuid(id));
+    }
+    out
+}
+
+fn token_set_attrs_mut(value: &mut Value) -> Option<&mut Map> {
+    match value {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => Some(map),
+        Value::Tagged { rep, .. } => match &mut **rep {
+            Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => Some(map),
+            Value::List(items) | Value::Array(items) => match items.first_mut() {
+                Some(Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map)) => {
+                    Some(map)
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -9111,5 +9256,149 @@ mod tests {
             .and_then(Value::items)
             .expect("set ids");
         assert_eq!(set_ids, [&Value::Uuid(set_id)]);
+    }
+
+    fn token_set(name: &str, id: Uuid) -> Value {
+        Value::tagged(
+            "penpot/token-set/v2",
+            Value::List(vec![Value::map([
+                (Value::kw("id"), Value::Uuid(id)),
+                (Value::kw("name"), Value::str(name)),
+                (Value::kw("tokens"), Value::map([])),
+            ])]),
+        )
+    }
+
+    fn token_set_fields(value: &Value) -> &Map {
+        let Value::Tagged { rep, .. } = value else {
+            panic!("token set must stay tagged");
+        };
+        let Value::List(items) = &**rep else {
+            panic!("token set rep must stay a list");
+        };
+        items[0].as_map().expect("token set payload")
+    }
+
+    #[test]
+    fn migration_0014_renumbers_duplicate_token_set_ids() {
+        let shared = Uuid::from_u128(31);
+        let mut data = Value::map([(
+            Value::kw("tokens-lib"),
+            Value::tagged(
+                "penpot/tokens-lib/v1.4",
+                Value::List(vec![
+                    Value::map([(
+                        Value::str("G-Group"),
+                        Value::map([
+                            (Value::str("S-One"), token_set("one", shared)),
+                            (Value::str("S-Two"), token_set("two", shared)),
+                        ]),
+                    )]),
+                    Value::map([]),
+                    Value::Set(Set::new()),
+                ]),
+            ),
+        )]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0014-fix-tokens-lib-duplicate-ids"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let lib = data.get_kw("tokens-lib").expect("lib");
+        assert_eq!(lib.tag(), Some("penpot/tokens-lib/v1.4"));
+        let Value::Tagged { rep, .. } = lib else {
+            panic!("lib must stay tagged");
+        };
+        let Value::List(items) = &**rep else {
+            panic!("lib rep must stay a list");
+        };
+        let group = items[0].get(&Value::str("G-Group")).expect("group");
+        let one = group.get(&Value::str("S-One")).expect("one");
+        let two = group.get(&Value::str("S-Two")).expect("two");
+        assert_eq!(
+            token_set_fields(one).get_kw("id").and_then(Value::as_uuid),
+            Some(shared)
+        );
+        let fresh = token_set_fields(two)
+            .get_kw("id")
+            .and_then(Value::as_uuid)
+            .expect("fresh id");
+        assert_ne!(fresh, shared);
+        assert_eq!(
+            token_set_fields(two).get_kw("name").and_then(Value::as_str),
+            Some("two")
+        );
+    }
+
+    #[test]
+    fn migration_0014_keeps_unique_ids_in_map_shaped_libs() {
+        let first = Uuid::from_u128(51);
+        let second = Uuid::from_u128(52);
+        let mut data = Value::map([(
+            Value::kw("tokens-lib"),
+            Value::tagged(
+                "penpot/tokens-lib",
+                Value::map([
+                    (
+                        Value::kw("sets"),
+                        Value::map([
+                            (Value::str("S-One"), token_set("one", first)),
+                            (Value::str("S-Two"), token_set("two", second)),
+                        ]),
+                    ),
+                    (Value::kw("themes"), Value::map([])),
+                    (Value::kw("active-themes"), Value::Set(Set::new())),
+                ]),
+            ),
+        )]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0014-fix-tokens-lib-duplicate-ids"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let lib = data.get_kw("tokens-lib").expect("lib");
+        assert_eq!(lib.tag(), Some("penpot/tokens-lib"));
+        assert!(matches!(lib, Value::Tagged { rep, .. } if matches!(&**rep, Value::Map(_))));
+        let sets = lib.get_kw("sets").expect("sets");
+        let one = sets.get(&Value::str("S-One")).expect("one");
+        let two = sets.get(&Value::str("S-Two")).expect("two");
+        assert_eq!(
+            token_set_fields(one).get_kw("id").and_then(Value::as_uuid),
+            Some(first)
+        );
+        assert_eq!(
+            token_set_fields(two).get_kw("id").and_then(Value::as_uuid),
+            Some(second)
+        );
+    }
+
+    #[test]
+    fn migration_0014_tolerates_missing_or_empty_tokens_lib() {
+        let mut data = page_with(Map::new());
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0014-fix-tokens-lib-duplicate-ids"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate without a tokens lib");
+
+        let mut data = Value::map([(Value::kw("tokens-lib"), Value::map([]))]);
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("0014-fix-tokens-lib-duplicate-ids"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate without sets");
+        assert!(data.get_kw("tokens-lib").expect("lib").is_map());
     }
 }
