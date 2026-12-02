@@ -1068,6 +1068,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `tokens-status` 接受标签或普通 map，两个可选 ID 集合必须是 UUID
   集合。`file_schema` 35 条、rpc 全量 348 条、fmt 与 clippy 通过。
   已知偏差：token 叶子字段未逐层移植。
+- M245 已有：token-set 与 token 叶子。sets 组树按键为字符串、节点为
+  map 递归校验，深度上限 64；token set 要求 UUID `:id`、规范化
+  `:name`、可选 `:description`/`:modified-at` 与字符串键 `:tokens`；
+  token 要求 UUID `:id`、合法名、20 种类型之一与 `:value`。
+  `file_schema` 36 条、rpc 全量 349 条、fmt 与 clippy 通过。已知偏差：
+  token-theme 树仍停在 map 层。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

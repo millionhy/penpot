@@ -7,7 +7,7 @@
 //! with the future malli port.
 
 use errors::Cause;
-use transit::Value;
+use transit::{Map, Value};
 use uuid::Uuid;
 
 /// Validate the file data map and return one message per problem found.
@@ -1806,8 +1806,13 @@ fn check_tokens_lib(value: Option<&Value>, errors: &mut Vec<String>) {
         return;
     };
     match sets {
-        Some(sets) if sets.as_map().is_some() => {}
-        Some(_) => errors.push("tokens-lib :sets is not a map".to_owned()),
+        Some(sets) => {
+            if let Some(map) = sets.as_map() {
+                check_token_set_map(map, "tokens-lib :sets", 0, errors);
+            } else {
+                errors.push("tokens-lib :sets is not a map".to_owned());
+            }
+        }
         None => errors.push("tokens-lib has no :sets".to_owned()),
     }
     match themes {
@@ -1860,6 +1865,182 @@ fn check_tokens_status(value: Option<&Value>, errors: &mut Vec<String>) {
             }
         }
     }
+}
+
+const MAX_TOKEN_NESTING: usize = 64;
+
+const TOKEN_TYPES: &[&str] = &[
+    "boolean",
+    "border-radius",
+    "color",
+    "dimensions",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "letter-spacing",
+    "number",
+    "opacity",
+    "other",
+    "rotation",
+    "shadow",
+    "sizing",
+    "spacing",
+    "string",
+    "stroke-width",
+    "text-case",
+    "text-decoration",
+    "typography",
+];
+
+/// `ctob/schema:token-sets`: an ordered map of set names to either a token
+/// set or another group of sets.
+fn check_token_set_map(map: &Map, path: &str, depth: usize, errors: &mut Vec<String>) {
+    if depth > MAX_TOKEN_NESTING {
+        errors.push(format!("{path} is nested too deeply"));
+        return;
+    }
+    for (key, node) in map.iter() {
+        let Some(name) = key.as_str() else {
+            errors.push(format!("{path} has a non-string key"));
+            continue;
+        };
+        let node_path = format!("{path}/{name}");
+        let Some(node) = untag(node, &["penpot/token-set"], "token-set", errors) else {
+            continue;
+        };
+        let Some(node_map) = node.as_map() else {
+            errors.push(format!("{node_path} is not a map"));
+            continue;
+        };
+        // A token set carries keyword attributes; a group is keyed by name.
+        if node_map.keys().any(|key| matches!(key, Value::Keyword(_))) {
+            check_token_set(node_map, &node_path, errors);
+        } else {
+            check_token_set_map(node_map, &node_path, depth + 1, errors);
+        }
+    }
+}
+
+fn check_token_set(map: &Map, path: &str, errors: &mut Vec<String>) {
+    match map.get_kw("id") {
+        Some(id) if id.as_uuid().is_some() => {}
+        Some(_) => errors.push(format!("{path} :id is not a uuid")),
+        None => errors.push(format!("{path} has no :id")),
+    }
+    match map.get_kw("name") {
+        Some(name) => match name.as_str() {
+            Some(name) if normalized_set_name(name) => {}
+            Some(_) => errors.push(format!("{path} :name is not normalized")),
+            None => errors.push(format!("{path} :name is not a string")),
+        },
+        None => errors.push(format!("{path} has no :name")),
+    }
+    check_optional_string(map, "description", path, errors);
+    check_optional_instant(map, "modified-at", path, errors);
+    if let Some(tokens) = map.get_kw("tokens") {
+        let Some(tokens) = tokens.as_map() else {
+            errors.push(format!("{path} :tokens is not a map"));
+            return;
+        };
+        for (key, token) in tokens.iter() {
+            let Some(name) = key.as_str() else {
+                errors.push(format!("{path} :tokens has a non-string key"));
+                continue;
+            };
+            if !valid_token_name(name) {
+                errors.push(format!("{path} :tokens has an invalid name {name}"));
+                continue;
+            }
+            check_token(token, &format!("{path} :tokens/{name}"), errors);
+        }
+    }
+}
+
+/// `cto/schema:token-attrs`.
+fn check_token(value: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(value) = untag(value, &["penpot/token"], "token", errors) else {
+        return;
+    };
+    let Some(map) = value.as_map() else {
+        errors.push(format!("{path} is not a map"));
+        return;
+    };
+    match map.get_kw("id") {
+        Some(id) if id.as_uuid().is_some() => {}
+        Some(_) => errors.push(format!("{path} :id is not a uuid")),
+        None => errors.push(format!("{path} has no :id")),
+    }
+    match map.get_kw("name") {
+        Some(name) => match name.as_str() {
+            Some(name) if valid_token_name(name) => {}
+            Some(_) => errors.push(format!("{path} :name is not a valid token name")),
+            None => errors.push(format!("{path} :name is not a string")),
+        },
+        None => errors.push(format!("{path} has no :name")),
+    }
+    match map.get_kw("type") {
+        Some(kind) => match kind.as_keyword() {
+            Some(kind) if TOKEN_TYPES.contains(&kind) => {}
+            Some(_) => errors.push(format!("{path} :type is not a token type")),
+            None => errors.push(format!("{path} :type is not a keyword")),
+        },
+        None => errors.push(format!("{path} has no :type")),
+    }
+    if !map.iter().any(|(key, _)| key.as_keyword() == Some("value")) {
+        errors.push(format!("{path} has no :value"));
+    }
+    check_optional_string(map, "description", path, errors);
+    check_optional_instant(map, "modified-at", path, errors);
+}
+
+fn check_optional_string(map: &Map, key: &str, path: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && value.as_str().is_none() {
+            errors.push(format!("{path} :{key} is not a string"));
+        }
+    }
+}
+
+fn check_optional_instant(map: &Map, key: &str, path: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !matches!(
+            value,
+            Value::Instant(_) | Value::VerboseInstant(_) | Value::Nil
+        ) {
+            errors.push(format!("{path} :{key} is not an instant"));
+        }
+    }
+}
+
+fn untag<'a>(
+    value: &'a Value,
+    prefixes: &[&str],
+    what: &str,
+    errors: &mut Vec<String>,
+) -> Option<&'a Value> {
+    match value {
+        Value::Tagged { tag, rep } => {
+            if !prefixes.iter().any(|prefix| tag.starts_with(prefix)) {
+                errors.push(format!("{what} has an unexpected tag {tag}"));
+                return None;
+            }
+            match rep.items() {
+                Some(items) if items.len() == 1 => Some(items[0]),
+                _ => {
+                    errors.push(format!("{what} tag {tag} has an unexpected representation"));
+                    None
+                }
+            }
+        }
+        other => Some(other),
+    }
+}
+
+fn normalized_set_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part == part.trim())
 }
 
 fn unit_number(value: &Value) -> bool {
@@ -3475,5 +3656,85 @@ mod tests {
                 .any(|error| error.contains(":active-theme-ids has a non-uuid entry")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn token_sets_and_tokens_are_checked() {
+        fn library(set: Value) -> Value {
+            Value::map([
+                (
+                    Value::kw("sets"),
+                    Value::map([(
+                        Value::str("core"),
+                        Value::map([(Value::str("colors"), set)]),
+                    )]),
+                ),
+                (Value::kw("themes"), Value::map([])),
+                (
+                    Value::kw("active-themes"),
+                    Value::vector([Value::str("/theme")]),
+                ),
+            ])
+        }
+
+        let token = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x21))),
+            (Value::kw("name"), Value::str("color.primary")),
+            (Value::kw("type"), Value::kw("color")),
+            (Value::kw("value"), Value::str("#112233")),
+        ]);
+        let set = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x22))),
+            (Value::kw("name"), Value::str("core/colors")),
+            (
+                Value::kw("tokens"),
+                Value::map([(Value::str("color.primary"), token)]),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(&mut data, "tokens-lib", library(set));
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains("tokens-lib")),
+            "{errors:?}"
+        );
+
+        let bad_name = Value::map([
+            (Value::kw("id"), Value::str("nope")),
+            (Value::kw("name"), Value::str("color.primary")),
+            (Value::kw("type"), Value::kw("color")),
+            (Value::kw("value"), Value::str("#112233")),
+        ]);
+        let bad_token = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x23))),
+            (Value::kw("name"), Value::str("color.secondary")),
+            (Value::kw("type"), Value::kw("bogus")),
+        ]);
+        let bad_set = Value::map([
+            (Value::kw("id"), Value::str("nope")),
+            (Value::kw("name"), Value::str(" core / colors ")),
+            (
+                Value::kw("tokens"),
+                Value::map([
+                    (Value::str("bad name"), bad_name),
+                    (Value::str("color.secondary"), bad_token),
+                ]),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(&mut data, "tokens-lib", library(bad_set));
+        let errors = validate_file_data(&data);
+        for needle in [
+            ":id is not a uuid",
+            ":name is not normalized",
+            "invalid name bad name",
+            ":type is not a token type",
+            "has no :value",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
     }
 }

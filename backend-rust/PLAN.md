@@ -2204,6 +2204,15 @@ M244 补 tokens-lib 与 tokens-status 外层结构：`check_tokens_lib` 接受
 348 条、fmt 与 clippy 通过。已知偏差：token-set/token-theme/token
 叶子字段未逐层移植；无真实老文件语料。
 
+M245 补 token-set 与 token 叶子：`check_token_set_map` 递归遍历 sets
+组树（键为字符串、节点为 map、深度上限 64），带 keyword 属性的节点
+按 token set 校验；要求 UUID `:id`、规范化 `:name`、可选
+`:description`/`:modified-at`、`:tokens` 为字符串键 map。
+`check_token` 要求 UUID `:id`、合法 token 名、20 种类型之一与
+`:value`；`penpot/token-set`/`penpot/token` 标签先解包。`file_schema`
+36 条、rpc 全量 349 条、fmt 与 clippy 通过。已知偏差：token-theme
+树仍停在 map 层，有序 map 与重复 id 检查未移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
