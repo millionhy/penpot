@@ -281,6 +281,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         template_source,
         import_limits,
         quotes.clone(),
+        flags.contains("subscriptions"),
     );
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
 
@@ -1118,8 +1119,10 @@ fn register_file_list_commands(
     media_store: Arc<dyn FileMediaStore>,
     notifier: Arc<dyn rpc::notify::Notifier>,
     quotes: Option<Arc<QuoteChecker>>,
+    subscriptions: bool,
 ) {
     FileCommands::new(store, projects, config.tenant(), deletion_delay)
+        .with_subscriptions(subscriptions)
         .with_blob_store(blob_store)
         .with_media_store(media_store)
         .with_image_transport(Arc::new(ReqwestTransport::new(SsrfPolicy::from_config(
@@ -1218,6 +1221,7 @@ fn register_file_commands(
     templates: Arc<dyn TemplateSource>,
     import_limits: binfile::ArchiveLimits,
     quotes: Option<Arc<QuoteChecker>>,
+    subscriptions: bool,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()).with_file_data(
         Arc::clone(&blob_store),
@@ -1235,6 +1239,7 @@ fn register_file_commands(
         media_store,
         Arc::clone(&notifier),
         quotes.clone(),
+        subscriptions,
     );
     let update_store = update_file_store(
         database,

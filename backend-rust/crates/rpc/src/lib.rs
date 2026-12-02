@@ -55,6 +55,7 @@ pub mod file_migrations;
 pub mod file_schema;
 pub mod file_update;
 pub mod file_validation;
+pub mod logical_deletion;
 pub mod media;
 pub mod notify;
 pub mod params;

@@ -1230,6 +1230,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M291 已有：订阅保留期接入 delete-file。`rpc::logical_deletion` 集中
+  `TeamSubscription` 与 `deletion_delay_ms`（unlimited 30 天，
+  enterprise/nitrate 90 天，canceled/unpaid 回全局值），pg 的自动快照
+  改为复用；`FileStore::team_subscription` 默认 `None`，`PgFileStore` 按
+  团队 owner 的 props 查询，`FileCommands::with_subscriptions` 由 server
+  按 flag 打开。rpc lib 2 条 + files 2 条 + pg 10 条通过。已知偏差：
+  团队/项目/快照/字体删除仍用全局延迟；未跑 live PG。
 - M290 已有：rlimit 计数与路由。`rpc::rlimit::RateLimiter` 在进程内按
   `<limit 名>:<主体>` 计数，window 满窗拒绝、bucket 按时间补令牌；主体
   用 profile id，未登录回落到 `client-ip`。超限产生 `rate-limit` /

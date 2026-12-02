@@ -414,6 +414,16 @@ pub trait FileStore: Send + Sync {
         file_id: Uuid,
     ) -> Result<Option<RoleFlags>, Cause>;
 
+    /// `teams/get-team`'s owner-derived `:subscription`, used by
+    /// `ldel/get-deletion-delay`. The default keeps fakes simple: no plan
+    /// information means the global `deletion-delay`.
+    async fn team_subscription(
+        &self,
+        _file_id: Uuid,
+    ) -> Result<Option<crate::logical_deletion::TeamSubscription>, Cause> {
+        Ok(None)
+    }
+
     /// The live rows for the requested ids. Missing ids are absent.
     async fn file_projects(&self, ids: &[Uuid]) -> Result<Vec<FileProjectRow>, Cause>;
 
@@ -671,6 +681,9 @@ pub struct FileCommands {
     pub queue: String,
     /// `deletion-delay` in milliseconds.
     pub deletion_delay_ms: i64,
+    /// Whether the `subscriptions` flag is on, which lets a paid plan pick a
+    /// longer `deletion-delay`.
+    subscriptions: bool,
     blob_store: Option<Arc<dyn FileBlobStore>>,
     media_store: Option<Arc<dyn FileMediaStore>>,
     /// Downloads the source of `create-file-media-object-from-url`.
@@ -699,6 +712,7 @@ impl FileCommands {
             projects,
             queue: format!("{tenant}:default"),
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
+            subscriptions: false,
             blob_store: None,
             media_store: None,
             image_transport: None,
@@ -718,6 +732,13 @@ impl FileCommands {
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: Arc<dyn FileBlobStore>) -> Self {
         self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// Let `teams/get-team`'s subscription pick a longer `deletion-delay`.
+    #[must_use]
+    pub fn with_subscriptions(mut self, subscriptions: bool) -> Self {
+        self.subscriptions = subscriptions;
         self
     }
 
@@ -816,6 +837,7 @@ impl FileCommands {
         let clock = Arc::clone(&self.clock);
         let queue = self.queue.clone();
         let deletion_delay_ms = self.deletion_delay_ms;
+        let subscriptions = self.subscriptions;
         let notifier = Arc::clone(&self.notifier);
         registry.register(
             Command::new("delete-file", move |ctx| {
@@ -825,6 +847,7 @@ impl FileCommands {
                     Arc::clone(&notifier),
                     queue.clone(),
                     deletion_delay_ms,
+                    subscriptions,
                     ctx,
                 )
             })
@@ -1311,6 +1334,7 @@ fn delete_file(
     notifier: Arc<dyn Notifier>,
     queue: String,
     deletion_delay_ms: i64,
+    subscriptions: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -1321,7 +1345,18 @@ fn delete_file(
             Some(_) | None => return Err(not_found()),
         }
         let now_ms = clock();
-        let deleted_at_ms = now_ms.saturating_add(deletion_delay_ms);
+        let delay_ms = if subscriptions {
+            match store.team_subscription(file_id).await? {
+                Some(subscription) => crate::logical_deletion::deletion_delay_ms(
+                    deletion_delay_ms,
+                    Some(&subscription),
+                ),
+                None => deletion_delay_ms,
+            }
+        } else {
+            deletion_delay_ms
+        };
+        let deleted_at_ms = now_ms.saturating_add(delay_ms);
         if !store
             .delete_file(file_id, deleted_at_ms, now_ms, &queue)
             .await?

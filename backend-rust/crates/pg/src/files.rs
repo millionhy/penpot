@@ -40,6 +40,22 @@ use crate::library::{self, AbsorbSource};
 use crate::task;
 
 /// `sql:file-permissions`, folded like `get-file-permissions`.
+/// `teams/get-team`'s owner-derived `:subscription` for a file's team.
+pub(crate) const SQL_FILE_SUBSCRIPTION: &str = "SELECT jsonb_build_object( \
+                'type', COALESCE(op.props->'~:subscription'->>'~:type', 'professional'), \
+                'status', CASE COALESCE(op.props->'~:subscription'->>'~:type', 'professional') \
+                            WHEN 'professional' THEN 'active' \
+                            ELSE COALESCE(op.props->'~:subscription'->>'~:status', 'incomplete') \
+                          END)::text AS subscription \
+          FROM file AS f \
+          JOIN project AS p ON (p.id = f.project_id) \
+          JOIN team_profile_rel AS tpr \
+            ON (tpr.team_id = p.team_id AND tpr.is_owner IS true) \
+          JOIN profile AS op ON (op.id = tpr.profile_id) \
+         WHERE f.id = $1 \
+           AND f.deleted_at IS NULL \
+         LIMIT 1";
+
 pub(crate) const SQL_FILE_PERMISSIONS: &str = "WITH perms AS ( \
         SELECT COALESCE(fpr.is_owner, false) AS is_owner, \
                COALESCE(fpr.is_admin, false) AS is_admin, \
@@ -617,6 +633,24 @@ impl FileStore for PgFileStore {
             is_admin: row.try_get("is_admin").map_err(db::map_sqlx)?,
             can_edit: row.try_get("can_edit").map_err(db::map_sqlx)?,
         }))
+    }
+
+    async fn team_subscription(
+        &self,
+        file_id: Uuid,
+    ) -> Result<Option<rpc::logical_deletion::TeamSubscription>, Cause> {
+        let row = sqlx::query(SQL_FILE_SUBSCRIPTION)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(row
+            .and_then(|row| {
+                row.try_get::<Option<String>, _>("subscription")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|raw| rpc::logical_deletion::TeamSubscription::parse(&raw)))
     }
 
     async fn file_projects(&self, ids: &[Uuid]) -> Result<Vec<FileProjectRow>, Cause> {

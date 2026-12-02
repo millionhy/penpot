@@ -38,6 +38,7 @@ use rpc::commands::snapshots::{
 use rpc::commands::update_file::UpdateFileCommands;
 use rpc::errors::Cause;
 use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore, ValidationMode};
+use rpc::logical_deletion::TeamSubscription;
 use rpc::notify::{NoopNotifier, Notifier};
 use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::webhook_events::WebhookEvents;
@@ -348,6 +349,8 @@ struct Files {
     /// Quote checker for `upload-file-media-object`, when the test wires one.
     media_quotes: Option<Arc<QuoteChecker>>,
     insert_from_session_ok: bool,
+    /// Owner-derived plan used by `delete-file` when subscriptions are on.
+    subscription: Option<TeamSubscription>,
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -665,6 +668,7 @@ impl Files {
             chunk_quotes: None,
             media_quotes: None,
             insert_from_session_ok: true,
+            subscription: None,
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -703,6 +707,10 @@ impl FileStore for Files {
         Ok((profile_id == PROFILE && !self.denied.contains(&file_id))
             .then_some(self.permissions)
             .flatten())
+    }
+
+    async fn team_subscription(&self, _file_id: Uuid) -> Result<Option<TeamSubscription>, Cause> {
+        Ok(self.subscription.clone())
     }
 
     async fn file_projects(&self, ids: &[Uuid]) -> Result<Vec<FileProjectRow>, Cause> {
@@ -1837,6 +1845,7 @@ fn app_full_with_audit(
     let snapshot_quota = files.snapshot_quota;
     let snapshot_quotes = files.snapshot_quotes.clone();
     let media_quotes = files.media_quotes.clone();
+    let subscriptions = files.subscription.is_some();
     let store = Arc::new(files);
     let file_store: Arc<dyn FileStore> = store.clone();
     let create_store: Arc<dyn FileCreateStore> = store.clone();
@@ -1857,6 +1866,7 @@ fn app_full_with_audit(
         Duration::from_millis((7 * DAY_MS) as u64),
     )
     .with_enabled_features(enabled_features.clone())
+    .with_subscriptions(subscriptions)
     .with_public_uri(public_uri)
     .with_media_max_file_size(media_max_file_size)
     .with_quotes(media_quotes)
@@ -2186,6 +2196,66 @@ async fn delete_file_publishes_file_deleted() {
     );
     assert_eq!(message.get_kw("file-id"), Some(&Value::Uuid(FILE_A)));
     assert_eq!(message.get_kw("profile-id"), Some(&Value::Uuid(PROFILE)));
+}
+
+#[tokio::test]
+async fn delete_file_uses_the_paid_plan_deletion_delay() {
+    let mut files = Files::editor();
+    files.subscription = Some(TeamSubscription {
+        kind: "unlimited".to_owned(),
+        status: "active".to_owned(),
+    });
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.calls(),
+        vec![Call::Delete {
+            file_id: FILE_A,
+            deleted_at_ms: NOW + 30 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn delete_file_keeps_the_global_delay_for_a_canceled_plan() {
+    let mut files = Files::editor();
+    files.subscription = Some(TeamSubscription {
+        kind: "enterprise".to_owned(),
+        status: "canceled".to_owned(),
+    });
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.calls(),
+        vec![Call::Delete {
+            file_id: FILE_A,
+            deleted_at_ms: NOW + 7 * DAY_MS,
+            now_ms: NOW,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
 }
 
 #[tokio::test]

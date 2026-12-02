@@ -187,40 +187,7 @@ pub struct AutoSnapshotSettings {
     pub deletion_delay_ms: i64,
 }
 
-/// The owner-derived subscription shape used for retention decisions.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TeamSubscription {
-    kind: String,
-    status: String,
-}
-
-impl TeamSubscription {
-    fn parse(raw: &str) -> Option<Self> {
-        let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-        Some(Self {
-            kind: value.get("type")?.as_str()?.to_owned(),
-            status: value.get("status")?.as_str()?.to_owned(),
-        })
-    }
-}
-
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// `ldel/get-deletion-delay`: paid plans keep snapshots longer.
-fn snapshot_deletion_delay_ms(global_ms: i64, subscription: Option<&TeamSubscription>) -> i64 {
-    let Some(subscription) = subscription else {
-        return global_ms;
-    };
-    let canceled = matches!(subscription.status.as_str(), "canceled" | "unpaid");
-    if canceled {
-        return global_ms;
-    }
-    match subscription.kind.as_str() {
-        "unlimited" => 30 * DAY_MS,
-        "enterprise" | "nitrate" => 90 * DAY_MS,
-        _ => global_ms,
-    }
-}
+use rpc::logical_deletion::{deletion_delay_ms as snapshot_deletion_delay_ms, TeamSubscription};
 
 /// The PostgreSQL `FileUpdateStore`.
 #[derive(Clone)]
@@ -914,6 +881,7 @@ fn internal(code: &str, hint: Option<&str>) -> Cause {
 mod tests {
     use super::*;
     use rpc::commands::file_create::{AVAILABLE_MIGRATIONS, FILE_VERSION};
+    use rpc::logical_deletion::DAY_MS;
 
     #[test]
     fn without_nils_drops_only_top_level_nil_keys() {
