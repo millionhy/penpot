@@ -127,7 +127,8 @@ async fn task_services(
         file_gc: Arc::new(
             PgFileGc::new(database.clone(), tenant.to_owned())
                 .with_offload(config.flags().contains("tiered-file-data-storage"))
-                .with_blob_reader(Arc::clone(&blobs) as Arc<dyn FileDataBlobReader>),
+                .with_blob_reader(Arc::clone(&blobs) as Arc<dyn FileDataBlobReader>)
+                .with_blob_store(Arc::clone(&blobs) as Arc<dyn FileDataBlobStore>),
         ),
         offload_file_data: Arc::new(PgFileDataOffload::new(
             database.clone(),

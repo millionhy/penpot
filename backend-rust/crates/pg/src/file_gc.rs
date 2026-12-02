@@ -11,7 +11,10 @@ use chrono::Utc;
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
-use worker::{task_queue, FileDataBlobReader, FileGcSchedulerTasks, FileGcTasks, ServiceError};
+use worker::{
+    task_queue, FileDataBlobReader, FileDataBlobStore, FileGcSchedulerTasks, FileGcTasks,
+    ServiceError,
+};
 
 use rpc::commands::media_refs::collect_used_media;
 
@@ -140,6 +143,16 @@ const SQL_WRITE_FILE_DATA: &str = "UPDATE file_data \
         SET data = $2, modified_at = now() \
       WHERE file_id = $1 AND id = $1";
 
+/// Point the `storage`-backed `file_data` row at a freshly written object,
+/// keeping the other metadata keys.
+const SQL_WRITE_STORAGE_FILE_DATA: &str = "UPDATE file_data \
+        SET backend = 'storage', \
+            data = NULL, \
+            metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), \
+                                 '{storage-ref-id}', to_jsonb($2::text), true), \
+            modified_at = now() \
+      WHERE file_id = $1 AND id = $1";
+
 /// One live pointer fragment of the file being cleaned.
 const SQL_FILE_FRAGMENT: &str = "SELECT COALESCE(backend, 'db') AS backend, \
         metadata->>'storage-ref-id' AS storage_ref_id, \
@@ -180,6 +193,7 @@ pub struct PgFileGc {
     tenant: String,
     offload: bool,
     blobs: Option<Arc<dyn FileDataBlobReader>>,
+    blob_store: Option<Arc<dyn FileDataBlobStore>>,
 }
 
 impl PgFileGc {
@@ -191,6 +205,7 @@ impl PgFileGc {
             tenant: tenant.into(),
             offload: false,
             blobs: None,
+            blob_store: None,
         }
     }
 
@@ -207,6 +222,14 @@ impl PgFileGc {
     #[must_use]
     pub fn with_blob_reader(mut self, blobs: Arc<dyn FileDataBlobReader>) -> Self {
         self.blobs = Some(blobs);
+        self
+    }
+
+    /// Write cleaned `storage`-backed data through this blob store. Without
+    /// it those files are pruned in memory only, as they were before M224.
+    #[must_use]
+    pub fn with_blob_store(mut self, store: Arc<dyn FileDataBlobStore>) -> Self {
+        self.blob_store = Some(store);
         self
     }
 }
@@ -265,10 +288,12 @@ impl FileGcTasks for PgFileGc {
         let cleaned = rpc::file_migrations::clean_file_data(&mut data);
         ensure_schema(&data)?;
 
-        let pruned = backend != "storage"
+        let writable = backend != "storage" || self.blob_store.is_some();
+        let pruned = writable
             && prune_deleted_components(&mut tx, self.blobs.as_ref(), file_id, &mut data).await?;
-        if (realized || cleaned || pruned) && backend != "storage" {
-            persist_file_data(&mut tx, file_id, &backend, &data).await?;
+        if realized || cleaned || pruned {
+            let store = self.blob_store.as_deref();
+            persist_cleaned_data(&mut tx, file_id, &backend, store, &data).await?;
         }
 
         let mut used_media = collect_used_media(&data);
@@ -456,6 +481,54 @@ async fn persist_file_data(
         .await
         .map_err(|error| ServiceError::new(error.to_string()))?;
     Ok(())
+}
+
+/// Write the cleaned data back to the backend that held it. A `storage`
+/// file without a writer keeps its in-memory-only result.
+async fn persist_cleaned_data(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    file_id: Uuid,
+    backend: &str,
+    store: Option<&dyn FileDataBlobStore>,
+    data: &Value,
+) -> Result<(), ServiceError> {
+    if backend == "storage" {
+        if let Some(store) = store {
+            persist_storage_file_data(tx, file_id, store, data).await?;
+        }
+    } else {
+        persist_file_data(tx, file_id, backend, data).await?;
+    }
+    Ok(())
+}
+
+/// Encode the cleaned data, store it as a new `file-data` object and point
+/// the existing row at it. The old object is left for the touched-object GC.
+async fn persist_storage_file_data(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    file_id: Uuid,
+    store: &dyn FileDataBlobStore,
+    data: &Value,
+) -> Result<(), ServiceError> {
+    let object_id = upload_storage_blob(store, file_id, data).await?;
+    sqlx::query(SQL_WRITE_STORAGE_FILE_DATA)
+        .bind(file_id)
+        .bind(object_id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    Ok(())
+}
+
+/// Encode one file-data value and hand it to the object store.
+async fn upload_storage_blob(
+    store: &dyn FileDataBlobStore,
+    file_id: Uuid,
+    data: &Value,
+) -> Result<Uuid, ServiceError> {
+    let encoded = fdata::encode(data, &fdata::Limits::default())
+        .map_err(|error| ServiceError::new(format!("file data could not be encoded: {error}")))?;
+    store.put(file_id, file_id, encoded).await
 }
 
 /// Resolve pointer pages before inspecting shapes, like `bfc/get-file` with
@@ -1103,6 +1176,42 @@ mod tests {
     struct FakeBlobs {
         content: Vec<u8>,
         reads: Mutex<Vec<Uuid>>,
+    }
+
+    #[derive(Default)]
+    struct FakeStore {
+        puts: Mutex<Vec<(Uuid, Uuid, Vec<u8>)>>,
+    }
+
+    #[async_trait]
+    impl FileDataBlobStore for FakeStore {
+        async fn put(
+            &self,
+            file_id: Uuid,
+            id: Uuid,
+            content: Vec<u8>,
+        ) -> Result<Uuid, ServiceError> {
+            self.puts.lock().expect("lock").push((file_id, id, content));
+            Ok(Uuid::from_u128(900))
+        }
+    }
+
+    #[tokio::test]
+    async fn storage_write_back_uploads_the_reencoded_file() {
+        let store = FakeStore::default();
+        let file_id = Uuid::from_u128(1);
+        let data = file_data();
+        let object_id = upload_storage_blob(&store, file_id, &data)
+            .await
+            .expect("upload");
+        assert_eq!(object_id, Uuid::from_u128(900));
+        let puts = store.puts.lock().expect("lock");
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].0, file_id);
+        assert_eq!(puts[0].1, file_id);
+        let decoded = fdata::decode(&puts[0].2, &fdata::Limits::default()).expect("decode");
+        let reencoded = fdata::encode(&decoded, &fdata::Limits::default()).expect("re-encode");
+        assert_eq!(reencoded, puts[0].2);
     }
 
     #[async_trait]

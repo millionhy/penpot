@@ -2050,6 +2050,13 @@ M223 补文件 schema 校验：`rpc::file_schema::validate_file_data` 检查
 `file-gc` 在 `clean-file` 后硬校验，失败回滚该文件。`file_schema`
 5 条、rpc `files` 151 条、pg 库 67 条、fmt 与 clippy 通过。已知偏差：
 完整 malli `schema:data` 未移植，只覆盖核心结构不变量。
+M224 补 `file-gc` 的 `storage` 写回：`PgFileGc` 增加
+`FileDataBlobStore` 写端，组件清理对 `storage` 文件同样执行；
+realize/clean/prune 有变化时重新编码为 v4 blob，写入新对象并把
+`file_data.metadata.storage-ref-id` 指向它，旧对象交给 touched-object
+GC。`server` 同时注入读端与写端，缺写端时维持内存视图。`file_gc`
+新增写回用例，pg 库 68 条、fmt 与 clippy 通过。已知偏差：无 live PG
+用例。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

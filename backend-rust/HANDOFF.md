@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.318 为 M223（文件 schema 校验）；§7.317 为 M222（file-gc clean-file 后置清洗）；§7.316 为 M221（通用审计中间件）；§7.315 为 M220（file-gc 指针页 realize） |
+| 最新记录 | §7.319 为 M224（file-gc storage 写回）；§7.318 为 M223（文件 schema 校验）；§7.317 为 M222（file-gc clean-file 后置清洗）；§7.316 为 M221（通用审计中间件） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M215 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -313,6 +313,7 @@
 
 | 阶段 B（M222） | **M222 ✅（2026-12-02）**：`file-gc` 后置清洗。`clean_file_data` 对每个图形做阴影颜色收敛、旧 `layout-flex-dir` 改名（含 `reverse-column`）与 `svg-attrs` React prop 转换，容器对象去 `nil` 键、顶层去 `nil` 值；`file-gc` 在指针页 realize 后调用，变化时随其他结果写回 `db`/`legacy-db`。`file_migrations` 108 条、pg 库 67 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.317。已知偏差：根图形几何重建仍只在迁移 `0003`、`storage` 后端不写回 |
 | 阶段 B（M223） | **M223 ✅（2026-12-02）**：文件 schema 校验。`validate_file_data` 检查容器键与 `:id`、页面 `:objects`、图形 id/parent/frame 与几何类型；`update-file` 按两组 schema flag 启用，`skip-validate` 跳过严格模式；`file-gc` 在 `clean-file` 后硬校验并回滚失败文件。`file_schema` 5 条、rpc `files` 151 条、pg 库 67 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.318。已知偏差：完整 malli `schema:data` 未移植 |
+| 阶段 B（M224） | **M224 ✅（2026-12-02）**：`file-gc` 的 `storage` 写回。`PgFileGc` 增加 `FileDataBlobStore` 写端，清理结果重编码后写入新对象并更新 `storage-ref-id`，旧对象交给 touched-object GC；`server` 注入读端与写端。`file_gc` 新增写回用例，pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.319。已知偏差：无 live PG 用例 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
