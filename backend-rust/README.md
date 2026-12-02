@@ -1128,6 +1128,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M258 已有：文本 fills 与 position-data。文本节点的 `fills` 逐项按
   fill schema 校验（标签带下标），position-data 的几何字段按安全数值
   校验。rpc lib 362 条通过。
+- M259 已有：库颜色附加字段。每个库颜色都校验 `modified-at` 为
+  instant、`plugin-data` 为插件数据 map。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

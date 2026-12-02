@@ -1979,6 +1979,9 @@ fn check_colors(colors: Option<&Value>, errors: &mut Vec<String>) {
         if let Some(image) = color.get_kw("image") {
             check_image(&format!("color {id} :image"), image, errors);
         }
+        let label = format!("color {id}");
+        check_optional_instant(color, "modified-at", &label, errors);
+        check_plugin_data(color.get_kw("plugin-data"), errors);
     }
 }
 
@@ -2664,6 +2667,8 @@ mod tests {
                 (Value::kw("color"), Value::str("#ff0000")),
                 (Value::kw("gradient"), Value::map([])),
                 (Value::kw("opacity"), Value::Double(2.0)),
+                (Value::kw("modified-at"), Value::str("yesterday")),
+                (Value::kw("plugin-data"), Value::str("nope")),
             ]),
         )]);
         set_key(&mut data, "colors", colors);
@@ -2672,6 +2677,12 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.contains("opacity is not between")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains(":modified-at is not an instant")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("plugin-data is not a map")));
     }
 
     #[test]

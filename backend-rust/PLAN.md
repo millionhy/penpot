@@ -2305,6 +2305,12 @@ position-data 的 x/y/width/height 改用 `safe_number`。新增
 `text_node_fills_are_validated`，rpc lib 362 条通过，fmt 与 clippy
 通过。已知偏差：`schema:fills` 向量上限未设。
 
+M259 补库颜色附加字段：`check_colors` 对每个库颜色调用
+`check_optional_instant` 与 `check_plugin_data`，与 typography、
+container 的口径一致。既有颜色用例增加非 instant `modified-at` 与
+非 map `plugin-data` 断言；rpc lib 362 条通过，fmt 与 clippy 通过。
+已知偏差：完整 malli `schema:data` 未逐项移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
