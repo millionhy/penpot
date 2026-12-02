@@ -496,10 +496,25 @@ fn create_team_with_invitations(
                 .check(QuoteTarget::TeamsPerProfile, &QuoteRequest::new(profile_id))
                 .await?;
         }
-        // Clojure's command transaction would roll the team back; checking the
-        // inviter first avoids leaving an orphan team here.
         let inviter = load_inviter(invitations.as_ref(), profile_id).await?;
         let now_ms = (clock)();
+        let pairs: Vec<InvitationPair> = emails
+            .into_iter()
+            .map(|email| InvitationPair { email, role })
+            .collect();
+        // Clojure's command transaction would roll the team back. A new team
+        // has no usage rows, so checking with a fresh id gives the same limits
+        // and counts, and a rejected batch cannot leave an orphan team.
+        if let Some(quotes) = quotes.as_ref() {
+            let incr = i64::try_from(pairs.len()).unwrap_or(i64::MAX);
+            let request = QuoteRequest::new(profile_id)
+                .with_team(Uuid::new_v4())
+                .with_incr(incr);
+            quotes
+                .check(QuoteTarget::InvitationsPerTeam, &request)
+                .await?;
+            quotes.check(QuoteTarget::ProfilesPerTeam, &request).await?;
+        }
         let created = teams
             .create_team(profile_id, &name, &features, false, now_ms)
             .await?;
@@ -507,20 +522,6 @@ fn create_team_with_invitations(
             id: created.id,
             name: created.name.clone(),
         };
-        let pairs: Vec<InvitationPair> = emails
-            .into_iter()
-            .map(|email| InvitationPair { email, role })
-            .collect();
-        if let Some(quotes) = quotes {
-            let incr = i64::try_from(pairs.len()).unwrap_or(i64::MAX);
-            let request = QuoteRequest::new(profile_id)
-                .with_team(created.id)
-                .with_incr(incr);
-            quotes
-                .check(QuoteTarget::InvitationsPerTeam, &request)
-                .await?;
-            quotes.check(QuoteTarget::ProfilesPerTeam, &request).await?;
-        }
         let pending = pending_invitations(invitations.as_ref(), created.id, pairs).await?;
         let batch = Batch::new(
             &token,

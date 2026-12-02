@@ -1199,6 +1199,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `media-storage-bytes-per-team`（`incr` 为原始字节数）；
   `FileStore::file_team_id` 提供团队。文件集成 155 条通过。15 个配额
   目标全部接线。
+- M283 已有：组织默认团队配额。`add-team-to-organization` 的
+  `initialize_user_in_organization` 在建默认团队前检查
+  `teams-per-profile`，拒绝时不建团队、不登记组织成员。nitrate 集成
+  119 条通过。
+- M284 已有：建团队邀请配额前置。`create-team-with-invitations` 先用
+  候选团队 id 检查 `invitations-per-team` 与 `profiles-per-team`，再写
+  团队，配额拒绝不再留下孤儿团队。邀请集成 33 条通过。已知偏差：检查
+  与写入仍非同一事务。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -1144,6 +1144,42 @@ async fn create_team_with_invitations_rejects_a_muted_inviter() {
     assert!(teams.calls().is_empty());
 }
 
+#[tokio::test]
+async fn create_team_with_invitations_checks_invitation_quota_before_writing() {
+    let store = Store::owner();
+    let teams = Arc::new(NewTeams::default());
+    let quotes = Arc::new(Quotes {
+        limits: BTreeMap::from([(QuoteTarget::InvitationsPerTeam, 1)]),
+        usage: BTreeMap::from([(QuoteTarget::InvitationsPerTeam, 1)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(
+        store.clone(),
+        Arc::clone(&teams),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request(&["one@example.com", "two@example.com"], "editor"),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("invitations-per-team")
+    );
+    assert!(teams.calls().is_empty());
+    assert!(store.calls().is_empty());
+}
+
 #[derive(Default)]
 struct AccessStore {
     requester: Option<AccessRequester>,
