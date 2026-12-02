@@ -157,6 +157,17 @@ pub fn validate_change(change: &Value) -> Vec<String> {
         "add-media" => check_media_change(map, "add-media", &mut errors),
         "mod-media" => check_media_change(map, "mod-media", &mut errors),
         "del-media" => check_required_uuid(map, "id", "del-media", &mut errors),
+        "add-component" => check_add_component(map, &mut errors),
+        "mod-component" => check_mod_component(map, &mut errors),
+        "del-component" => check_del_component(map, &mut errors),
+        "restore-component" => {
+            check_required_uuid(map, "id", "restore-component", &mut errors);
+            check_required_uuid(map, "page-id", "restore-component", &mut errors);
+        }
+        "purge-component" => check_required_uuid(map, "id", "purge-component", &mut errors),
+        "add-typography" => check_typography_change(map, "add-typography", &mut errors),
+        "mod-typography" => check_typography_change(map, "mod-typography", &mut errors),
+        "del-typography" => check_required_uuid(map, "id", "del-typography", &mut errors),
         _ => {}
     }
     errors
@@ -597,6 +608,95 @@ fn check_media_change(change: &Map, label: &str, errors: &mut Vec<String>) {
     check_optional_instant(media, "deleted-at", &label, errors);
 }
 
+fn check_add_component(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "add-component", errors);
+    check_required_string(change, "name", "add-component", errors);
+    check_required_string(change, "path", "add-component", errors);
+    check_required_uuid(change, "main-instance-id", "add-component", errors);
+    check_required_uuid(change, "main-instance-page", "add-component", errors);
+    check_optional_uuid(change, "variant-id", "add-component", errors);
+    check_variant_properties(change, "add-component", errors);
+}
+
+fn check_mod_component(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "mod-component", errors);
+    check_optional_string(change, "name", "mod-component", errors);
+    check_optional_string(change, "path", "mod-component", errors);
+    check_optional_uuid(change, "variant-id", "mod-component", errors);
+    check_variant_properties(change, "mod-component", errors);
+}
+
+fn check_variant_properties(change: &Map, label: &str, errors: &mut Vec<String>) {
+    let Some(value) = change.get_kw("variant-properties") else {
+        return;
+    };
+    let Some(items) = value.items() else {
+        errors.push(format!("{label} :variant-properties is not a vector"));
+        return;
+    };
+    for (index, item) in items.iter().enumerate() {
+        let property_label = format!("{label} :variant-properties[{index}]");
+        let Some(property) = item.as_map() else {
+            errors.push(format!("{property_label} is not a map"));
+            continue;
+        };
+        for key in ["name", "value"] {
+            match property.get_kw(key) {
+                Some(value)
+                    if value
+                        .as_str()
+                        .is_some_and(|text| text.chars().count() <= 60) => {}
+                Some(_) => errors.push(format!(
+                    "{property_label} :{key} is not a string of at most 60 chars"
+                )),
+                None => errors.push(format!("{property_label} has no :{key}")),
+            }
+        }
+    }
+}
+
+fn check_del_component(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "del-component", errors);
+    if let Some(value) = change.get_kw("delta") {
+        check_point_at(value, "del-component :delta", errors);
+    }
+    check_optional_bool(change, "skip-undelete?", "del-component", errors);
+}
+
+fn check_typography_change(change: &Map, label: &str, errors: &mut Vec<String>) {
+    let Some(value) = change.get_kw("typography") else {
+        errors.push(format!("{label} has no :typography"));
+        return;
+    };
+    let Some(typography) = value.as_map() else {
+        errors.push(format!("{label} :typography is not a map"));
+        return;
+    };
+    let label = format!("{label} :typography");
+    check_required_uuid(typography, "id", &label, errors);
+    for key in [
+        "name",
+        "font-id",
+        "font-family",
+        "font-variant-id",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "line-height",
+        "letter-spacing",
+        "text-transform",
+    ] {
+        check_required_string(typography, key, &label, errors);
+    }
+    check_optional_instant(typography, "modified-at", &label, errors);
+    check_optional_maybe_string(typography, "path", &label, errors);
+    if let Some(value) = typography.get_kw("plugin-data") {
+        if !value.is_nil() && value.as_map().is_none() {
+            errors.push(format!("{label} :plugin-data is not a map or nil"));
+        }
+    }
+}
+
 fn check_required_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
     match map.get_kw(key) {
         Some(value) if value.as_uuid().is_some() => {}
@@ -633,6 +733,14 @@ fn check_optional_string(map: &Map, key: &str, label: &str, errors: &mut Vec<Str
     if let Some(value) = map.get_kw(key) {
         if value.as_str().is_none() {
             errors.push(format!("{label} :{key} is not a string"));
+        }
+    }
+}
+
+fn check_optional_maybe_string(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && value.as_str().is_none() {
+            errors.push(format!("{label} :{key} is not a string or nil"));
         }
     }
 }
@@ -4690,6 +4798,299 @@ mod tests {
             (
                 Value::map([(kw("type"), kw("del-color"))]),
                 "del-color has no :id",
+            ),
+        ];
+
+        for (change, expected) in cases {
+            let errors = validate_change(&change);
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_change_accepts_the_component_and_typography_schemas() {
+        let typography = |name: &str| {
+            Value::map([
+                (kw("id"), Value::Uuid(TYPO)),
+                (kw("name"), Value::str(name)),
+                (kw("font-id"), Value::str("sourcesanspro")),
+                (kw("font-family"), Value::str("sourcesanspro")),
+                (kw("font-variant-id"), Value::str("regular")),
+                (kw("font-size"), Value::str("14")),
+                (kw("font-weight"), Value::str("400")),
+                (kw("font-style"), Value::str("normal")),
+                (kw("line-height"), Value::str("1.2")),
+                (kw("letter-spacing"), Value::str("0")),
+                (kw("text-transform"), Value::str("none")),
+            ])
+        };
+        let changes = [
+            Value::map([
+                (kw("type"), kw("add-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("name"), Value::str("Card")),
+                (kw("path"), Value::str("Cards")),
+                (kw("main-instance-id"), Value::Uuid(RECT)),
+                (kw("main-instance-page"), Value::Uuid(P1)),
+                (kw("variant-id"), Value::Uuid(OTHER)),
+            ]),
+            Value::map([
+                (kw("type"), kw("mod-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("name"), Value::str("Card")),
+                (
+                    kw("variant-properties"),
+                    Value::Array(vec![
+                        Value::map([
+                            (kw("name"), Value::str("Size")),
+                            (kw("value"), Value::str("Large")),
+                        ]),
+                        Value::map([
+                            (kw("name"), Value::str("Tone")),
+                            (kw("value"), Value::str("Dark")),
+                        ]),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("del-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (
+                    kw("delta"),
+                    Value::map([(kw("x"), Value::Integer(10)), (kw("y"), Value::Integer(-5))]),
+                ),
+                (kw("skip-undelete?"), Value::Bool(true)),
+            ]),
+            Value::map([
+                (kw("type"), kw("restore-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+                (kw("page-id"), Value::Uuid(P1)),
+            ]),
+            Value::map([
+                (kw("type"), kw("purge-component")),
+                (kw("id"), Value::Uuid(COMPONENT)),
+            ]),
+            Value::map([
+                (kw("type"), kw("add-typography")),
+                (kw("typography"), typography("Body")),
+            ]),
+            Value::map([
+                (kw("type"), kw("mod-typography")),
+                (
+                    kw("typography"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(TYPO)),
+                        (kw("name"), Value::str("Body")),
+                        (kw("font-id"), Value::str("sourcesanspro")),
+                        (kw("font-family"), Value::str("sourcesanspro")),
+                        (kw("font-variant-id"), Value::str("regular")),
+                        (kw("font-size"), Value::str("16")),
+                        (kw("font-weight"), Value::str("400")),
+                        (kw("font-style"), Value::str("normal")),
+                        (kw("line-height"), Value::str("1.2")),
+                        (kw("letter-spacing"), Value::str("0")),
+                        (kw("text-transform"), Value::str("none")),
+                        (kw("modified-at"), Value::Instant(0)),
+                        (kw("path"), Value::Nil),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("del-typography")),
+                (kw("id"), Value::Uuid(TYPO)),
+            ]),
+        ];
+
+        for change in changes {
+            assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of malformed change cases")]
+    fn validate_change_reports_malformed_component_and_typography_shapes() {
+        let long_name = "x".repeat(61);
+        let cases = [
+            (
+                Value::map([
+                    (kw("type"), kw("add-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                ]),
+                "add-component has no :name",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("name"), Value::str("Card")),
+                    (kw("path"), Value::str("Cards")),
+                    (kw("main-instance-id"), Value::Double(1.0)),
+                    (kw("main-instance-page"), Value::Uuid(P1)),
+                ]),
+                "add-component :main-instance-id is not a uuid",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("name"), Value::str("Card")),
+                    (kw("path"), Value::str("Cards")),
+                    (kw("main-instance-id"), Value::Uuid(RECT)),
+                    (kw("main-instance-page"), Value::Uuid(P1)),
+                    (kw("variant-properties"), Value::str("nope")),
+                ]),
+                "add-component :variant-properties is not a vector",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("name"), Value::str("Card")),
+                    (kw("path"), Value::str("Cards")),
+                    (kw("main-instance-id"), Value::Uuid(RECT)),
+                    (kw("main-instance-page"), Value::Uuid(P1)),
+                    (
+                        kw("variant-properties"),
+                        Value::Array(vec![Value::map([
+                            (kw("name"), Value::str(long_name)),
+                            (kw("value"), Value::str("Large")),
+                        ])]),
+                    ),
+                ]),
+                ":variant-properties[0] :name is not a string of at most 60 chars",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("name"), Value::str("Card")),
+                    (kw("path"), Value::str("Cards")),
+                    (kw("main-instance-id"), Value::Uuid(RECT)),
+                    (kw("main-instance-page"), Value::Uuid(P1)),
+                    (
+                        kw("variant-properties"),
+                        Value::Array(vec![Value::map([(kw("name"), Value::str("Size"))])]),
+                    ),
+                ]),
+                ":variant-properties[0] has no :value",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-component")),
+                    (kw("name"), Value::str("Card")),
+                ]),
+                "mod-component has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("name"), Value::Integer(1)),
+                ]),
+                "mod-component :name is not a string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("del-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("delta"), Value::str("nope")),
+                ]),
+                "del-component :delta is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("del-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                    (kw("skip-undelete?"), Value::str("yes")),
+                ]),
+                "del-component :skip-undelete? is not a boolean",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("restore-component")),
+                    (kw("id"), Value::Uuid(COMPONENT)),
+                ]),
+                "restore-component has no :page-id",
+            ),
+            (
+                Value::map([(kw("type"), kw("purge-component"))]),
+                "purge-component has no :id",
+            ),
+            (
+                Value::map([(kw("type"), kw("add-typography"))]),
+                "add-typography has no :typography",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-typography")),
+                    (kw("typography"), Value::str("nope")),
+                ]),
+                "add-typography :typography is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-typography")),
+                    (
+                        kw("typography"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(TYPO)),
+                            (kw("name"), Value::str("Body")),
+                        ]),
+                    ),
+                ]),
+                "add-typography :typography has no :font-size",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-typography")),
+                    (
+                        kw("typography"),
+                        Value::map([
+                            (kw("id"), Value::str("nope")),
+                            (kw("name"), Value::str("Body")),
+                            (kw("font-id"), Value::str("sourcesanspro")),
+                            (kw("font-family"), Value::str("sourcesanspro")),
+                            (kw("font-variant-id"), Value::str("regular")),
+                            (kw("font-size"), Value::str("14")),
+                            (kw("font-weight"), Value::str("400")),
+                            (kw("font-style"), Value::str("normal")),
+                            (kw("line-height"), Value::str("1.2")),
+                            (kw("letter-spacing"), Value::str("0")),
+                            (kw("text-transform"), Value::str("none")),
+                        ]),
+                    ),
+                ]),
+                "add-typography :typography :id is not a uuid",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-typography")),
+                    (
+                        kw("typography"),
+                        Value::map([
+                            (kw("id"), Value::Uuid(TYPO)),
+                            (kw("name"), Value::str("Body")),
+                            (kw("font-id"), Value::str("sourcesanspro")),
+                            (kw("font-family"), Value::str("sourcesanspro")),
+                            (kw("font-variant-id"), Value::str("regular")),
+                            (kw("font-size"), Value::str("14")),
+                            (kw("font-weight"), Value::str("400")),
+                            (kw("font-style"), Value::str("normal")),
+                            (kw("line-height"), Value::str("1.2")),
+                            (kw("letter-spacing"), Value::str("0")),
+                            (kw("text-transform"), Value::str("none")),
+                            (kw("modified-at"), Value::str("yesterday")),
+                        ]),
+                    ),
+                ]),
+                "mod-typography :typography :modified-at is not an instant",
+            ),
+            (
+                Value::map([(kw("type"), kw("del-typography"))]),
+                "del-typography has no :id",
             ),
         ];
 

@@ -2617,6 +2617,13 @@ mtype/media-id 与可选时间、布尔和 UUID 字段。新增合法表与 18 �
 分支；changes 71 条、rpc lib 405 条通过；fmt 与 clippy 通过。已知偏差：
 库颜色未做 closed-map 键白名单，尚未接 RPC 入口。
 
+M318 补组件与排版变更 schema：`changes::validate_change` 增加 add/mod/
+del/restore/purge-component 与 add/mod/del-typography。组件检查 id、名称、
+路径、主实例引用与 60 字符的 variant 属性；删除允许 point delta 与
+skip-undelete?；排版要求十个字体字符串与可空 path。新增合法表与 17 个
+错误分支；changes 73 条、rpc lib 405 条通过；fmt 与 clippy 通过。已知
+偏差：尚未接 RPC 入口。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
