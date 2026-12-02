@@ -2005,6 +2005,10 @@ M217 补迁移侧外部库引用：`migrate_file_with_libraries` 把解码后的
 的 `update-file` 同时把库交给迁移与校验。`file_migrations` 104 条、
 pg 单测 59 条、rpc 全量 303 条、fmt 与 clippy 通过。已知偏差：
 `0009`/`0019`/`0020`/`0022`/`legacy-47` 仍只解析本文件引用。
+M218 把其余迁移接到库解析：`0009` 的文本比对、`0019` 的近邻交换槽、
+`0020`/`0022` 的组件 id 同步都改走 `find_ref_shape_in`，`legacy-47`
+保持参考实现的克隆兼容写法。`file_migrations` 106 条、pg 单测 59 条、
+rpc 全量、fmt 与 clippy 通过。已知偏差：`legacy-47` 只看本文件。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

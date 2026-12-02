@@ -897,6 +897,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `pg` 的 `update-file` 同时把库交给迁移与校验。`file_migrations`
   104 条、pg 单测 59 条、rpc 全量 303 条、fmt 与 clippy 通过。
   已知偏差：`0009`/`0019`/`0020`/`0022`/`legacy-47` 仍只解析本文件。
+- M218 已有：其余迁移的库解析。`0009` 的文本比对、`0019` 的
+  近邻交换槽、`0020`/`0022` 的组件 id 同步都改走 `find_ref_shape_in`，
+  可从库文件取参照图形；`legacy-47` 保持参考实现的克隆兼容写法。
+  `file_migrations` 106 条、pg 单测 59 条、rpc 全量、fmt 与 clippy
+  通过。已知偏差：`legacy-47` 只看本文件、库无弱引用缓存。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

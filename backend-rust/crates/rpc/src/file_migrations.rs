@@ -380,7 +380,7 @@ fn apply_one_with_libraries(
             Ok(())
         }
         "0009-add-partial-text-touched-flags" => {
-            add_partial_text_touched_flags(data)?;
+            add_partial_text_touched_flags(data, libraries)?;
             Ok(())
         }
         "0010-fix-swap-slots-pointing-non-existent-shapes" => {
@@ -452,18 +452,18 @@ fn apply_one_with_libraries(
             Ok(())
         }
         "0019-fix-missing-swap-slots" => {
-            fix_missing_swap_slots(data);
+            fix_missing_swap_slots(data, libraries);
             Ok(())
         }
         "0020-sync-component-id-with-near-main" => {
-            sync_component_ids(data);
+            sync_component_ids(data, libraries);
             Ok(())
         }
         "0021-fix-shape-svg-attrs" => update_containers(data, |shape| Ok(fix_svg_attrs(shape))),
         "0022-normalize-component-root-and-resync" => {
             normalize_component_root(data);
-            fix_missing_swap_slots(data);
-            sync_component_ids(data);
+            fix_missing_swap_slots(data, libraries);
+            sync_component_ids(data, libraries);
             Ok(())
         }
         "0023-repair-token-themes-with-inexistent-sets" => {
@@ -1479,7 +1479,7 @@ const TEXT_NODE_ATTRS: [&str; 17] = [
 
 /// 0009: copied text shapes may have diverged before partial text touched
 /// groups existed. Add the groups that explain the current difference.
-fn add_partial_text_touched_flags(data: &mut Value) -> Result<(), Cause> {
+fn add_partial_text_touched_flags(data: &mut Value, libraries: &Libraries) -> Result<(), Cause> {
     let snapshot = data.clone();
     let file_id = data.get_kw("id").and_then(Value::as_uuid);
     update_pages(data, |page| {
@@ -1489,7 +1489,8 @@ fn add_partial_text_touched_flags(data: &mut Value) -> Result<(), Cause> {
             {
                 return Ok(shape.clone());
             }
-            let Some((ref_shape, _)) = find_ref_shape(&snapshot, file_id, page, shape, true, false)
+            let Some((ref_shape, _)) =
+                find_ref_shape_in(&snapshot, file_id, page, shape, true, false, libraries)
             else {
                 return Ok(shape.clone());
             };
@@ -4571,17 +4572,17 @@ fn map_mut(value: &mut Value) -> Option<&mut Map> {
 
 /// 0019 and 0022: swapped subcopy heads without a swap slot get one that
 /// points at the near match.
-fn fix_missing_swap_slots(data: &mut Value) {
+fn fix_missing_swap_slots(data: &mut Value, libraries: &Libraries) {
     let snapshot = data.clone();
     let file_id = data.get_kw("id").and_then(Value::as_uuid);
     update_all_shapes(data, |shape, container| {
         if !is_subcopy_head(shape) || swap_slot_of(shape).is_some() {
             return None;
         }
-        if !is_swapped_subhead(&snapshot, file_id, container, shape) {
+        if !is_swapped_subhead(&snapshot, file_id, container, shape, libraries) {
             return None;
         }
-        let near = find_near_match(&snapshot, file_id, container, shape)?;
+        let near = find_near_match(&snapshot, file_id, container, shape, libraries)?;
         let near_id = near.get_kw("id").and_then(Value::as_uuid)?;
         if shape.get_kw("shape-ref").and_then(Value::as_uuid) == Some(near_id) {
             return None;
@@ -4595,6 +4596,7 @@ fn is_swapped_subhead(
     file_id: Option<Uuid>,
     container: &Value,
     shape: &Value,
+    libraries: &Libraries,
 ) -> bool {
     let Some(objects) = container.get_kw("objects") else {
         return false;
@@ -4605,7 +4607,8 @@ fn is_swapped_subhead(
     let Some(parent) = objects.get(&Value::Uuid(parent_id)) else {
         return false;
     };
-    let Some((parent_ref, _)) = find_ref_shape(file, file_id, container, parent, true, false)
+    let Some((parent_ref, _)) =
+        find_ref_shape_in(file, file_id, container, parent, true, false, libraries)
     else {
         return false;
     };
@@ -4625,11 +4628,13 @@ fn find_near_match(
     file_id: Option<Uuid>,
     container: &Value,
     shape: &Value,
+    libraries: &Libraries,
 ) -> Option<Value> {
     let objects = container.get_kw("objects")?;
     let parent_id = shape.get_kw("parent-id").and_then(Value::as_uuid)?;
     let parent = objects.get(&Value::Uuid(parent_id))?;
-    let (parent_ref, ref_objects) = find_ref_shape(file, file_id, container, parent, true, false)?;
+    let (parent_ref, ref_objects) =
+        find_ref_shape_in(file, file_id, container, parent, true, false, libraries)?;
     let shape_id = shape.get_kw("id").and_then(Value::as_uuid)?;
     let index = parent
         .get_kw("shapes")
@@ -4767,7 +4772,7 @@ fn find_next_related_swap_shape_id(
 
 /// 0020 and 0022: keep subcopy heads pointing at the component of their ref
 /// shape. Repeats because a fix inside a main copy must reach outer copies.
-fn sync_component_ids(data: &mut Value) {
+fn sync_component_ids(data: &mut Value, libraries: &Libraries) {
     for _ in 0..=20 {
         let before = data.clone();
         let snapshot = data.clone();
@@ -4776,7 +4781,8 @@ fn sync_component_ids(data: &mut Value) {
             if !is_subcopy_head(shape) || swap_slot_of(shape).is_some() {
                 return None;
             }
-            let (ref_shape, _) = find_ref_shape(&snapshot, file_id, container, shape, true, false)?;
+            let (ref_shape, _) =
+                find_ref_shape_in(&snapshot, file_id, container, shape, true, false, libraries)?;
             let cid = shape.get_kw("component-id").and_then(Value::as_uuid);
             let cid_ref = ref_shape.get_kw("component-id").and_then(Value::as_uuid);
             let cf = shape.get_kw("component-file").and_then(Value::as_uuid);
@@ -10998,6 +11004,144 @@ mod tests {
             swap_slot_of(shape_in_data(&data, page, copy)),
             None,
             "an unresolved library slot is dropped"
+        );
+    }
+
+    /// A copy of a library component whose subcopy head references a shape
+    /// that is not a child of the library main instance.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the fixture spells out both files so the reference chain is visible"
+    )]
+    fn library_subcopy_fixture(subcopy_ref: Uuid) -> (Value, Libraries, Uuid, Uuid) {
+        let lib_id = Uuid::from_u128(730);
+        let lib_page = Uuid::from_u128(731);
+        let main_head = Uuid::from_u128(732);
+        let main_child = Uuid::from_u128(733);
+        let component_id = Uuid::from_u128(734);
+        let page = Uuid::from_u128(736);
+        let copy_root = Uuid::from_u128(737);
+        let subcopy = Uuid::from_u128(738);
+
+        let library_objects = object_map(vec![
+            (
+                main_head,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_head)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("main-instance"), Value::Bool(true)),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(main_child)]),
+                    ),
+                ]),
+            ),
+            (
+                main_child,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(main_child)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(main_head)),
+                ]),
+            ),
+        ]);
+        let library = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(lib_page),
+                    Value::map([(Value::kw("objects"), Value::ObjectsMap(library_objects))]),
+                )]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(
+                    Value::Uuid(component_id),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(component_id)),
+                        (Value::kw("main-instance-page"), Value::Uuid(lib_page)),
+                        (Value::kw("main-instance-id"), Value::Uuid(main_head)),
+                    ]),
+                )]),
+            ),
+        ]);
+
+        let objects = object_map(vec![
+            (
+                Uuid::nil(),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::nil())),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (
+                        Value::kw("shapes"),
+                        Value::List(vec![Value::Uuid(copy_root)]),
+                    ),
+                ]),
+            ),
+            (
+                copy_root,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(copy_root)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (Value::kw("component-root"), Value::Bool(true)),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("component-file"), Value::Uuid(lib_id)),
+                    (Value::kw("shape-ref"), Value::Uuid(main_head)),
+                    (Value::kw("shapes"), Value::List(vec![Value::Uuid(subcopy)])),
+                ]),
+            ),
+            (
+                subcopy,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(subcopy)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("parent-id"), Value::Uuid(copy_root)),
+                    (Value::kw("component-id"), Value::Uuid(component_id)),
+                    (Value::kw("component-file"), Value::Uuid(lib_id)),
+                    (Value::kw("shape-ref"), Value::Uuid(subcopy_ref)),
+                ]),
+            ),
+        ]);
+        let data = Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(page),
+                    Value::map([(Value::kw("objects"), Value::ObjectsMap(objects))]),
+                )]),
+            ),
+            (Value::kw("components"), Value::map(Vec::new())),
+        ]);
+        let mut libraries = Libraries::new();
+        libraries.insert(lib_id, library);
+        (data, libraries, page, subcopy)
+    }
+
+    #[test]
+    fn migration_0019_sets_library_near_match_slots() {
+        let (mut data, libraries, page, subcopy) = library_subcopy_fixture(Uuid::from_u128(739));
+        apply_one_with_libraries(&mut data, "0019-fix-missing-swap-slots", &libraries)
+            .expect("migration");
+        assert_eq!(
+            swap_slot_of(shape_in_data(&data, page, subcopy)),
+            Some(Uuid::from_u128(733)),
+            "the near match comes from the library main instance"
+        );
+    }
+
+    #[test]
+    fn migration_0020_syncs_ids_through_a_library() {
+        let (mut data, libraries, page, subcopy) = library_subcopy_fixture(Uuid::from_u128(733));
+        apply_one_with_libraries(
+            &mut data,
+            "0020-sync-component-id-with-near-main",
+            &libraries,
+        )
+        .expect("migration");
+        let shape = shape_in_data(&data, page, subcopy);
+        assert!(
+            shape.get_kw("component-id").is_none_or(Value::is_nil),
+            "the plain library ref shape clears the stale component id"
         );
     }
 
