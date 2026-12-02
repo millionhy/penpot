@@ -1074,6 +1074,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   token 要求 UUID `:id`、合法名、20 种类型之一与 `:value`。
   `file_schema` 36 条、rpc 全量 349 条、fmt 与 clippy 通过。已知偏差：
   token-theme 树仍停在 map 层。
+- M246 已有：token-theme 树。主题组按 `字符串 -> 字符串 -> 主题` 两层
+  校验；主题要求 UUID `:id` 与字符串 `:name`，可选 `:group`、
+  `:description`、`:is-source`、`:external-id`、`:modified-at`、
+  `:sets`。`file_schema` 37 条、rpc 全量 350 条、fmt 与 clippy 通过。
+  已知偏差：完整 malli schema 未逐项移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

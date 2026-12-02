@@ -2213,6 +2213,15 @@ M245 补 token-set 与 token 叶子：`check_token_set_map` 递归遍历 sets
 36 条、rpc 全量 349 条、fmt 与 clippy 通过。已知偏差：token-theme
 树仍停在 map 层，有序 map 与重复 id 检查未移植。
 
+M246 补 token-theme 树：`check_token_theme_map` 校验两层
+`字符串 -> 字符串 -> 主题`，组节点必须是 map，主题节点先解包
+`penpot/token-theme*` 标签；`check_token_theme` 要求 UUID `:id`、
+字符串 `:name`，`:group`/`:description`/`:external-id` 可选字符串、
+`:is-source` 可选布尔、`:modified-at` 可选 instant、`:sets` 可选字符串
+集合。`file_schema` 37 条、rpc 全量 350 条、fmt 与 clippy 通过。
+已知偏差：完整 malli `schema:data` 未逐项移植，有序 map、重复 id 与
+主题路径一致性未检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

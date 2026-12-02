@@ -1816,8 +1816,13 @@ fn check_tokens_lib(value: Option<&Value>, errors: &mut Vec<String>) {
         None => errors.push("tokens-lib has no :sets".to_owned()),
     }
     match themes {
-        Some(themes) if themes.as_map().is_some() => {}
-        Some(_) => errors.push("tokens-lib :themes is not a map".to_owned()),
+        Some(themes) => {
+            if let Some(map) = themes.as_map() {
+                check_token_theme_map(map, "tokens-lib :themes", errors);
+            } else {
+                errors.push("tokens-lib :themes is not a map".to_owned());
+            }
+        }
         None => errors.push("tokens-lib has no :themes".to_owned()),
     }
     match active {
@@ -1991,6 +1996,70 @@ fn check_token(value: &Value, path: &str, errors: &mut Vec<String>) {
     }
     check_optional_string(map, "description", path, errors);
     check_optional_instant(map, "modified-at", path, errors);
+}
+
+/// `ctob/schema:token-themes`: an ordered map of theme groups, each holding
+/// themes keyed by name.
+fn check_token_theme_map(map: &Map, path: &str, errors: &mut Vec<String>) {
+    for (key, group) in map.iter() {
+        let Some(group_name) = key.as_str() else {
+            errors.push(format!("{path} has a non-string group key"));
+            continue;
+        };
+        let group_path = format!("{path}/{group_name}");
+        let Some(group) = group.as_map() else {
+            errors.push(format!("{group_path} is not a map"));
+            continue;
+        };
+        for (key, theme) in group.iter() {
+            let Some(theme_name) = key.as_str() else {
+                errors.push(format!("{group_path} has a non-string theme key"));
+                continue;
+            };
+            let theme_path = format!("{group_path}/{theme_name}");
+            let Some(theme) = untag(theme, &["penpot/token-theme"], "token-theme", errors) else {
+                continue;
+            };
+            let Some(theme) = theme.as_map() else {
+                errors.push(format!("{theme_path} is not a map"));
+                continue;
+            };
+            check_token_theme(theme, &theme_path, errors);
+        }
+    }
+}
+
+/// `ctob/schema:token-theme-attrs`.
+fn check_token_theme(map: &Map, path: &str, errors: &mut Vec<String>) {
+    match map.get_kw("id") {
+        Some(id) if id.as_uuid().is_some() => {}
+        Some(_) => errors.push(format!("{path} :id is not a uuid")),
+        None => errors.push(format!("{path} has no :id")),
+    }
+    match map.get_kw("name") {
+        Some(name) if name.as_str().is_some() => {}
+        Some(_) => errors.push(format!("{path} :name is not a string")),
+        None => errors.push(format!("{path} has no :name")),
+    }
+    for key in ["group", "description", "external-id"] {
+        check_optional_string(map, key, path, errors);
+    }
+    if let Some(source) = map.get_kw("is-source") {
+        if !matches!(source, Value::Bool(_) | Value::Nil) {
+            errors.push(format!("{path} :is-source is not a boolean"));
+        }
+    }
+    check_optional_instant(map, "modified-at", path, errors);
+    if let Some(sets) = map.get_kw("sets") {
+        match sets.items() {
+            Some(items) => {
+                if items.iter().any(|set| set.as_str().is_none()) {
+                    errors.push(format!("{path} :sets has a non-string entry"));
+                }
+            }
+            None => errors.push(format!("{path} :sets is not a collection")),
+        }
+    }
 }
 
 fn check_optional_string(map: &Map, key: &str, path: &str, errors: &mut Vec<String>) {
@@ -3730,6 +3799,78 @@ mod tests {
             "invalid name bad name",
             ":type is not a token type",
             "has no :value",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn token_themes_are_checked() {
+        let theme = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x31))),
+            (Value::kw("name"), Value::str("Dark")),
+            (Value::kw("group"), Value::str("brand")),
+            (Value::kw("description"), Value::str("night colors")),
+            (Value::kw("is-source"), Value::Bool(true)),
+            (
+                Value::kw("sets"),
+                Value::Set([Value::str("core/colors")].into_iter().collect()),
+            ),
+        ]);
+        let lib = Value::map([
+            (Value::kw("sets"), Value::map([])),
+            (
+                Value::kw("themes"),
+                Value::map([(
+                    Value::str("brand"),
+                    Value::map([(Value::str("Dark"), theme)]),
+                )]),
+            ),
+            (
+                Value::kw("active-themes"),
+                Value::vector([Value::str("/brand/Dark")]),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(&mut data, "tokens-lib", lib);
+        let errors = validate_file_data(&data);
+        assert!(
+            !errors.iter().any(|error| error.contains("tokens-lib")),
+            "{errors:?}"
+        );
+
+        let bad_theme = Value::map([
+            (Value::kw("id"), Value::str("nope")),
+            (Value::kw("name"), Value::Integer(1)),
+            (Value::kw("group"), Value::kw("brand")),
+            (Value::kw("is-source"), Value::str("yes")),
+            (Value::kw("sets"), Value::vector([Value::Integer(1)])),
+            (Value::kw("modified-at"), Value::str("now")),
+        ]);
+        let lib = Value::map([
+            (Value::kw("sets"), Value::map([])),
+            (
+                Value::kw("themes"),
+                Value::map([(
+                    Value::str("brand"),
+                    Value::map([(Value::str("Dark"), bad_theme)]),
+                )]),
+            ),
+            (Value::kw("active-themes"), Value::vector([])),
+        ]);
+        let mut data = valid_file();
+        set_key(&mut data, "tokens-lib", lib);
+        let errors = validate_file_data(&data);
+        for needle in [
+            ":id is not a uuid",
+            ":name is not a string",
+            ":group is not a string",
+            ":is-source is not a boolean",
+            ":sets has a non-string entry",
+            ":modified-at is not an instant",
         ] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
