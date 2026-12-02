@@ -1,6 +1,6 @@
 //! Team font metadata writes through the real router (M100).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -15,6 +15,7 @@ use rpc::commands::files::UploadSessionChunks;
 use rpc::commands::fonts::{FontAssetStore, FontCommands, FontStore, NewFontVariant};
 use rpc::commands::projects::RoleFlags;
 use rpc::errors::Cause;
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
@@ -400,6 +401,15 @@ fn app_with_limit(
     assets: Option<Arc<Assets>>,
     font_max_file_size: usize,
 ) -> (Router, Arc<Fonts>) {
+    app_with_quotes(fonts, assets, font_max_file_size, None)
+}
+
+fn app_with_quotes(
+    fonts: Fonts,
+    assets: Option<Arc<Assets>>,
+    font_max_file_size: usize,
+    quotes: Option<Arc<QuoteChecker>>,
+) -> (Router, Arc<Fonts>) {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -419,7 +429,8 @@ fn app_with_limit(
     )
     .with_clock(Arc::new(|| NOW))
     .with_public_uri("http://localhost:3449/")
-    .with_font_max_file_size(font_max_file_size);
+    .with_font_max_file_size(font_max_file_size)
+    .with_quotes(quotes);
     if let Some(assets) = assets {
         commands = commands.with_assets(assets);
     }
@@ -974,6 +985,92 @@ async fn create_font_variant_assembles_chunks_and_inserts_the_row() {
     assert_eq!(readings[0].profile_id, PROFILE);
     assert_eq!(readings[0].data, b"abcdefg".to_vec());
     assert_eq!(readings[0].content_type, "font/ttf");
+}
+
+#[derive(Default)]
+struct QuotaRows {
+    limits: BTreeMap<QuoteTarget, i64>,
+    usage: BTreeMap<QuoteTarget, i64>,
+    seen: Mutex<Vec<QuoteTarget>>,
+}
+
+#[async_trait::async_trait]
+impl QuoteStore for QuotaRows {
+    async fn limit(
+        &self,
+        target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.limits.get(&target).copied())
+    }
+
+    async fn usage(&self, target: QuoteTarget, _request: &QuoteRequest) -> Result<i64, Cause> {
+        self.seen.lock().expect("seen").push(target);
+        Ok(self.usage.get(&target).copied().unwrap_or(0))
+    }
+}
+
+#[tokio::test]
+async fn create_font_variant_rejects_when_the_font_quote_is_reached() {
+    let assets = Arc::new(Assets::new());
+    let quotes = Arc::new(QuotaRows {
+        limits: BTreeMap::from([(QuoteTarget::FontVariantsPerTeam, 1)]),
+        usage: BTreeMap::from([(QuoteTarget::FontVariantsPerTeam, 1)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let (router, fonts) = app_with_quotes(
+        Fonts::editor(),
+        Some(Arc::clone(&assets)),
+        30 * 1024 * 1024,
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            create_font_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("font-variants-per-team")
+    );
+    assert!(fonts.calls().inserted.is_empty());
+    assert!(assets.readings().is_empty());
+}
+
+#[tokio::test]
+async fn create_font_variant_passes_when_the_font_quote_has_room() {
+    let assets = Arc::new(Assets::new());
+    let quotes = Arc::new(QuotaRows {
+        limits: BTreeMap::from([(QuoteTarget::FontVariantsPerTeam, 2)]),
+        usage: BTreeMap::from([(QuoteTarget::FontVariantsPerTeam, 1)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let (router, fonts) = app_with_quotes(
+        Fonts::editor(),
+        Some(Arc::clone(&assets)),
+        30 * 1024 * 1024,
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-font-variant",
+            Some(&cookie()),
+            create_font_params(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(fonts.calls().inserted.len(), 1);
 }
 
 #[tokio::test]

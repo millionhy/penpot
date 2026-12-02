@@ -44,6 +44,7 @@ use crate::auth::Clock;
 use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -183,6 +184,7 @@ pub struct FontCommands {
     /// `font-max-file-size` in bytes.
     pub font_max_file_size: usize,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
 }
 
 impl FontCommands {
@@ -195,7 +197,15 @@ impl FontCommands {
             deletion_delay_ms: i64::try_from(deletion_delay.as_millis()).unwrap_or(i64::MAX),
             font_max_file_size: 30 * 1024 * 1024,
             clock: Arc::new(system_now_ms),
+            quotes: None,
         }
+    }
+
+    /// Wire the `font-variants-per-team` check into `create-font-variant`.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
+        self
     }
 
     /// Override `font-max-file-size`.
@@ -319,6 +329,7 @@ impl FontCommands {
         let assets = self.assets.clone();
         let clock = Arc::clone(&self.clock);
         let font_max_file_size = self.font_max_file_size;
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-font-variant", move |ctx| {
                 create_font_variant(
@@ -326,6 +337,7 @@ impl FontCommands {
                     assets.clone(),
                     Arc::clone(&clock),
                     font_max_file_size,
+                    quotes.clone(),
                     ctx,
                 )
             })
@@ -589,6 +601,7 @@ fn create_font_variant(
     assets: Option<Arc<dyn FontAssetStore>>,
     clock: Clock,
     font_max_file_size: usize,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -600,6 +613,14 @@ fn create_font_variant(
             if owner != params.team_id {
                 return Err(not_found());
             }
+        }
+        if let Some(quotes) = quotes {
+            quotes
+                .check(
+                    QuoteTarget::FontVariantsPerTeam,
+                    &QuoteRequest::new(profile_id).with_team(params.team_id),
+                )
+                .await?;
         }
         let Some(assets) = assets else {
             return Err(cause(

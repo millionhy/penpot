@@ -2413,6 +2413,13 @@ M276 补团队配额：`TeamCommands` 接 `teams-per-profile`，普通
 正常创建），36 条通过；rpc lib 374 条；fmt 与 clippy 通过。已知偏差：
 `create-default-organization-team` 未接，剩余 9 个配额目标未接线。
 
+M277 补字体配额：`FontCommands` 接 `font-variants-per-team`，
+`create-font-variant` 在权限与归属检查后、读分片前按团队检查，超限回
+400 `max-quote-reached`；`register_file_commands` 把 `quote_checker()` 结果
+传给字体命令组。字体集成新增两条（超限不写不读、未超限正常插入），
+23 条通过；fmt 与 clippy 通过。已知偏差：组织初始化未接，剩余 8 个
+配额目标未接线。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

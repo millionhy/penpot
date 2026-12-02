@@ -279,6 +279,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Arc::clone(&bus),
         template_source,
         import_limits,
+        quotes.clone(),
     );
     register_webhook_commands(&mut registry, &database, &config, Arc::clone(&projects));
 
@@ -1166,6 +1167,7 @@ fn register_file_commands(
     bus: Arc<dyn ws::RedisBus>,
     templates: Arc<dyn TemplateSource>,
     import_limits: binfile::ArchiveLimits,
+    quotes: Option<Arc<QuoteChecker>>,
 ) {
     let store = Arc::new(PgFileStore::new(database.clone()).with_file_data(
         Arc::clone(&blob_store),
@@ -1244,6 +1246,7 @@ fn register_file_commands(
     FontCommands::new(font_store, deletion_delay)
         .with_assets(font_assets)
         .with_public_uri(config.public_uri())
+        .with_quotes(quotes)
         .with_font_max_file_size(
             config
                 .i64("font-max-file-size")
