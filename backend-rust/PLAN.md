@@ -2564,6 +2564,12 @@ M310 补前端异常事件落库：`push-audit-events` 在 flag 判断前筛出
 字段。rpc audit 5 条、rpc 全量 403 条、server 28 条 + 2 条 ignored 通过；
 已知偏差：context 是单行 EDN 近似 pprint，mattermost 分支未接。
 
+M311 补前端异常的 mattermost 通知：server 新增共享 `mattermost` 模块
+（`d/escape-markdown` + 后台 POST），`MattermostExceptionReporter` 按
+`send-mattermost-notification!` 排版，`ExceptionFanout` 同时驱动 PG 与
+webhook，rlimit 通知也改用该模块。server 32 条 + 2 条 ignored 通过；已知
+偏差：webhook 未配置时不发，未跑真实端点。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

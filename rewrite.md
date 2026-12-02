@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M310 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.308，文件迁移 86/86，update-file 引用完整性校验见 7.309–7.310，外部库组件解析见 7.311，迁移外部库引用见 7.312–7.313，file-gc 已删组件清理见 7.314，file-gc 指针页 realize 见 7.315，通用审计中间件见 7.316，file-gc clean-file 见 7.317，文件 schema 校验见 7.318，file-gc storage 写回见 7.319，资产与 options schema 见 7.320，审计 telemetry 分支见 7.321，图形字段 schema 见 7.322，审计 webhook 分支见 7.323，图形标量字段见 7.324，合并库导出见 7.325，库吸收见 7.326，文本与路径 schema 见 7.327，DTCG tokens 导出见 7.328，DTCG tokens 导入见 7.329，填充/描边/阴影 schema 见 7.330，网格/导出/交互 schema 见 7.331，布局属性 schema 见 7.332，图形专属属性 schema 见 7.333，图形枚举与可空字段见 7.334，svg 溯源与 viewer 标记见 7.335，interaction 必填字段见 7.336，shape 基础字段必填见 7.337，plugin-data 与 overlay 坐标见 7.338，tokens-lib/tokens-status 外层结构见 7.339，token-set 与 token 叶子见 7.340，token-theme 树见 7.341，page 字段见 7.342，container 公共字段见 7.343，default-grids 见 7.344，shape 引用与 touched 见 7.345，tokens-status 名称解析见 7.346，token 有序 map 与重复 id 见 7.347，component 容器字段见 7.348，token 主题路径一致性见 7.349，token set 路径一致性见 7.350，page 数值范围见 7.351，shape 数值范围与 blur 见 7.352，文本 fills 与 position-data 见 7.353，库颜色附加字段见 7.354，几何原语数值见 7.355，网格/导出/动画数值见 7.356，shadow/export/blur 口径见 7.357，token-set tokens 有序 map 见 7.358，token 集合字段见 7.359，shape plugin-data 见 7.360，shape touched 集合见 7.361，typography 附加字段见 7.362，frame variant 字段见 7.363，库颜色闭集见 7.364，网格 nil 尺寸见 7.365，布局数值范围见 7.366，网格轨道数值见 7.367，用量配额引擎见 7.368，配额接线见 7.369，邀请配额见 7.370，团队配额见 7.371，字体配额见 7.372，评论配额见 7.373，快照配额见 7.374，访问申请配额见 7.375，上传会话配额见 7.376，媒体存储配额见 7.377，组织默认团队配额见 7.378，建团队邀请配额前置见 7.379，软配额管理员邮件见 7.380，非成员团队邀请管理路径见 7.381–7.382，管理端默认团队配额见 7.383，rlimit 配置与查找见 7.384，rlimit 计数与路由见 7.385，订阅保留期接入 delete-file 见 7.386，rlimit Redis 后端见 7.391，rlimit 响应头见 7.392，rlimit 配置热刷新见 7.393，rlimit 默认规则合并见 7.394，climit 空闲回收见 7.395，rlimit 内存后端回收见 7.396，rlimit 桶补令牌时钟见 7.397，rlimit 刷新间隔自适应见 7.398，rlimit 配置改动检测见 7.399，rlimit 启动重试见 7.400，rlimit 拒绝事件落库见 7.401，rlimit mattermost 通知见 7.402，rlimit 事件与落库报告对齐见 7.403，rlimit mattermost 排版对齐见 7.404，前端异常事件报告见 7.405），M8 仍不交付；189 条 RPC 命令名已全部注册，41 类文件变更均已分派，主要余项是完整 malli schema 对齐与 live 验证，按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M311 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.308，文件迁移 86/86，update-file 引用完整性校验见 7.309–7.310，外部库组件解析见 7.311，迁移外部库引用见 7.312–7.313，file-gc 已删组件清理见 7.314，file-gc 指针页 realize 见 7.315，通用审计中间件见 7.316，file-gc clean-file 见 7.317，文件 schema 校验见 7.318，file-gc storage 写回见 7.319，资产与 options schema 见 7.320，审计 telemetry 分支见 7.321，图形字段 schema 见 7.322，审计 webhook 分支见 7.323，图形标量字段见 7.324，合并库导出见 7.325，库吸收见 7.326，文本与路径 schema 见 7.327，DTCG tokens 导出见 7.328，DTCG tokens 导入见 7.329，填充/描边/阴影 schema 见 7.330，网格/导出/交互 schema 见 7.331，布局属性 schema 见 7.332，图形专属属性 schema 见 7.333，图形枚举与可空字段见 7.334，svg 溯源与 viewer 标记见 7.335，interaction 必填字段见 7.336，shape 基础字段必填见 7.337，plugin-data 与 overlay 坐标见 7.338，tokens-lib/tokens-status 外层结构见 7.339，token-set 与 token 叶子见 7.340，token-theme 树见 7.341，page 字段见 7.342，container 公共字段见 7.343，default-grids 见 7.344，shape 引用与 touched 见 7.345，tokens-status 名称解析见 7.346，token 有序 map 与重复 id 见 7.347，component 容器字段见 7.348，token 主题路径一致性见 7.349，token set 路径一致性见 7.350，page 数值范围见 7.351，shape 数值范围与 blur 见 7.352，文本 fills 与 position-data 见 7.353，库颜色附加字段见 7.354，几何原语数值见 7.355，网格/导出/动画数值见 7.356，shadow/export/blur 口径见 7.357，token-set tokens 有序 map 见 7.358，token 集合字段见 7.359，shape plugin-data 见 7.360，shape touched 集合见 7.361，typography 附加字段见 7.362，frame variant 字段见 7.363，库颜色闭集见 7.364，网格 nil 尺寸见 7.365，布局数值范围见 7.366，网格轨道数值见 7.367，用量配额引擎见 7.368，配额接线见 7.369，邀请配额见 7.370，团队配额见 7.371，字体配额见 7.372，评论配额见 7.373，快照配额见 7.374，访问申请配额见 7.375，上传会话配额见 7.376，媒体存储配额见 7.377，组织默认团队配额见 7.378，建团队邀请配额前置见 7.379，软配额管理员邮件见 7.380，非成员团队邀请管理路径见 7.381–7.382，管理端默认团队配额见 7.383，rlimit 配置与查找见 7.384，rlimit 计数与路由见 7.385，订阅保留期接入 delete-file 见 7.386，rlimit Redis 后端见 7.391，rlimit 响应头见 7.392，rlimit 配置热刷新见 7.393，rlimit 默认规则合并见 7.394，climit 空闲回收见 7.395，rlimit 内存后端回收见 7.396，rlimit 桶补令牌时钟见 7.397，rlimit 刷新间隔自适应见 7.398，rlimit 配置改动检测见 7.399，rlimit 启动重试见 7.400，rlimit 拒绝事件落库见 7.401，rlimit mattermost 通知见 7.402，rlimit 事件与落库报告对齐见 7.403，rlimit mattermost 排版对齐见 7.404，前端异常事件报告见 7.405，前端异常 mattermost 通知见 7.406），M8 仍不交付；189 条 RPC 命令名已全部注册，41 类文件变更均已分派，主要余项是完整 malli schema 对齐与 live 验证，按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,25 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.406 本轮（2026-12-03，第四百零五批：backend-rust M311 前端异常 mattermost 通知）
+
+- 目标：把 M310 的前端异常报告接到 `PENPOT_ERROR_REPORT_WEBHOOK`，
+  补齐 `app.loggers.mattermost` 的 audit 分支。
+- 实现：新增 server 的 `mattermost` 模块，收拢 `d/escape-markdown`
+  字符集与后台 POST；rlimit 通知改用同一模块。`MattermostExceptionReporter`
+  按 `send-mattermost-notification!` 排版：`#exception | <hint>`、错误页
+  链接加 `(pid: #ip-<uuid>)`（Clojure 的 profile-id 是非 uuid 字符串，
+  走 `#ip-` 分支）、host/tenant/origin、可选的 href 与 backend-version，
+  最后是 `Trace:` 代码围栏；`ExceptionFanout` 同时驱动 PG 与 mattermost。
+- 测试：server 32 条 + 2 条 ignored（新增模板排版、缺省行省略、fanout
+  三例，另有转义单测）；fmt 与 clippy（rpc/server，all targets，
+  `-D warnings`）通过。
+- 已知偏差：webhook 未配置时不发（Clojure 会尝试并告警）；没有真实
+  mattermost 端点或 live PG 验证。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

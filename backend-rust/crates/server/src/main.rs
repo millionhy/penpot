@@ -17,6 +17,7 @@ mod audit_archive;
 mod audit_reporter;
 mod builtin_templates;
 mod login_lockout;
+mod mattermost;
 mod rlimit_redis;
 mod rlimit_reporter;
 mod telemetry;
@@ -46,7 +47,7 @@ use pg::{
     PgStorageRepository, PgTeamStore, PgVerifyTokenStore, PgWebhookEvents, PgWebhookSettingsStore,
 };
 use rpc::commands::access_token::AccessTokenCommands;
-use rpc::commands::audit::AuditCommands;
+use rpc::commands::audit::{AuditCommands, ExceptionReporter};
 use rpc::commands::auth::{AuthCommands, LoginLockout, LogoutCommands};
 use rpc::commands::binfile::{
     BinfileCommands, BinfileImportCommands, BinfileImportSessions, BinfileImportStorage,
@@ -880,18 +881,29 @@ fn register_comment_commands(
 
 fn register_audit_commands(registry: &mut Registry, database: &Database, config: &Config) {
     let flags = config.flags();
+    let mut reporters: Vec<Arc<dyn ExceptionReporter>> =
+        vec![Arc::new(audit_reporter::PgExceptionReporter::new(
+            database.clone(),
+            config.host().to_owned(),
+            config.tenant().to_owned(),
+            config.public_uri().to_owned(),
+            config::release_version().full.unwrap_or_default(),
+        ))];
+    if let Some(webhook) = config.str("error-report-webhook") {
+        reporters.push(Arc::new(audit_reporter::MattermostExceptionReporter::new(
+            webhook.to_owned(),
+            config.host().to_owned(),
+            config.tenant().to_owned(),
+            config.public_uri().to_owned(),
+            config::release_version().full.unwrap_or_default(),
+        )));
+    }
     AuditCommands::new(
         Arc::new(PgAuditStore::new(database.clone())),
         flags.contains("audit-log"),
         flags.contains("telemetry"),
     )
-    .with_exception_reporter(Arc::new(audit_reporter::PgExceptionReporter::new(
-        database.clone(),
-        config.host().to_owned(),
-        config.tenant().to_owned(),
-        config.public_uri().to_owned(),
-        config::release_version().full.unwrap_or_default(),
-    )))
+    .with_exception_reporter(Arc::new(audit_reporter::ExceptionFanout::new(reporters)))
     .register(registry);
 }
 

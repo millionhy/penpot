@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M311 已有：前端异常 mattermost 通知。`MattermostExceptionReporter` 按
+  `send-mattermost-notification!` 排版，`ExceptionFanout` 同时驱动 PG 与
+  webhook；rlimit 与 audit 共用新的 `mattermost` 模块（转义 + 后台 POST）。
+  已知偏差：webhook 未配置时不发，未跑真实端点。
 - M310 已有：前端异常事件落库。`push-audit-events` 在 flag 判断前把
   `unhandled-exception`/`exception-page` 交给 `ExceptionReporter`，
   server 写 `server_error_report`（source 4），audit-log 行与之共用 id。

@@ -6,10 +6,16 @@
 //! `pp/pprint-str`; this module prints an EDN-shaped single line from the
 //! same fields.
 
+use std::fmt::Write as _;
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 use db::Database;
+use httpclient::{ReqwestTransport, SsrfPolicy};
 use rpc::commands::audit::{ExceptionEvent, ExceptionReporter};
 use transit::{Map, Value};
+
+use crate::mattermost::{escape_markdown, spawn_notice};
 
 /// `source`/`version` column value for audit-log error reports.
 const SOURCE: i32 = 4;
@@ -70,6 +76,69 @@ impl ExceptionReporter for PgExceptionReporter {
     }
 }
 
+/// `app.loggers.mattermost` for frontend exception events.
+pub struct MattermostExceptionReporter {
+    transport: Arc<ReqwestTransport>,
+    webhook: String,
+    host: String,
+    tenant: String,
+    public_uri: String,
+    version: String,
+}
+
+impl MattermostExceptionReporter {
+    #[must_use]
+    pub fn new(
+        webhook: impl Into<String>,
+        host: impl Into<String>,
+        tenant: impl Into<String>,
+        public_uri: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Self {
+        Self {
+            transport: Arc::new(ReqwestTransport::new(SsrfPolicy::unrestricted())),
+            webhook: webhook.into(),
+            host: host.into(),
+            tenant: tenant.into(),
+            public_uri: public_uri.into(),
+            version: version.into(),
+        }
+    }
+}
+
+impl ExceptionReporter for MattermostExceptionReporter {
+    fn report(&self, exception: ExceptionEvent) {
+        let text = mattermost_text(
+            &exception,
+            &self.host,
+            &self.tenant,
+            &self.public_uri,
+            &self.version,
+        );
+        spawn_notice(Arc::clone(&self.transport), self.webhook.clone(), text);
+    }
+}
+
+/// Fan-out for the database and mattermost exception reporters.
+pub struct ExceptionFanout {
+    reporters: Vec<Arc<dyn ExceptionReporter>>,
+}
+
+impl ExceptionFanout {
+    #[must_use]
+    pub fn new(reporters: Vec<Arc<dyn ExceptionReporter>>) -> Self {
+        Self { reporters }
+    }
+}
+
+impl ExceptionReporter for ExceptionFanout {
+    fn report(&self, exception: ExceptionEvent) {
+        for reporter in &self.reporters {
+            reporter.report(exception.clone());
+        }
+    }
+}
+
 /// `app.loggers.database/audit-event->report`.
 fn report_json(
     exception: &ExceptionEvent,
@@ -101,6 +170,44 @@ fn report_json(
     report.insert("~:tenant".into(), tenant.into());
     report.insert("~:version".into(), version.into());
     serde_json::Value::Object(report).to_string()
+}
+
+/// `app.loggers.mattermost/send-mattermost-notification!` for an audit
+/// report.
+///
+/// The audit report has no frontend version and no `info` block; the
+/// trace from `:props :report` stands alone in a code fence.
+fn mattermost_text(
+    exception: &ExceptionEvent,
+    host: &str,
+    tenant: &str,
+    public_uri: &str,
+    version: &str,
+) -> String {
+    let event = &exception.event;
+    let base = public_uri.trim_end_matches('/');
+    let hint = event
+        .props
+        .get_kw("hint")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut text = format!(
+        "#exception | {}\n{base}/dbg/error/{} (pid: #ip-{})\n\
+         - host: #{host}\n- tenant: #{tenant}\n- origin: #audit-log\n",
+        escape_markdown(hint),
+        exception.id,
+        exception.profile_id
+    );
+    if let Some(href) = event.props.get_kw("href").and_then(Value::as_str) {
+        let _ = writeln!(text, "- href: `{}`", escape_markdown(href));
+    }
+    if !version.is_empty() {
+        let _ = writeln!(text, "- backend-version: `{version}`");
+    }
+    if let Some(trace) = event.props.get_kw("report").and_then(Value::as_str) {
+        let _ = write!(text, "\n```\nTrace:\n{trace}```");
+    }
+    text
 }
 
 /// The frontend context with the backend fields added, sorted by key.
@@ -229,6 +336,7 @@ fn quoted(value: &str) -> String {
 mod tests {
     use super::*;
     use rpc::commands::audit::AuditEvent;
+    use std::sync::Mutex;
     use uuid::Uuid;
 
     fn exception(context: Option<Map>, props: Map) -> ExceptionEvent {
@@ -307,5 +415,60 @@ mod tests {
         assert!(rendered.contains(":id #uuid \"00000000-0000-0000-0000-000000000000\""));
         assert!(rendered.contains(":list [1 true]"));
         assert!(rendered.contains("\"a \\\"quoted\\\" name\""));
+    }
+
+    fn props_with_trace() -> Map {
+        let mut props = Map::new();
+        props.insert(Value::kw("hint"), Value::str("failed at app.main"));
+        props.insert(Value::kw("report"), Value::str("stack"));
+        props.insert(Value::kw("href"), Value::str("https://penpot.test/view"));
+        props
+    }
+
+    #[test]
+    fn mattermost_text_follows_the_template() {
+        let text = mattermost_text(
+            &exception(None, props_with_trace()),
+            "penpot.local",
+            "team",
+            "https://penpot.test/",
+            "2.17.0",
+        );
+        assert!(text.starts_with("#exception | failed at app\\.main\n"));
+        assert!(text.contains(
+            "/dbg/error/00000000-0000-0000-0000-000000000009 \
+             (pid: #ip-00000000-0000-0000-0000-000000000007)"
+        ));
+        assert!(text.contains("- origin: #audit-log"));
+        assert!(text.contains("- href: `https://penpot\\.test/view`"));
+        assert!(text.contains("- backend-version: `2.17.0`"));
+        assert!(text.contains("```\nTrace:\nstack```"));
+    }
+
+    #[test]
+    fn mattermost_text_keeps_only_the_present_lines() {
+        let text = mattermost_text(&exception(None, Map::new()), "h", "t", "https://p.test", "");
+        assert!(!text.contains("- href:"));
+        assert!(!text.contains("- backend-version:"));
+        assert!(!text.contains("Trace:"));
+    }
+
+    #[test]
+    fn the_fanout_calls_every_reporter() {
+        struct Count(Arc<Mutex<usize>>);
+
+        impl ExceptionReporter for Count {
+            fn report(&self, _exception: ExceptionEvent) {
+                *self.0.lock().expect("count") += 1;
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(0));
+        let fanout = ExceptionFanout::new(vec![
+            Arc::new(Count(Arc::clone(&calls))),
+            Arc::new(Count(Arc::clone(&calls))),
+        ]);
+        fanout.report(exception(None, Map::new()));
+        assert_eq!(*calls.lock().expect("count"), 2);
     }
 }

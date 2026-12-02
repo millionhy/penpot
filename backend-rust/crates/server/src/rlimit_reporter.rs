@@ -7,11 +7,12 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use db::Database;
-use httpclient::{HttpRequest, ReqwestTransport, SsrfPolicy, Transport};
+use httpclient::{ReqwestTransport, SsrfPolicy};
 use rpc::rlimit::{LimitSample, RateLimitEvent, RateLimitReporter, Strategy};
+
+use crate::mattermost::{escape_markdown, spawn_notice};
 
 /// `source`/`version` column value for rate-limit rejections.
 const SOURCE: i32 = 5;
@@ -133,27 +134,7 @@ impl RateLimitReporter for MattermostRateLimitReporter {
             &self.public_uri,
             &self.version,
         );
-        tokio::spawn(async move {
-            let request = HttpRequest {
-                method: "POST".to_owned(),
-                uri: webhook,
-                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-                body: serde_json::json!({ "text": text }).to_string(),
-                timeout: Duration::from_secs(10),
-            };
-            match transport.send(request).await {
-                Ok(response) if response.status == 200 => {}
-                Ok(response) => {
-                    tracing::warn!(
-                        status = response.status,
-                        "mattermost rejected the rlimit notice"
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(?error, "rlimit notice was not sent to mattermost");
-                }
-            }
-        });
+        spawn_notice(transport, webhook, text);
     }
 }
 
@@ -230,20 +211,6 @@ fn strategy_name(strategy: Strategy) -> &'static str {
         Strategy::Window => "window",
         Strategy::Bucket => "bucket",
     }
-}
-
-/// `d/escape-markdown`: prefix Markdown special characters with a
-/// backslash.
-fn escape_markdown(value: &str) -> String {
-    const SPECIAL: &str = "*_~`[]()>#+=-|{}.!@\\";
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        if SPECIAL.contains(character) {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
 }
 
 /// `app.loggers.mattermost/send-mattermost-notification!` for an rlimit
