@@ -2557,6 +2557,13 @@ M309 对齐 rlimit 的 mattermost 排版：hint 按 `d/escape-markdown` 转义�
 `:rlimit/method`。server 25 条 + 2 条 ignored 通过；已知偏差：一行一键
 近似 pprint，行内缺 limit 的内部配置字段。
 
+M310 补前端异常事件落库：`push-audit-events` 在 flag 判断前筛出
+`unhandled-exception`/`exception-page`，经 `ExceptionReporter` 交给 server
+写 `server_error_report` source 4，audit-log 行复用同一 id；content 按
+`audit-event->report` 组装，context 把前端键改到 `:frontend/` 并补 backend
+字段。rpc audit 5 条、rpc 全量 403 条、server 28 条 + 2 条 ignored 通过；
+已知偏差：context 是单行 EDN 近似 pprint，mattermost 分支未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

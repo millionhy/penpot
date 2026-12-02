@@ -7,7 +7,9 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use rpc::commands::audit::{AuditCommands, AuditRow, AuditStore, EVENT_NAME_MAX};
+use rpc::commands::audit::{
+    AuditCommands, AuditRow, AuditStore, ExceptionEvent, ExceptionReporter, EVENT_NAME_MAX,
+};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -94,6 +96,17 @@ impl AuditStore for Rows {
     }
 }
 
+#[derive(Default)]
+struct Exceptions {
+    events: Mutex<Vec<ExceptionEvent>>,
+}
+
+impl ExceptionReporter for Exceptions {
+    fn report(&self, exception: ExceptionEvent) {
+        self.events.lock().expect("events").push(exception);
+    }
+}
+
 fn profile() -> AuthProfile {
     AuthProfile {
         id: PROFILE,
@@ -117,6 +130,15 @@ fn profile() -> AuthProfile {
 }
 
 fn app(store: Arc<Rows>, audit_log: bool, telemetry: bool) -> Router {
+    app_with_reporter(store, audit_log, telemetry, None)
+}
+
+fn app_with_reporter(
+    store: Arc<Rows>,
+    audit_log: bool,
+    telemetry: bool,
+    reporter: Option<Arc<dyn ExceptionReporter>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -129,9 +151,12 @@ fn app(store: Arc<Rows>, audit_log: bool, telemetry: bool) -> Router {
         lockout: None,
     }
     .register(&mut registry);
-    AuditCommands::new(store, audit_log, telemetry)
-        .with_clock(Arc::new(|| NOW))
-        .register(&mut registry);
+    let commands = AuditCommands::new(store, audit_log, telemetry).with_clock(Arc::new(|| NOW));
+    match reporter {
+        Some(reporter) => commands.with_exception_reporter(reporter),
+        None => commands,
+    }
+    .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
@@ -374,4 +399,49 @@ async fn malformed_events_are_rejected() {
         );
     }
     assert!(store.rows().is_empty());
+}
+
+#[tokio::test]
+async fn exception_events_reach_the_reporter_without_flags() {
+    let store = Arc::new(Rows::default());
+    let exceptions = Arc::new(Exceptions::default());
+    let reporter: Arc<dyn ExceptionReporter> = exceptions.clone();
+    let router = app_with_reporter(Arc::clone(&store), false, false, Some(reporter));
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            &cookie,
+            Value::map([(
+                Value::kw("events"),
+                Value::vector([
+                    event(
+                        "unhandled-exception",
+                        "action",
+                        NOW,
+                        Value::map([
+                            (Value::kw("hint"), Value::str("boom")),
+                            (Value::kw("report"), Value::str("stack")),
+                        ]),
+                    ),
+                    event("update-file", "action", NOW, Value::map([])),
+                    event("exception-page", "identify", NOW, Value::map([])),
+                ]),
+            )]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(store.rows().is_empty(), "neither sink is enabled");
+
+    let events = exceptions.events.lock().expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event.name, "unhandled-exception");
+    assert_eq!(events[0].profile_id, PROFILE);
+    assert_eq!(events[0].ip_addr, "0.0.0.0");
+    assert_eq!(
+        events[0].event.props.get_kw("hint"),
+        Some(&Value::str("boom"))
+    );
 }

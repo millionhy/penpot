@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M310 已有：前端异常事件落库。`push-audit-events` 在 flag 判断前把
+  `unhandled-exception`/`exception-page` 交给 `ExceptionReporter`，
+  server 写 `server_error_report`（source 4），audit-log 行与之共用 id。
+  已知偏差：context 是单行 EDN 近似 pprint；mattermost 未接。
 - M309 已有：rlimit mattermost 排版对齐。hint 按 `d/escape-markdown`
   转义，正文补 `backend-version`、去掉 rlimit 报告没有的 href 行，
   info 放进 ``` 围栏并按 sorted-map 键序输出。已知偏差：一键一行

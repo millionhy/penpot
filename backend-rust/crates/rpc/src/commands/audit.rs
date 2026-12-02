@@ -60,11 +60,31 @@ pub trait AuditStore: Send + Sync {
     async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause>;
 }
 
+/// One frontend exception event, kept for the error reporters.
+///
+/// Clojure routes `unhandled-exception` and `exception-page` actions to
+/// `loggers.db/emit` and `loggers.mm/emit` before it checks the
+/// `audit-log` and `telemetry` flags, so these reports exist even when
+/// both sinks are off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExceptionEvent {
+    pub id: Uuid,
+    pub event: AuditEvent,
+    pub profile_id: Uuid,
+    pub ip_addr: String,
+}
+
+/// Sink for frontend exception events (`server_error_report` source 4).
+pub trait ExceptionReporter: Send + Sync {
+    fn report(&self, exception: ExceptionEvent);
+}
+
 /// Registers `push-audit-events`.
 pub struct AuditCommands {
     pub store: Arc<dyn AuditStore>,
     audit_log: bool,
     telemetry: bool,
+    exception_reporter: Option<Arc<dyn ExceptionReporter>>,
     clock: Clock,
 }
 
@@ -75,8 +95,16 @@ impl AuditCommands {
             store,
             audit_log,
             telemetry,
+            exception_reporter: None,
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Route frontend exception events to an error reporter.
+    #[must_use]
+    pub fn with_exception_reporter(mut self, reporter: Arc<dyn ExceptionReporter>) -> Self {
+        self.exception_reporter = Some(reporter);
+        self
     }
 
     /// Freeze the request clock. Tests use it.
@@ -90,6 +118,7 @@ impl AuditCommands {
         let store = Arc::clone(&self.store);
         let audit_log = self.audit_log;
         let telemetry = self.telemetry;
+        let exception_reporter = self.exception_reporter.clone();
         let clock = Arc::clone(&self.clock);
         registry.register(
             Command::new("push-audit-events", move |ctx| {
@@ -97,6 +126,7 @@ impl AuditCommands {
                     Arc::clone(&store),
                     audit_log,
                     telemetry,
+                    exception_reporter.clone(),
                     Arc::clone(&clock),
                     ctx,
                 )
@@ -123,29 +153,52 @@ fn push_audit_events(
     store: Arc<dyn AuditStore>,
     audit_log: bool,
     telemetry: bool,
+    exception_reporter: Option<Arc<dyn ExceptionReporter>>,
     clock: Clock,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
         let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
-        if !audit_log && !telemetry {
-            return Ok(CommandResult::empty());
-        }
         let events = parse_events(ctx.param("events"))?;
         if events.is_empty() {
             return Ok(CommandResult::empty());
         }
 
-        let now_ms = clock();
         let ip_addr = ctx.client_ip.clone().unwrap_or_else(|| "0.0.0.0".into());
+        let mut exception_ids: Vec<Option<Uuid>> = vec![None; events.len()];
+        if let Some(reporter) = exception_reporter {
+            for (index, event) in events.iter().enumerate() {
+                if exception_event(event) {
+                    let id = Uuid::new_v4();
+                    exception_ids[index] = Some(id);
+                    reporter.report(ExceptionEvent {
+                        id,
+                        event: event.clone(),
+                        profile_id,
+                        ip_addr: ip_addr.clone(),
+                    });
+                }
+            }
+        }
+        if !audit_log && !telemetry {
+            return Ok(CommandResult::empty());
+        }
+
+        let now_ms = clock();
         let context = request_context(&ctx);
         let mut rows = Vec::with_capacity(
             events.len() * usize::from(audit_log) + events.len() * usize::from(telemetry),
         );
         if audit_log {
-            for event in &events {
+            for (index, event) in events.iter().enumerate() {
                 rows.push(row_for(
-                    profile_id, event, "frontend", now_ms, &ip_addr, &context,
+                    profile_id,
+                    event,
+                    "frontend",
+                    now_ms,
+                    &ip_addr,
+                    &context,
+                    exception_ids[index],
                 ));
             }
         }
@@ -167,6 +220,16 @@ fn parse_events(value: Option<&Value>) -> Result<Vec<AuditEvent>, Cause> {
         return Err(params_validation());
     };
     items.iter().map(parse_event).collect()
+}
+
+/// `exception-event?`: the two action names the error reporters keep.
+#[must_use]
+pub fn exception_event(event: &AuditEvent) -> bool {
+    event.kind == "action"
+        && matches!(
+            event.name.as_str(),
+            "unhandled-exception" | "exception-page"
+        )
 }
 
 fn parse_event(value: &Value) -> Result<AuditEvent, Cause> {
@@ -259,13 +322,14 @@ fn row_for(
     now_ms: i64,
     ip_addr: &str,
     request: &Map,
+    id: Option<Uuid>,
 ) -> AuditRow {
     let (tracked_at_ms, mut context) = adjust_timestamp(event, now_ms);
     for (key, value) in request.iter() {
         context.insert(key.clone(), value.clone());
     }
     AuditRow {
-        id: Uuid::new_v4(),
+        id: id.unwrap_or_else(Uuid::new_v4),
         name: event.name.clone(),
         source: source.to_owned(),
         kind: event.kind.clone(),

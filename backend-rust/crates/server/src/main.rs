@@ -14,6 +14,7 @@
 //! default.
 
 mod audit_archive;
+mod audit_reporter;
 mod builtin_templates;
 mod login_lockout;
 mod rlimit_redis;
@@ -884,6 +885,13 @@ fn register_audit_commands(registry: &mut Registry, database: &Database, config:
         flags.contains("audit-log"),
         flags.contains("telemetry"),
     )
+    .with_exception_reporter(Arc::new(audit_reporter::PgExceptionReporter::new(
+        database.clone(),
+        config.host().to_owned(),
+        config.tenant().to_owned(),
+        config.public_uri().to_owned(),
+        config::release_version().full.unwrap_or_default(),
+    )))
     .register(registry);
 }
 
