@@ -1113,6 +1113,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   rpc lib 357 条通过。
 - M254 已有：token 主题路径一致性。themes 树的组键与主题键必须分别
   等于主题的 `group` 与 `name`。rpc lib 358 条通过。
+- M255 已有：token set 路径一致性。sets 树的键必须是 `S-*` 或 `G-*`，
+  token set 的 `name` 必须等于树键拼出的全路径，且只能挂在 `S-*` 下；
+  组节点只能挂在 `G-*` 下并保持 ordered map。rpc lib 359 条通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

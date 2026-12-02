@@ -2275,6 +2275,14 @@ M254 补 token 主题路径一致性：themes 树逐项校验后，主题 `:grou
 条通过，fmt 与 clippy 通过。已知偏差：token set 的树键与 `:name`
 一致性未检查；完整 malli 仍未逐项移植。
 
+M255 补 token set 路径一致性：`check_token_set_map` 带 `prefix` 递归，
+节点键必须是 `S-*` 或 `G-*`，其余报 `unexpected set key`；token set
+的 `:name` 必须等于树键拼出的全路径，且只能挂在 `S-*` 键下；组节点
+只能挂在 `G-*` 键下并保持 ordered map。新增
+`token_set_paths_must_match_their_names`，既有夹具改为
+`G-core -> S-colors`。rpc lib 359 条通过，fmt 与 clippy 通过。
+已知偏差：完整 malli `schema:data` 仍未逐项移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

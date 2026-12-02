@@ -2066,7 +2066,7 @@ fn check_tokens_lib(value: Option<&Value>, errors: &mut Vec<String>) {
         Some(sets) => {
             if let Value::OrderedMap(map) = sets {
                 let mut ids = BTreeSet::new();
-                check_token_set_map(map, "tokens-lib :sets", 0, &mut ids, errors);
+                check_token_set_map(map, "tokens-lib :sets", "", 0, &mut ids, errors);
             } else {
                 errors.push("tokens-lib :sets is not an ordered map".to_owned());
             }
@@ -2164,6 +2164,7 @@ const TOKEN_TYPES: &[&str] = &[
 fn check_token_set_map(
     map: &Map,
     path: &str,
+    prefix: &str,
     depth: usize,
     ids: &mut BTreeSet<Uuid>,
     errors: &mut Vec<String>,
@@ -2177,6 +2178,19 @@ fn check_token_set_map(
             errors.push(format!("{path} has a non-string key"));
             continue;
         };
+        let (short, kind) = if let Some(short) = name.strip_prefix("S-") {
+            (short, "S")
+        } else if let Some(short) = name.strip_prefix("G-") {
+            (short, "G")
+        } else {
+            errors.push(format!("{path} has an unexpected set key {name}"));
+            continue;
+        };
+        let full_name = if prefix.is_empty() {
+            short.to_owned()
+        } else {
+            format!("{prefix}/{short}")
+        };
         let node_path = format!("{path}/{name}");
         let Some(node) = untag(node, &["penpot/token-set"], "token-set", errors) else {
             continue;
@@ -2188,16 +2202,29 @@ fn check_token_set_map(
         // A token set carries keyword attributes; a group is keyed by name.
         if node_map.keys().any(|key| matches!(key, Value::Keyword(_))) {
             check_token_set(node_map, &node_path, errors);
+            if kind != "S" {
+                errors.push(format!("{node_path} is a token set under a group key"));
+            }
+            if let Some(value) = node_map.get_kw("name").and_then(Value::as_str) {
+                if value != full_name {
+                    errors.push(format!(
+                        "{node_path} :name {value} does not match its path {full_name}"
+                    ));
+                }
+            }
             if let Some(id) = node_map.get_kw("id").and_then(Value::as_uuid) {
                 if !ids.insert(id) {
                     errors.push(format!("{node_path} repeats a token set id {id}"));
                 }
             }
         } else {
+            if kind != "G" {
+                errors.push(format!("{node_path} is a token set group under a set key"));
+            }
             if !matches!(node, Value::OrderedMap(_)) {
                 errors.push(format!("{node_path} is not an ordered map"));
             }
-            check_token_set_map(node_map, &node_path, depth + 1, ids, errors);
+            check_token_set_map(node_map, &node_path, &full_name, depth + 1, ids, errors);
         }
     }
 }
@@ -4065,8 +4092,8 @@ mod tests {
                 (
                     Value::kw("sets"),
                     Value::ordered_map([(
-                        Value::str("core"),
-                        Value::ordered_map([(Value::str("colors"), set)]),
+                        Value::str("G-core"),
+                        Value::ordered_map([(Value::str("S-colors"), set)]),
                     )]),
                 ),
                 (Value::kw("themes"), Value::ordered_map([])),
@@ -4325,6 +4352,68 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("does not match its key Dark")),
             "{dump}"
+        );
+    }
+
+    #[test]
+    fn token_set_paths_must_match_their_names() {
+        let set = |name: &str| {
+            Value::map([
+                (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x71))),
+                (Value::kw("name"), Value::str(name)),
+            ])
+        };
+        let library = |sets: Value| {
+            Value::map([
+                (Value::kw("sets"), sets),
+                (Value::kw("themes"), Value::ordered_map([])),
+                (Value::kw("active-themes"), Value::vector([])),
+            ])
+        };
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            library(Value::ordered_map([(Value::str("core"), set("core"))])),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("unexpected set key core")),
+            "{errors:?}"
+        );
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            library(Value::ordered_map([(
+                Value::str("G-group"),
+                Value::ordered_map([(Value::str("S-nested"), set("other"))]),
+            )])),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":name other does not match its path group/nested")),
+            "{errors:?}"
+        );
+
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            library(Value::ordered_map([(Value::str("G-core"), set("core"))])),
+        );
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("is a token set under a group key")),
+            "{errors:?}"
         );
     }
 

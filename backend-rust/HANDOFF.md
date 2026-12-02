@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.349 为 M254（token 主题路径一致性）；§7.348 为 M253（component 容器字段）；§7.347 为 M252（token 有序 map 与重复 id）；§7.346 为 M251（tokens-status 名称解析） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M254 已提交 |
+| 最新记录 | §7.350 为 M255（token set 路径一致性）；§7.349 为 M254（token 主题路径一致性）；§7.348 为 M253（component 容器字段）；§7.347 为 M252（token 有序 map 与重复 id） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M255 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -344,6 +344,7 @@
 | 阶段 B（M252） | **M252 ✅（2026-12-02）**：token 有序 map 与重复 id。tokens-lib 的 `:sets`、`:themes` 必须是 ordered map，sets 组树的组节点同样要 ordered；遍历时收集 token set 的 `:id`，重复即报错。rpc lib 356 条与全量集成测试通过；记录见 `rewrite.md` §7.347。已知偏差：完整 malli `schema:data` 仍未逐项移植 |
 | 阶段 B（M253） | **M253 ✅（2026-12-02）**：component 容器字段。组件必须有字符串 `:path`、UUID `:main-instance-id` 与 `:main-instance-page`；`:variant-id` 可选 UUID，`:variant-properties` 每项 `:name`/`:value` 为不超过 60 的字符串。rpc lib 357 条通过；记录见 `rewrite.md` §7.348。已知偏差：组件 `:objects` 仍按 schema 可选 |
 | 阶段 B（M254） | **M254 ✅（2026-12-02）**：token 主题路径一致性。themes 树的组键与主题键必须分别等于主题的 `:group` 与 `:name`，不一致即报错。rpc lib 358 条通过；记录见 `rewrite.md` §7.349。已知偏差：token set 的树键与 `:name` 一致性未检查 |
+| 阶段 B（M255） | **M255 ✅（2026-12-02）**：token set 路径一致性。sets 树的键必须是 `S-*` 或 `G-*`，token set 的 `:name` 必须等于树键拼出的全路径，且只能挂在 `S-*` 键下；组节点只能挂在 `G-*` 键下并保持 ordered map。rpc lib 359 条通过；记录见 `rewrite.md` §7.350。已知偏差：完整 malli `schema:data` 仍未逐项移植 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
