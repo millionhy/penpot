@@ -37,7 +37,7 @@ use rpc::commands::snapshots::{
 };
 use rpc::commands::update_file::UpdateFileCommands;
 use rpc::errors::Cause;
-use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore};
+use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore, ValidationMode};
 use rpc::notify::{NoopNotifier, Notifier};
 use rpc::webhook_events::WebhookEvents;
 use rpc::{
@@ -1784,6 +1784,7 @@ fn app_full(
         updates,
         None,
         None,
+        (false, false),
     )
 }
 
@@ -1801,6 +1802,7 @@ fn app_full_with_audit(
     updates: Updates,
     audit: Option<Arc<dyn AuditStore>>,
     webhooks: Option<Arc<dyn WebhookEvents>>,
+    validation: (bool, bool),
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -1857,6 +1859,7 @@ fn app_full_with_audit(
     files.register(&mut registry);
     let mut update_commands = UpdateFileCommands::new(file_store.clone(), Arc::new(updates))
         .with_enabled_features(enabled_features.clone())
+        .with_file_validation(validation.0, validation.1)
         .with_notifier(Arc::clone(&notifier))
         .with_clock(Arc::new(|| NOW));
     if let Some(audit) = audit {
@@ -4078,6 +4081,7 @@ fn app_with_update_audit(
         updates,
         Some(audit),
         None,
+        (false, false),
     )
 }
 
@@ -4100,6 +4104,25 @@ fn app_with_update_webhooks(
         updates,
         None,
         Some(webhooks),
+        (false, false),
+    )
+}
+
+fn app_with_update_validation(files: Files, updates: Updates, strict: bool, soft: bool) -> Router {
+    app_full_with_audit(
+        files,
+        Projects::same_team(),
+        None,
+        None,
+        None,
+        BTreeSet::new(),
+        "http://localhost:3449",
+        rpc::commands::files::DEFAULT_MEDIA_MAX_FILE_SIZE,
+        Arc::new(NoopNotifier),
+        updates,
+        None,
+        None,
+        (strict, soft),
     )
 }
 
@@ -4167,6 +4190,7 @@ async fn update_file_persists_the_changes_and_answers_the_old_revision() {
             team_features: None,
             changes: vec![change("mod-obj")],
             timestamp_ms: NOW,
+            validation: ValidationMode::default(),
         }]
     );
 
@@ -4259,6 +4283,84 @@ async fn update_file_rejects_a_stale_version() {
         Some(&Value::Integer(7))
     );
     assert!(updates.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_rejects_a_newer_file_version() {
+    let mut files = unshared_bundle();
+    files.bundle.as_mut().expect("bundle").version = Some(68);
+    let updates = Updates::default();
+    let router = app_with_update(files, updates.clone(), Arc::new(NoopNotifier));
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let value = body(response).await;
+    assert_eq!(code(&value), Some("file-version-not-supported"));
+    assert_eq!(value.get_kw("file-version"), Some(&Value::Integer(68)));
+    assert_eq!(value.get_kw("max-version"), Some(&Value::Integer(67)));
+    assert!(updates.calls().is_empty());
+}
+
+#[tokio::test]
+async fn update_file_forwards_the_validation_flags() {
+    let files = unshared_bundle();
+    let updates = Updates::default();
+    let router = app_with_update_validation(files, updates.clone(), true, false);
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        updates.calls()[0].validation,
+        ValidationMode {
+            strict: true,
+            soft: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn update_file_skip_validate_keeps_only_the_soft_pass() {
+    let files = unshared_bundle();
+    let updates = Updates::default();
+    let router = app_with_update_validation(files, updates.clone(), true, true);
+    let cookie = login_cookie(&router).await;
+    let params = Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (Value::kw("session-id"), Value::Uuid(SESSION)),
+        (Value::kw("revn"), Value::Integer(7)),
+        (Value::kw("vern"), Value::Integer(3)),
+        (Value::kw("changes"), Value::vector([change("mod-obj")])),
+        (Value::kw("skip-validate"), Value::Bool(true)),
+    ]);
+    let response = send(
+        &router,
+        post("/api/main/methods/update-file", Some(&cookie), params),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        updates.calls()[0].validation,
+        ValidationMode {
+            strict: false,
+            soft: true,
+        }
+    );
 }
 
 #[tokio::test]

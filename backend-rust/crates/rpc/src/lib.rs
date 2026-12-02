@@ -52,6 +52,7 @@ pub mod commands;
 mod context;
 pub mod file_migrations;
 pub mod file_update;
+pub mod file_validation;
 pub mod media;
 pub mod notify;
 pub mod params;

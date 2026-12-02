@@ -1980,7 +1980,13 @@ subcopy head 补 near-match swap-slot，`0020` 回写 component-id/file
 只处理带 `shape-ref` 的文本复制件，按文本、属性和结构差异补 touched。
 `file_migrations` 102 条测试通过；rpc 全量、fmt 与 clippy 通过。
 已实现 86/86 条迁移。已知偏差：`0010` 仍只解析本文件引用，外部库
-引用按未解析处理。
+引用按未解析处理。M214 开始补 `update-file` 校验：新增
+`rpc::file_validation`，按变更批次取受影响页面/组件，检查几何、
+父子链、frame、重复子级、swap-slot、文本 touched、组件 objects
+与自引用；命令接 `file-validation`/`soft-file-validation` 与
+`skip-validate`，并补文件版本上限检查。`file_validation` 18 条、
+rpc 全量、pg 单测、fmt 与 clippy 通过。已知偏差：实例上下文、
+组件引用解析、外部库与 schema 校验尚未接入。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

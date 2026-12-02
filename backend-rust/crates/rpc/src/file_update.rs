@@ -60,6 +60,18 @@ pub struct FileUpdateInput {
     pub team_features: Option<Vec<String>>,
     pub changes: Vec<Value>,
     pub timestamp_ms: i64,
+    /// `file-validation` / `soft-file-validation` flags after
+    /// `skip-validate` has been applied to the strict pass.
+    pub validation: ValidationMode,
+}
+
+/// What to do with the referential integrity pass of `update-file`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ValidationMode {
+    /// `file-validation`: reject the update on errors.
+    pub strict: bool,
+    /// `soft-file-validation`: log errors and keep the update.
+    pub soft: bool,
 }
 
 /// One `file_change` row newer than the caller's revision.

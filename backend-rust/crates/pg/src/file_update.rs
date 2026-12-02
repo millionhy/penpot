@@ -18,6 +18,7 @@ use rpc::file_update::{
     auto_snapshot_label, AutoSnapshotPolicy, FileDataWriter, FileUpdateInput, FileUpdateResult,
     FileUpdateStore, LaggedChange,
 };
+use rpc::file_validation;
 use sqlx::Row;
 use transit::{Map, Value};
 use uuid::Uuid;
@@ -475,6 +476,23 @@ async fn build_data(
         None
     };
     changes::process_changes_at(&mut data, &input.changes, input.timestamp_ms)?;
+    if input.validation.strict || input.validation.soft {
+        let errors =
+            file_validation::validate_affected(input.file_id, &features, &data, &input.changes);
+        if !errors.is_empty() {
+            if input.validation.strict {
+                return Err(file_validation::referential_integrity(
+                    input.file_id,
+                    errors,
+                ));
+            }
+            tracing::error!(
+                file_id = %input.file_id,
+                errors = errors.len(),
+                "update-file referential integrity validation failed"
+            );
+        }
+    }
     Ok(BuiltData {
         snapshot,
         updated: data,
@@ -933,6 +951,7 @@ mod tests {
                 (Value::kw("base-font-size"), Value::str("18px")),
             ])],
             timestamp_ms: 2_000,
+            validation: rpc::file_update::ValidationMode::default(),
         }
     }
 

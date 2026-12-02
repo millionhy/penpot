@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::auth::Clock;
 use crate::climit::command_limits;
 use crate::context::CommandContext;
-use crate::file_update::{FileUpdateInput, FileUpdateStore};
+use crate::file_update::{FileUpdateInput, FileUpdateStore, ValidationMode};
 use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -26,6 +26,7 @@ use crate::response::CommandResult;
 use crate::webhook_events::{WebhookEvents, UPDATE_FILE_BATCH_MS};
 
 use super::audit::{AuditRow, AuditStore};
+use super::file_create::FILE_VERSION;
 use super::files::{check_client_features, check_file_features, FileStore};
 use super::{authentication_required, not_found, params_validation};
 
@@ -74,6 +75,8 @@ pub struct UpdateFileCommands {
     audit: Option<Arc<dyn AuditStore>>,
     webhooks: Option<Arc<dyn WebhookEvents>>,
     clock: Clock,
+    file_validation: bool,
+    soft_file_validation: bool,
 }
 
 impl UpdateFileCommands {
@@ -87,6 +90,8 @@ impl UpdateFileCommands {
             audit: None,
             webhooks: None,
             clock: Arc::new(system_now_ms),
+            file_validation: false,
+            soft_file_validation: false,
         }
     }
 
@@ -123,6 +128,15 @@ impl UpdateFileCommands {
         self
     }
 
+    /// `file-validation` and `soft-file-validation` flags. The strict pass
+    /// is still skipped by the per-request `skip-validate` parameter.
+    #[must_use]
+    pub fn with_file_validation(mut self, strict: bool, soft: bool) -> Self {
+        self.file_validation = strict;
+        self.soft_file_validation = soft;
+        self
+    }
+
     pub fn register(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let updates = Arc::clone(&self.updates);
@@ -131,6 +145,8 @@ impl UpdateFileCommands {
         let audit = self.audit.clone();
         let webhooks = self.webhooks.clone();
         let clock = Arc::clone(&self.clock);
+        let file_validation = self.file_validation;
+        let soft_file_validation = self.soft_file_validation;
         registry.register(
             Command::new("update-file", move |ctx| {
                 update_file(
@@ -141,6 +157,8 @@ impl UpdateFileCommands {
                     audit.clone(),
                     webhooks.clone(),
                     Arc::clone(&clock),
+                    file_validation,
+                    soft_file_validation,
                     ctx,
                 )
             })
@@ -174,6 +192,8 @@ fn update_file(
     audit: Option<Arc<dyn AuditStore>>,
     webhooks: Option<Arc<dyn WebhookEvents>>,
     clock: Clock,
+    file_validation: bool,
+    soft_file_validation: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -194,6 +214,24 @@ fn update_file(
         let Some(file) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
+        if file
+            .version
+            .is_some_and(|version| i64::from(version) > FILE_VERSION)
+        {
+            return Err(Cause::error(Value::map([
+                (Value::kw("type"), Value::kw("restriction")),
+                (Value::kw("code"), Value::kw("file-version-not-supported")),
+                (
+                    Value::kw("hint"),
+                    Value::str("file version is greated that the maximum"),
+                ),
+                (
+                    Value::kw("file-version"),
+                    Value::Integer(file.version.map_or(0, i64::from)),
+                ),
+                (Value::kw("max-version"), Value::Integer(FILE_VERSION)),
+            ])));
+        }
 
         let enabled = config::team_enabled_from(&enabled_features, &file.team_features);
         check_client_features(&enabled, ctx.param("features"))?;
@@ -217,6 +255,11 @@ fn update_file(
         }
 
         let changes = read_changes(&ctx)?;
+        let skip_validate = matches!(ctx.param("skip-validate"), Some(Value::Bool(true)));
+        let validation = ValidationMode {
+            strict: file_validation && !skip_validate,
+            soft: soft_file_validation,
+        };
         let features = file_features(&enabled, &file.features);
         let team_features = team_feature_update(&features, &file.team_features);
         let timestamp_ms = clock();
@@ -232,6 +275,7 @@ fn update_file(
                 team_features,
                 changes: changes.clone(),
                 timestamp_ms,
+                validation,
             })
             .await?;
 

@@ -1054,6 +1054,10 @@ fn register_update_file_commands(
 ) {
     let mut commands = UpdateFileCommands::new(store, update_store)
         .with_enabled_features(config::enabled_features(config.flags()))
+        .with_file_validation(
+            config.flags().contains("file-validation"),
+            config.flags().contains("soft-file-validation"),
+        )
         .with_notifier(notifier);
     if config.flags().contains("audit-log") {
         commands = commands.with_audit(Arc::new(PgAuditStore::new(database.clone())));
