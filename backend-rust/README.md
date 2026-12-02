@@ -1028,6 +1028,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   value；`check_grid_cells` 校验单元格 id、行列整数、对齐枚举与
   shapes UUID。`file_schema` 23 条、rpc 全量 336 条、fmt 与 clippy
   通过。已知偏差：图形专属字段未逐项移植，布局属性未做跨字段检查。
+- M238 已有：图形专属属性 schema。group/frame/bool 必须有 `:shapes`，
+  bool 的 `:bool-type` 与路径 `:content`、frame 的
+  `hide-fill-on-export`/`show-content`/`use-for-thumbnail`、rect/circle 的
+  `rx`/`ry`、image 的 `metadata`（整数宽高、UUID id、可选 mtype）、
+  svg-raw 的 map/string `content` 均校验；`file_schema` 26 条、rpc 全量
+  339 条、fmt 与 clippy 通过。已知偏差：基础字段仍按存在才校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

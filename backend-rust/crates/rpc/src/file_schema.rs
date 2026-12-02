@@ -265,8 +265,81 @@ fn check_shape_scalars(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>)
 fn check_shape_specific(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
     match shape.get_kw("type").and_then(Value::as_keyword) {
         Some("text") => check_text(id, shape, errors),
-        Some("path") => check_path(id, shape, errors),
+        Some("path") => check_path(id, "path", shape, errors),
+        Some("bool") => {
+            require_shapes(id, "bool", shape, errors);
+            if shape
+                .get_kw("bool-type")
+                .and_then(Value::as_keyword)
+                .is_none()
+            {
+                errors.push(format!("bool shape {id} has no keyword :bool-type"));
+            }
+            check_path(id, "bool", shape, errors);
+        }
+        Some("group") => require_shapes(id, "group", shape, errors),
+        Some("frame") => {
+            require_shapes(id, "frame", shape, errors);
+            let label = format!("shape {id}");
+            for key in ["hide-fill-on-export", "show-content", "use-for-thumbnail"] {
+                check_bool(&label, shape, key, errors);
+            }
+        }
+        Some("rect" | "circle") => check_radii(id, shape, errors),
+        Some("image") => check_image_metadata(id, shape, errors),
+        Some("svg-raw") => check_svg_raw(id, shape, errors),
         _ => {}
+    }
+}
+
+/// `:shapes` is required on group, frame and bool shapes.
+fn require_shapes(id: Uuid, kind: &str, shape: &transit::Map, errors: &mut Vec<String>) {
+    if shape.get_kw("shapes").is_none() {
+        errors.push(format!("{kind} shape {id} has no :shapes"));
+    }
+}
+
+/// `schema:rect-attrs` / `schema:circle-attrs`: legacy corner radii.
+fn check_radii(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    let label = format!("shape {id}");
+    check_number(&label, shape, "rx", errors);
+    check_number(&label, shape, "ry", errors);
+}
+
+/// `schema:image-attrs`: the stored image metadata.
+fn check_image_metadata(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    let Some(value) = shape.get_kw("metadata") else {
+        errors.push(format!("image shape {id} has no :metadata"));
+        return;
+    };
+    let Some(metadata) = value.as_map() else {
+        errors.push(format!("image shape {id} :metadata is not a map"));
+        return;
+    };
+    for key in ["width", "height"] {
+        if metadata.get_kw(key).and_then(Value::as_i64).is_none() {
+            errors.push(format!("image shape {id} :metadata has no integer :{key}"));
+        }
+    }
+    if let Some(mtype) = metadata.get_kw("mtype") {
+        if !mtype.is_nil() && mtype.as_str().is_none() {
+            errors.push(format!("image shape {id} :metadata :mtype is not a string"));
+        }
+    }
+    if metadata.get_kw("id").and_then(Value::as_uuid).is_none() {
+        errors.push(format!("image shape {id} :metadata has no uuid :id"));
+    }
+}
+
+/// `schema:svg-raw-attrs`: `:content` is either the parsed element or a
+/// bare text node.
+fn check_svg_raw(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    if let Some(content) = shape.get_kw("content") {
+        if content.as_map().is_none() && content.as_str().is_none() {
+            errors.push(format!(
+                "svg-raw shape {id} :content is neither a map nor a string"
+            ));
+        }
     }
 }
 
@@ -1398,14 +1471,14 @@ fn check_maybe_paints(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<
 }
 
 /// `schema:path-attrs`: `:content` is the packed path segment blob.
-fn check_path(shape: Uuid, value: &transit::Map, errors: &mut Vec<String>) {
+fn check_path(shape: Uuid, kind: &str, value: &transit::Map, errors: &mut Vec<String>) {
     match value.get_kw("content") {
         Some(Value::PathData(_)) => {}
         Some(other) if other.is_nil() => {
-            errors.push(format!("path shape {shape} :content is nil"));
+            errors.push(format!("{kind} shape {shape} :content is nil"));
         }
-        Some(_) => errors.push(format!("path shape {shape} :content is not path data")),
-        None => errors.push(format!("path shape {shape} has no :content")),
+        Some(_) => errors.push(format!("{kind} shape {shape} :content is not path data")),
+        None => errors.push(format!("{kind} shape {shape} has no :content")),
     }
 }
 
@@ -2522,6 +2595,158 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains("has no integer :column-span")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn group_frame_and_bool_require_children_and_flags() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("shapes"), Value::vector(Vec::new())),
+            (Value::kw("hide-fill-on-export"), Value::str("yes")),
+            (Value::kw("show-content"), Value::Integer(1)),
+            (Value::kw("use-for-thumbnail"), Value::Nil),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":hide-fill-on-export is not a boolean")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":show-content is not a boolean")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":use-for-thumbnail is not a boolean")),
+            "{dump}"
+        );
+
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("group")),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.starts_with("group shape") && error.ends_with("has no :shapes")),
+            "{errors:?}"
+        );
+
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("bool")),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.starts_with("bool shape") && error.ends_with("has no :shapes")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("has no keyword :bool-type")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.starts_with("bool shape") && error.ends_with("has no :content")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn image_metadata_is_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("image")),
+            (
+                Value::kw("metadata"),
+                Value::map([
+                    (Value::kw("width"), Value::str("10")),
+                    (Value::kw("height"), Value::Double(10.5)),
+                    (Value::kw("mtype"), Value::Integer(3)),
+                    (Value::kw("id"), Value::Nil),
+                ]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":metadata has no integer :width")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":metadata has no integer :height")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":metadata :mtype is not a string")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":metadata has no uuid :id")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn svg_raw_content_and_radii_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("svg-raw")),
+            (Value::kw("content"), Value::Integer(5)),
+        ]));
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":content is neither a map nor a string")),
+            "{errors:?}"
+        );
+
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("rx"), Value::str("1")),
+            (Value::kw("ry"), Value::Bool(true)),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":rx is not a number")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":ry is not a number")),
             "{dump}"
         );
     }

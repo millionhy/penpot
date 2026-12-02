@@ -2156,6 +2156,13 @@ M237 补布局属性 schema：`check_layout_attrs` 校验 flex/grid 布局、
 `file_schema` 23 条、rpc 全量 336 条、fmt 与 clippy 通过。已知偏差：
 图形专属字段未逐项移植，布局属性未做跨字段一致性检查。
 
+M238 补图形专属属性 schema：group/frame/bool 必须带 `:shapes`，bool 的
+`:bool-type` 与路径 `:content` 进入校验；frame 的三个开关、rect/circle 的
+`rx`/`ry`、image 的 `metadata`（整数宽高、UUID id、可选 mtype）与 svg-raw
+的 map/string `content` 各有类型检查。`file_schema` 26 条、rpc 全量 339 条、
+fmt 与 clippy 通过。已知偏差：基础字段仍按「存在才校验」，shape `:type`
+未做闭集检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
