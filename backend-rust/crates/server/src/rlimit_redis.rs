@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use rpc::rlimit::{
-    bucket_key, truncated_epoch_millis, window_key, LimitSpec, RateCheck, RateLimitBackend,
-    RateLimitKey,
+    bucket_key, truncated_epoch_millis, window_key, BackendOutcome, LimitSample, LimitSpec,
+    RateCheck, RateLimitBackend, RateLimitKey,
 };
 
 const WINDOW_SCRIPT: &str = r"
@@ -80,92 +80,127 @@ impl RateLimitBackend for RedisRateLimit {
         limits: &[LimitSpec],
         key: &RateLimitKey<'_>,
         now: SystemTime,
-    ) -> Option<RateCheck> {
+    ) -> Option<BackendOutcome> {
         let now_ms = system_millis(now);
         let mut retry_after: Option<Duration> = None;
+        let mut samples = Vec::with_capacity(limits.len());
         for limit in limits {
-            let blocked = match limit {
+            let (blocked, sample) = match limit {
                 LimitSpec::Window {
                     name,
                     permits,
                     window,
-                } => {
-                    let redis_key = window_key(key, name, *window, now);
-                    let reset = truncated_epoch_millis(now, *window)
-                        + i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
-                    let ttl = (reset - now_ms).div_euclid(1000).max(0);
-                    let mut connection = self.connection.clone();
-                    let result = redis::Script::new(WINDOW_SCRIPT)
-                        .key(redis_key)
-                        .arg(*permits)
-                        .arg(ttl)
-                        .invoke_async::<(i64, i64)>(&mut connection)
-                        .await;
-                    match result {
-                        Ok((0, _remaining)) => Some(Duration::from_millis(
-                            u64::try_from(reset - now_ms).unwrap_or(0),
-                        )),
-                        Ok(_) => None,
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                "redis unavailable, failing open on rlimit window"
-                            );
-                            return None;
-                        }
+                } => match self
+                    .window_sample(name, *permits, *window, key, now, now_ms)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "redis unavailable, failing open on rlimit window"
+                        );
+                        return None;
                     }
-                }
+                },
                 LimitSpec::Bucket {
                     name,
                     capacity,
                     rate,
                     interval,
-                } => {
-                    let redis_key = bucket_key(key, name);
-                    let interval_secs = interval.as_secs().max(1);
-                    let now_secs = now_ms.div_euclid(1000);
-                    let mut connection = self.connection.clone();
-                    let result = redis::Script::new(BUCKET_SCRIPT)
-                        .key(redis_key)
-                        .arg(interval_secs)
-                        .arg(*rate)
-                        .arg(*capacity)
-                        .arg(now_secs)
-                        .arg(1)
-                        .invoke_async::<(i64, i64)>(&mut connection)
-                        .await;
-                    match result {
-                        Ok((0, remaining)) => {
-                            let missing =
-                                capacity.saturating_sub(u64::try_from(remaining).unwrap_or(0));
-                            let wait_ms = interval
-                                .as_millis()
-                                .saturating_mul(u128::from(missing))
-                                .div_ceil(u128::from(*rate).max(1));
-                            Some(Duration::from_millis(
-                                u64::try_from(wait_ms).unwrap_or(u64::MAX),
-                            ))
-                        }
-                        Ok(_) => None,
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                "redis unavailable, failing open on rlimit bucket"
-                            );
-                            return None;
-                        }
+                } => match self
+                    .bucket_sample(name, *capacity, *rate, *interval, key, now_ms)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "redis unavailable, failing open on rlimit bucket"
+                        );
+                        return None;
                     }
-                }
+                },
             };
             if let Some(wait) = blocked {
                 retry_after = Some(retry_after.map_or(wait, |current| current.max(wait)));
             }
+            samples.push(sample);
         }
-        Some(
-            retry_after.map_or(RateCheck::Allowed, |retry_after| RateCheck::Blocked {
+        Some(BackendOutcome {
+            check: retry_after.map_or(RateCheck::Allowed, |retry_after| RateCheck::Blocked {
                 retry_after,
             }),
-        )
+            samples,
+        })
+    }
+}
+
+impl RedisRateLimit {
+    async fn window_sample(
+        &self,
+        name: &str,
+        permits: u64,
+        window: Duration,
+        key: &RateLimitKey<'_>,
+        now: SystemTime,
+        now_ms: i64,
+    ) -> Result<(Option<Duration>, LimitSample), redis::RedisError> {
+        let redis_key = window_key(key, name, window, now);
+        let reset = truncated_epoch_millis(now, window)
+            + i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
+        let ttl = (reset - now_ms).div_euclid(1000).max(0);
+        let mut connection = self.connection.clone();
+        let (allowed, remaining) = redis::Script::new(WINDOW_SCRIPT)
+            .key(redis_key)
+            .arg(permits)
+            .arg(ttl)
+            .invoke_async::<(i64, i64)>(&mut connection)
+            .await?;
+        let sample = LimitSample {
+            name: name.to_owned(),
+            remaining: u64::try_from(remaining).unwrap_or(0),
+            reset_epoch_secs: reset.div_euclid(1000),
+        };
+        let blocked = (allowed == 0)
+            .then(|| Duration::from_millis(u64::try_from(reset - now_ms).unwrap_or(0)));
+        Ok((blocked, sample))
+    }
+
+    async fn bucket_sample(
+        &self,
+        name: &str,
+        capacity: u64,
+        rate: u64,
+        interval: Duration,
+        key: &RateLimitKey<'_>,
+        now_ms: i64,
+    ) -> Result<(Option<Duration>, LimitSample), redis::RedisError> {
+        let mut connection = self.connection.clone();
+        let (allowed, remaining) = redis::Script::new(BUCKET_SCRIPT)
+            .key(bucket_key(key, name))
+            .arg(interval.as_secs().max(1))
+            .arg(rate)
+            .arg(capacity)
+            .arg(now_ms.div_euclid(1000))
+            .arg(1)
+            .invoke_async::<(i64, i64)>(&mut connection)
+            .await?;
+        let remaining = u64::try_from(remaining).unwrap_or(0);
+        let missing = capacity.saturating_sub(remaining);
+        let wait_ms = interval
+            .as_millis()
+            .saturating_mul(u128::from(missing))
+            .div_ceil(u128::from(rate).max(1));
+        let reset_ms = now_ms.saturating_add(i64::try_from(wait_ms).unwrap_or(i64::MAX));
+        let sample = LimitSample {
+            name: name.to_owned(),
+            remaining,
+            reset_epoch_secs: reset_ms.div_euclid(1000),
+        };
+        let blocked = (allowed == 0)
+            .then(|| Duration::from_millis(u64::try_from(wait_ms).unwrap_or(u64::MAX)));
+        Ok((blocked, sample))
     }
 }
 
@@ -204,8 +239,18 @@ mod tests {
             Arc::new(RedisRateLimit::connect(&redis_url()).await.expect("redis")),
             tenant,
         );
-        assert!(first.check("main", "x", "subject").await.is_allowed());
-        assert!(!second.check("main", "x", "subject").await.is_allowed());
+        assert!(first
+            .check("main", "x", "subject")
+            .await
+            .expect("outcome")
+            .check
+            .is_allowed());
+        assert!(!second
+            .check("main", "x", "subject")
+            .await
+            .expect("outcome")
+            .check
+            .is_allowed());
     }
 
     #[tokio::test]
@@ -223,8 +268,23 @@ mod tests {
             Arc::new(RedisRateLimit::connect(&redis_url()).await.expect("redis")),
             tenant,
         );
-        assert!(first.check("main", "x", "subject").await.is_allowed());
-        assert!(second.check("main", "x", "subject").await.is_allowed());
-        assert!(!first.check("main", "x", "subject").await.is_allowed());
+        assert!(first
+            .check("main", "x", "subject")
+            .await
+            .expect("outcome")
+            .check
+            .is_allowed());
+        assert!(second
+            .check("main", "x", "subject")
+            .await
+            .expect("outcome")
+            .check
+            .is_allowed());
+        assert!(!first
+            .check("main", "x", "subject")
+            .await
+            .expect("outcome")
+            .check
+            .is_allowed());
     }
 }

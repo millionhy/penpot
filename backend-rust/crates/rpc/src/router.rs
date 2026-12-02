@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Path, Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::Router;
@@ -349,6 +349,7 @@ async fn dispatch_inner(
 
     // Stage: rlimit. The reference keys every limit by the profile id and
     // falls back to the client address when the request has no session.
+    let mut rate_headers: Vec<(&'static str, String)> = Vec::new();
     if let Some(limiter) = &state.rate_limiter {
         let subject = profile_id.map_or_else(
             || {
@@ -358,11 +359,19 @@ async fn dispatch_inner(
             },
             |id| id.to_string(),
         );
-        if let crate::rlimit::RateCheck::Blocked { retry_after } = limiter
+        if let Some(outcome) = limiter
             .check(ctx.module.as_str(), &command.name, &subject)
             .await
         {
-            return error_response(crate::rlimit::blocked_cause(retry_after));
+            rate_headers = outcome
+                .headers()
+                .iter()
+                .map(|(name, value)| (*name, (*value).to_owned()))
+                .collect();
+            if let crate::rlimit::RateCheck::Blocked { retry_after } = outcome.check {
+                let response = error_response(crate::rlimit::blocked_cause(retry_after));
+                return with_headers(response, &rate_headers);
+            }
         }
     }
 
@@ -415,7 +424,12 @@ async fn dispatch_inner(
     }
 
     let response = match result {
-        Ok(result) => encode(&result, verbose),
+        Ok(mut result) => {
+            for (name, value) in &rate_headers {
+                result = result.with_header(*name, value.clone());
+            }
+            encode(&result, verbose)
+        }
         Err(cause) => error_response(cause),
     };
     if method == Method::HEAD {
@@ -719,6 +733,17 @@ fn error_response(cause: Cause) -> Response {
     errors::handle(&cause).into_response()
 }
 
+fn with_headers(mut response: Response, headers: &[(&'static str, String)]) -> Response {
+    for (name, value) in headers {
+        let (Ok(name), Ok(value)) = (name.parse::<HeaderName>(), HeaderValue::from_str(value))
+        else {
+            continue;
+        };
+        response.headers_mut().insert(name, value);
+    }
+    response
+}
+
 fn not_found() -> Cause {
     Cause::error(Value::map([(Value::kw("type"), Value::kw("not-found"))]))
 }
@@ -897,10 +922,19 @@ mod tests {
 
         let first = app.clone().oneshot(rate_request()).await.expect("response");
         assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(
+            first.headers().get("x-rate-limit-remaining").unwrap(),
+            "default=0"
+        );
+        assert!(first.headers().contains_key("x-rate-limit-reset"));
 
         let second = app.oneshot(rate_request()).await.expect("response");
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(second.headers().contains_key("retry-after"));
+        assert_eq!(
+            second.headers().get("x-rate-limit-remaining").unwrap(),
+            "default=0"
+        );
     }
 
     fn rate_request() -> Request<Body> {

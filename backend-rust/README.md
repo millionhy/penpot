@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M297 已有：rlimit 响应头。每个 limit 返回剩余量与 reset 的 epoch 秒，
+  `x-rate-limit-remaining` 与 `x-rate-limit-reset` 按
+  `<limit>=<值>&...` 拼接；允许的应答与 429 都带这两个头，soft 模式仍
+  只计数不带头。rpc lib 12 条 rlimit、router 429 头断言通过。
 - M296 已有：rlimit Redis 后端。`rpc::rlimit` 抽出 `RateLimitBackend` 与
   进程内实现，window/bucket 键与 Clojure 共用（租户、limit 名、模块、
   命令、主体），周窗口从周一起算；server 内嵌两份 Lua，Redis 出错按

@@ -2496,6 +2496,10 @@ fail-open，启动时连不上则退回单进程计数。`soft-rpc-rlimit` 只�
 阻断。rpc 全量 1080 条、server 19 条 + 2 条 Redis live 通过。响应头
 `x-rate-limit-remaining`/`reset` 与配置热刷新仍未移植。
 
+M297 补 rlimit 响应头：每个 limit 返回剩余量与 reset 的 epoch 秒，
+两个头按 `<limit>=<值>&...` 拼接，允许应答与 429 都回写；soft 模式
+仍只计数不带头。rpc lib 新增 1 条头值测试，router 429 用例断言两个头。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

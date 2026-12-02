@@ -191,6 +191,42 @@ impl RateCheck {
     }
 }
 
+/// One limit's state after a request, for the response headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitSample {
+    pub name: String,
+    pub remaining: u64,
+    pub reset_epoch_secs: i64,
+}
+
+/// What one backend evaluation produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendOutcome {
+    pub check: RateCheck,
+    pub samples: Vec<LimitSample>,
+}
+
+/// The limiter's answer, with the header values the router attaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitOutcome {
+    pub check: RateCheck,
+    /// `x-rate-limit-remaining`, e.g. `get-file=42`.
+    pub remaining: String,
+    /// `x-rate-limit-reset`, epoch seconds per limit.
+    pub reset: String,
+}
+
+impl RateLimitOutcome {
+    /// `::http/headers` pairs, matching the Clojure query-string form.
+    #[must_use]
+    pub fn headers(&self) -> [(&'static str, &str); 2] {
+        [
+            ("x-rate-limit-remaining", &self.remaining),
+            ("x-rate-limit-reset", &self.reset),
+        ]
+    }
+}
+
 /// `:rate-limit/:request-blocked`, hint `rate limit reached`.
 ///
 /// The HTTP layer turns this into a 429 and copies `ttl` into `retry-after`.
@@ -233,7 +269,7 @@ pub trait RateLimitBackend: Send + Sync {
         limits: &[LimitSpec],
         key: &RateLimitKey<'_>,
         now: SystemTime,
-    ) -> Option<RateCheck>;
+    ) -> Option<BackendOutcome>;
 }
 
 /// The bucket key shared with the Clojure backend.
@@ -313,12 +349,14 @@ impl RateLimitBackend for MemoryRateLimitBackend {
         limits: &[LimitSpec],
         key: &RateLimitKey<'_>,
         now: SystemTime,
-    ) -> Option<RateCheck> {
+    ) -> Option<BackendOutcome> {
+        let now_ms = system_millis(now);
         let mut states = self
             .states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut retry_after: Option<Duration> = None;
+        let mut samples = Vec::with_capacity(limits.len());
         for limit in limits {
             let state_key = format!(
                 "{}.{}.{}.{}.{}",
@@ -328,78 +366,123 @@ impl RateLimitBackend for MemoryRateLimitBackend {
                 limit.name(),
                 key.subject
             );
-            let blocked = match limit {
+            let (blocked, sample) = match limit {
                 LimitSpec::Window {
-                    permits, window, ..
-                } => {
-                    let start = truncated_epoch_millis(now, *window);
-                    let state = states
-                        .entry(state_key)
-                        .or_insert(Counter::Window { start, count: 0 });
-                    if !matches!(state, Counter::Window { start: s, .. } if *s == start) {
-                        *state = Counter::Window { start, count: 0 };
-                    }
-                    let Counter::Window { count, .. } = state else {
-                        unreachable!("just replaced")
-                    };
-                    if *count >= *permits {
-                        let reset = start + i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
-                        Some(Duration::from_millis(
-                            u64::try_from(reset - system_millis(now)).unwrap_or(0),
-                        ))
-                    } else {
-                        *count += 1;
-                        None
-                    }
-                }
+                    name,
+                    permits,
+                    window,
+                } => window_step(&mut states, state_key, name, *permits, *window, now, now_ms),
                 LimitSpec::Bucket {
+                    name,
                     capacity,
                     rate,
                     interval,
-                    ..
-                } => {
-                    let state = states.entry(state_key).or_insert(Counter::Bucket {
-                        tokens: *capacity,
-                        last: now,
-                    });
-                    if !matches!(state, Counter::Bucket { .. }) {
-                        *state = Counter::Bucket {
-                            tokens: *capacity,
-                            last: now,
-                        };
-                    }
-                    let Counter::Bucket { tokens, last } = state else {
-                        unreachable!("just replaced")
-                    };
-                    let interval_ms = interval.as_millis().max(1);
-                    let elapsed_ms = now.duration_since(*last).unwrap_or_default().as_millis();
-                    let gained = elapsed_ms.saturating_mul(u128::from(*rate)) / interval_ms;
-                    let gained = u64::try_from(gained).unwrap_or(u64::MAX);
-                    if gained > 0 {
-                        *tokens = tokens.saturating_add(gained).min(*capacity);
-                        *last = now;
-                    }
-                    if *tokens == 0 {
-                        let wait_ms = interval_ms.div_ceil(u128::from(*rate));
-                        Some(Duration::from_millis(
-                            u64::try_from(wait_ms).unwrap_or(u64::MAX),
-                        ))
-                    } else {
-                        *tokens -= 1;
-                        None
-                    }
-                }
+                } => bucket_step(
+                    &mut states,
+                    state_key,
+                    name,
+                    *capacity,
+                    *rate,
+                    *interval,
+                    now,
+                    now_ms,
+                ),
             };
             if let Some(wait) = blocked {
                 retry_after = Some(retry_after.map_or(wait, |current| current.max(wait)));
             }
+            samples.push(sample);
         }
-        Some(
-            retry_after.map_or(RateCheck::Allowed, |retry_after| RateCheck::Blocked {
+        Some(BackendOutcome {
+            check: retry_after.map_or(RateCheck::Allowed, |retry_after| RateCheck::Blocked {
                 retry_after,
             }),
-        )
+            samples,
+        })
     }
+}
+
+fn window_step(
+    states: &mut BTreeMap<String, Counter>,
+    state_key: String,
+    name: &str,
+    permits: u64,
+    window: Duration,
+    now: SystemTime,
+    now_ms: i64,
+) -> (Option<Duration>, LimitSample) {
+    let start = truncated_epoch_millis(now, window);
+    let state = states
+        .entry(state_key)
+        .or_insert(Counter::Window { start, count: 0 });
+    if !matches!(state, Counter::Window { start: s, .. } if *s == start) {
+        *state = Counter::Window { start, count: 0 };
+    }
+    let Counter::Window { count, .. } = state else {
+        unreachable!("just replaced")
+    };
+    *count += 1;
+    let total = *count;
+    let window_ms = i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
+    let reset_ms = start + window_ms;
+    let blocked = (total > permits)
+        .then(|| Duration::from_millis(u64::try_from(reset_ms - now_ms).unwrap_or(0)));
+    let sample = LimitSample {
+        name: name.to_owned(),
+        remaining: permits.saturating_sub(total),
+        reset_epoch_secs: reset_ms.div_euclid(1000),
+    };
+    (blocked, sample)
+}
+
+fn bucket_step(
+    states: &mut BTreeMap<String, Counter>,
+    state_key: String,
+    name: &str,
+    capacity: u64,
+    rate: u64,
+    interval: Duration,
+    now: SystemTime,
+    now_ms: i64,
+) -> (Option<Duration>, LimitSample) {
+    let state = states.entry(state_key).or_insert(Counter::Bucket {
+        tokens: capacity,
+        last: now,
+    });
+    if !matches!(state, Counter::Bucket { .. }) {
+        *state = Counter::Bucket {
+            tokens: capacity,
+            last: now,
+        };
+    }
+    let Counter::Bucket { tokens, last } = state else {
+        unreachable!("just replaced")
+    };
+    let interval_ms = interval.as_millis().max(1);
+    let elapsed_ms = now.duration_since(*last).unwrap_or_default().as_millis();
+    let gained = elapsed_ms.saturating_mul(u128::from(rate)) / interval_ms;
+    let gained = u64::try_from(gained).unwrap_or(u64::MAX);
+    if gained > 0 {
+        *tokens = tokens.saturating_add(gained).min(capacity);
+        *last = now;
+    }
+    let allowed = *tokens > 0;
+    if allowed {
+        *tokens -= 1;
+    }
+    let remaining = *tokens;
+    let refill_ms = interval_ms
+        .saturating_mul(u128::from(capacity.saturating_sub(remaining)))
+        .div_ceil(u128::from(rate).max(1));
+    let blocked =
+        (!allowed).then(|| Duration::from_millis(u64::try_from(refill_ms).unwrap_or(u64::MAX)));
+    let reset_ms = now_ms.saturating_add(i64::try_from(refill_ms).unwrap_or(i64::MAX));
+    let sample = LimitSample {
+        name: name.to_owned(),
+        remaining,
+        reset_epoch_secs: reset_ms.div_euclid(1000),
+    };
+    (blocked, sample)
 }
 
 /// RPC rate limiter.
@@ -465,7 +548,12 @@ impl RateLimiter {
     }
 
     /// Charge one request of `command` to `subject`.
-    pub async fn check(&self, module: &str, command: &str, subject: &str) -> RateCheck {
+    pub async fn check(
+        &self,
+        module: &str,
+        command: &str,
+        subject: &str,
+    ) -> Option<RateLimitOutcome> {
         self.check_at(module, command, subject, SystemTime::now())
             .await
     }
@@ -477,10 +565,10 @@ impl RateLimiter {
         command: &str,
         subject: &str,
         now: SystemTime,
-    ) -> RateCheck {
+    ) -> Option<RateLimitOutcome> {
         let limits = self.table.limits_for(command);
         if limits.is_empty() {
-            return RateCheck::Allowed;
+            return None;
         }
         let key = RateLimitKey {
             tenant: &self.tenant,
@@ -488,20 +576,34 @@ impl RateLimiter {
             command,
             subject,
         };
-        let Some(result) = self.backend.check(limits, &key, now).await else {
-            return RateCheck::Allowed;
-        };
+        let outcome = self.backend.check(limits, &key, now).await?;
         if self.soft {
-            if let RateCheck::Blocked { retry_after } = result {
+            if let RateCheck::Blocked { retry_after } = outcome.check {
                 tracing::warn!(
                     command,
                     ?retry_after,
                     "soft rpc-rlimit would block this request"
                 );
-                return RateCheck::Allowed;
             }
+            return None;
         }
-        result
+        let remaining = outcome
+            .samples
+            .iter()
+            .map(|sample| format!("{}={}", sample.name, sample.remaining))
+            .collect::<Vec<_>>()
+            .join("&");
+        let reset = outcome
+            .samples
+            .iter()
+            .map(|sample| format!("{}={}", sample.name, sample.reset_epoch_secs))
+            .collect::<Vec<_>>()
+            .join("&");
+        Some(RateLimitOutcome {
+            check: outcome.check,
+            remaining,
+            reset,
+        })
     }
 }
 
@@ -893,36 +995,45 @@ mod tests {
         UNIX_EPOCH + Duration::from_millis(ms)
     }
 
+    fn allowed(outcome: Option<RateLimitOutcome>) -> bool {
+        outcome.expect("rate outcome").check.is_allowed()
+    }
+
     #[tokio::test]
     async fn a_window_allows_its_permits_then_blocks() {
         let limiter = limiter("{:default [[:w :window \"2/m\"]]}");
         let now = epoch(0);
-        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
-        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
+        assert!(allowed(limiter.check_at("main", "x", "a", now).await));
+        assert!(allowed(limiter.check_at("main", "x", "a", now).await));
         assert_eq!(
-            limiter.check_at("main", "x", "a", now).await,
+            limiter
+                .check_at("main", "x", "a", now)
+                .await
+                .expect("outcome")
+                .check,
             RateCheck::Blocked {
                 retry_after: Duration::from_mins(1)
             }
         );
-        assert!(limiter.check_at("main", "x", "b", now).await.is_allowed());
-        assert!(limiter
-            .check_at("main", "x", "a", now + Duration::from_mins(1))
-            .await
-            .is_allowed());
+        assert!(allowed(limiter.check_at("main", "x", "b", now).await));
+        assert!(allowed(
+            limiter
+                .check_at("main", "x", "a", now + Duration::from_mins(1))
+                .await
+        ));
     }
 
     #[tokio::test]
     async fn a_bucket_refills_over_time() {
         let limiter = limiter("{:default [[:b :bucket \"2/2/10s\"]]}");
         let now = epoch(0);
-        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
-        assert!(limiter.check_at("main", "x", "a", now).await.is_allowed());
-        assert!(!limiter.check_at("main", "x", "a", now).await.is_allowed());
+        assert!(allowed(limiter.check_at("main", "x", "a", now).await));
+        assert!(allowed(limiter.check_at("main", "x", "a", now).await));
+        assert!(!allowed(limiter.check_at("main", "x", "a", now).await));
 
         let later = now + Duration::from_secs(5);
-        assert!(limiter.check_at("main", "x", "a", later).await.is_allowed());
-        assert!(!limiter.check_at("main", "x", "a", later).await.is_allowed());
+        assert!(allowed(limiter.check_at("main", "x", "a", later).await));
+        assert!(!allowed(limiter.check_at("main", "x", "a", later).await));
     }
 
     #[tokio::test]
@@ -932,24 +1043,31 @@ mod tests {
               #{:main/tight} [[:tight :window \"1/m\"]]}",
         );
         let now = epoch(0);
-        assert!(limiter
-            .check_at("main", "tight", "a", now)
-            .await
-            .is_allowed());
-        assert!(!limiter
-            .check_at("main", "tight", "a", now)
-            .await
-            .is_allowed());
+        assert!(allowed(limiter.check_at("main", "tight", "a", now).await));
+        assert!(!allowed(limiter.check_at("main", "tight", "a", now).await));
         for _ in 0..100 {
-            assert!(limiter
-                .check_at("main", "other", "a", now)
-                .await
-                .is_allowed());
+            assert!(allowed(limiter.check_at("main", "other", "a", now).await));
         }
-        assert!(!limiter
-            .check_at("main", "other", "a", now)
+        assert!(!allowed(limiter.check_at("main", "other", "a", now).await));
+    }
+
+    #[tokio::test]
+    async fn headers_carry_remaining_and_reset() {
+        let window_limiter = limiter("{:default [[:w :window \"2/m\"]]}");
+        let outcome = window_limiter
+            .check_at("main", "x", "a", epoch(0))
             .await
-            .is_allowed());
+            .expect("outcome");
+        assert_eq!(outcome.remaining, "w=1");
+        assert_eq!(outcome.reset, "w=60");
+
+        let bucket_limiter = limiter("{:default [[:b :bucket \"2/2/10s\"]]}");
+        let outcome = bucket_limiter
+            .check_at("main", "x", "a", epoch(0))
+            .await
+            .expect("outcome");
+        assert_eq!(outcome.remaining, "b=1");
+        assert_eq!(outcome.reset, "b=5");
     }
 
     #[test]
@@ -983,7 +1101,7 @@ mod tests {
             _limits: &[LimitSpec],
             _key: &RateLimitKey<'_>,
             _now: SystemTime,
-        ) -> Option<RateCheck> {
+        ) -> Option<BackendOutcome> {
             None
         }
     }
@@ -992,27 +1110,15 @@ mod tests {
     async fn a_backend_error_fails_open() {
         let table = LimitTable::parse("{:default [[:w :window \"1/m\"]]}").expect("table");
         let limiter = RateLimiter::with_backend(table, Arc::new(FailingBackend), "default");
-        assert!(limiter
-            .check_at("main", "x", "a", epoch(0))
-            .await
-            .is_allowed());
-        assert!(limiter
-            .check_at("main", "x", "a", epoch(0))
-            .await
-            .is_allowed());
+        assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
+        assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
     }
 
     #[tokio::test]
     async fn soft_mode_counts_but_never_blocks() {
         let limiter = limiter("{:default [[:w :window \"1/m\"]]}").with_soft(true);
-        assert!(limiter
-            .check_at("main", "x", "a", epoch(0))
-            .await
-            .is_allowed());
-        assert!(limiter
-            .check_at("main", "x", "a", epoch(0))
-            .await
-            .is_allowed());
+        assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
+        assert!(limiter.check_at("main", "x", "a", epoch(0)).await.is_none());
     }
 
     #[test]
