@@ -1943,7 +1943,13 @@ parent-id 找最近 frame 并重算 frame-id；`legacy-29` 清理文本节点里
 字符串；`legacy-44` 把字符串阴影颜色转成 map 并过滤无效阴影。
 `file_migrations` 79 条测试通过；rpc 全量、fmt 与 clippy 通过。
 已实现 67/86 条迁移。已知偏差：paragraph-set 不处理，阴影校验复用
-已有近似实现；其余 19 条变换未移植。下一步 M205：legacy-45/46/47/48。
+已有近似实现；其余 19 条变换未移植。M205 补默认引用与路径参数：
+`legacy-45` 补 frame/parent 默认值，`legacy-46` 删除 thumbnail，
+`legacy-49` 取消交互相关对象的隐藏，`legacy-50` 规整 path segment
+params 并补齐 curve 控制点。`file_migrations` 83 条测试通过；rpc
+全量、fmt 与 clippy 通过。已实现 71/86 条迁移。已知偏差：params 的
+points 记录只按 key/value 序列近似转换；其余 15 条变换未移植。
+下一步 M206：legacy-47/48/51/55。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

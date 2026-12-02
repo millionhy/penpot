@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.300 为 M204（父链与文本节点清洗）；§7.299 为 M203（图片填充与文本位置清洗） |
+| 最新记录 | §7.301 为 M205（默认引用与路径参数）；§7.300 为 M204（父链与文本节点清洗） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M68 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -288,6 +288,7 @@
 | 阶段 B（M202） | **M202 ✅（2026-12-02）**：子引用与几何清洗。`legacy-11` 让 frame 丢掉不存在的子 id；`legacy-18` 删除 text 的 `position-data`；`legacy-25` 规整非根图形 selrect 并登记 `fdata/shape-data-type`；`legacy-33` 复用根图形重建处理零 id 图形。`file_migrations` 71 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.298。已实现 59/86 条迁移，已知偏差：Rust 地图值不需要 `create-shape` 记录转换 |
 | 阶段 B（M203） | **M203 ✅（2026-12-02）**：图片填充与文本位置清洗。`legacy-14` 删除默认灰图片填充和 frame thumbnail；`legacy-16` 把扁平 fills/strokes 收进列表；`legacy-17` 清掉重复的默认图片 fill；`legacy-19` 删除不与文本包围盒相交的 position-data。`file_migrations` 75 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.299。已实现 63/86 条迁移，已知偏差：颜色统一转大写，position-data 缺 points 时按不相交处理 |
 | 阶段 B（M204） | **M204 ✅（2026-12-02）**：父链与文本节点清洗。`legacy-28` 沿 parent-id 找最近 frame 并重算 frame-id；`legacy-29` 清理文本节点里非 UUID 的引用 id；`legacy-43` 过滤文本 fills 并把数字字体属性转字符串；`legacy-44` 把字符串阴影颜色转成 map 并过滤无效阴影。`file_migrations` 79 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.300。已实现 67/86 条迁移，已知偏差：paragraph-set 不处理，阴影校验复用已有近似实现 |
+| 阶段 B（M205） | **M205 ✅（2026-12-02）**：默认引用与路径参数。`legacy-45` 补 frame/parent 默认值；`legacy-46` 删除 thumbnail；`legacy-49` 取消交互相关对象的隐藏；`legacy-50` 规整 path segment params 并补齐 curve 控制点；顺带修正路径边界 command 读取。`file_migrations` 83 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.301。已实现 71/86 条迁移，已知偏差：params 的 points 记录只按 key/value 序列近似转换 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
