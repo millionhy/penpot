@@ -2131,6 +2131,14 @@ DTCG 键不再做 kebab-case 改写。binfile 108 条、rpc `binfile` 19 条、
 fmt 与 clippy 通过。已知偏差：`tokens-status` 名称未转 id、
 `$extensions` 与引用解析未移植。
 
+M235 补填充/描边/阴影 schema：`check_fill`/`check_stroke` 校验闭集
+键、颜色/渐变/图片三选一、透明度、hex 颜色、描边样式/对齐/端点与
+非负宽度；`check_gradient` 校验 linear/radial、几何数字与 stops；
+`check_image` 校验宽高整数、mtype、UUID 与 transform；`check_shadow`
+校验样式、偏移/模糊/扩散与纯色；库颜色复用同一组检查。`file_schema`
+18 条、rpc 全量 331 条、fmt 与 clippy 通过。已知偏差：
+`grids`/`exports`/`interactions`、布局属性与 `applied-tokens` 未校验。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

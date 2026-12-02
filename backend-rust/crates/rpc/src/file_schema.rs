@@ -183,17 +183,24 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
             None => errors.push(format!("shape {id} :shapes is not a collection")),
         }
     }
-    for key in ["fills", "strokes"] {
-        if let Some(paints) = shape.get_kw(key) {
-            match paints.items() {
-                Some(items) => {
-                    if items.iter().any(|item| item.as_map().is_none()) {
-                        errors.push(format!("shape {id} :{key} has a non-map entry"));
-                    }
-                }
-                None => errors.push(format!("shape {id} :{key} is not a collection")),
-            }
-        }
+    if let Some(fills) = shape.get_kw("fills") {
+        check_paint_list(&format!("shape {id} :fills"), fills, Paint::Fill, errors);
+    }
+    if let Some(strokes) = shape.get_kw("strokes") {
+        check_paint_list(
+            &format!("shape {id} :strokes"),
+            strokes,
+            Paint::Stroke,
+            errors,
+        );
+    }
+    if let Some(shadows) = shape.get_kw("shadow") {
+        check_paint_list(
+            &format!("shape {id} :shadow"),
+            shadows,
+            Paint::Shadow,
+            errors,
+        );
     }
     if let Some(selrect) = shape.get_kw("selrect") {
         check_geometry(id, "selrect", selrect, errors);
@@ -293,6 +300,386 @@ fn check_blur(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
             errors.push(format!("shape {shape} :blur :value is not a number"));
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Paint {
+    Fill,
+    Stroke,
+    Shadow,
+}
+
+const FILL_KEYS: [&str; 6] = [
+    "fill-color-ref-file",
+    "fill-color-ref-id",
+    "fill-opacity",
+    "fill-color",
+    "fill-color-gradient",
+    "fill-image",
+];
+
+const STROKE_KEYS: [&str; 18] = [
+    "stroke-color-ref-file",
+    "stroke-color-ref-id",
+    "stroke-opacity",
+    "stroke-style",
+    "stroke-width",
+    "stroke-width-top",
+    "stroke-width-right",
+    "stroke-width-bottom",
+    "stroke-width-left",
+    "stroke-dash",
+    "stroke-gap",
+    "stroke-alignment",
+    "stroke-cap-start",
+    "stroke-cap-end",
+    "stroke-color",
+    "stroke-color-gradient",
+    "stroke-image",
+    "hidden",
+];
+
+const GRADIENT_KEYS: [&str; 7] = [
+    "type", "start-x", "start-y", "end-x", "end-y", "width", "stops",
+];
+
+const IMAGE_KEYS: [&str; 7] = [
+    "width",
+    "height",
+    "mtype",
+    "id",
+    "name",
+    "keep-aspect-ratio",
+    "transform",
+];
+
+const SHADOW_KEYS: [&str; 8] = [
+    "id", "style", "offset-x", "offset-y", "blur", "spread", "hidden", "color",
+];
+
+const STROKE_STYLES: [&str; 4] = ["solid", "dotted", "dashed", "mixed"];
+const STROKE_ALIGNMENTS: [&str; 3] = ["center", "inner", "outer"];
+const STROKE_CAPS: [&str; 7] = [
+    "round",
+    "square",
+    "line-arrow",
+    "triangle-arrow",
+    "square-marker",
+    "circle-marker",
+    "diamond-marker",
+];
+const GRADIENT_TYPES: [&str; 2] = ["linear", "radial"];
+const SHADOW_STYLES: [&str; 2] = ["drop-shadow", "inner-shadow"];
+
+fn check_paint_list(label: &str, value: &Value, paint: Paint, errors: &mut Vec<String>) {
+    let Some(items) = value.items() else {
+        errors.push(format!("{label} is not a collection"));
+        return;
+    };
+    for (index, item) in items.iter().enumerate() {
+        let Some(map) = item.as_map() else {
+            errors.push(format!("{label} has a non-map entry"));
+            continue;
+        };
+        let label = format!("{label}[{index}]");
+        match paint {
+            Paint::Fill => check_fill(&label, map, errors),
+            Paint::Stroke => check_stroke(&label, map, errors),
+            Paint::Shadow => check_shadow(&label, map, errors),
+        }
+    }
+}
+
+/// `schema:fill`: closed attrs with exactly one color source.
+fn check_fill(label: &str, fill: &transit::Map, errors: &mut Vec<String>) {
+    check_closed(label, fill, &FILL_KEYS, errors);
+    check_uuid(label, fill, "fill-color-ref-file", errors);
+    check_uuid(label, fill, "fill-color-ref-id", errors);
+    check_unit(label, fill, "fill-opacity", errors);
+    check_hex(label, fill, "fill-color", errors);
+    if let Some(gradient) = fill.get_kw("fill-color-gradient") {
+        check_gradient(&format!("{label} :fill-color-gradient"), gradient, errors);
+    }
+    if let Some(image) = fill.get_kw("fill-image") {
+        check_image(&format!("{label} :fill-image"), image, errors);
+    }
+    check_one_kind(
+        label,
+        fill,
+        &["fill-color", "fill-color-gradient", "fill-image"],
+        errors,
+    );
+}
+
+/// `schema:stroke`: closed attrs, style/width/cap enums, one color source.
+fn check_stroke(label: &str, stroke: &transit::Map, errors: &mut Vec<String>) {
+    check_closed(label, stroke, &STROKE_KEYS, errors);
+    check_uuid(label, stroke, "stroke-color-ref-file", errors);
+    check_uuid(label, stroke, "stroke-color-ref-id", errors);
+    check_number(label, stroke, "stroke-opacity", errors);
+    check_one_of(label, stroke, "stroke-style", &STROKE_STYLES, errors);
+    check_non_negative(label, stroke, "stroke-width", errors);
+    for key in [
+        "stroke-width-top",
+        "stroke-width-right",
+        "stroke-width-bottom",
+        "stroke-width-left",
+    ] {
+        check_non_negative(label, stroke, key, errors);
+    }
+    check_number(label, stroke, "stroke-dash", errors);
+    check_number(label, stroke, "stroke-gap", errors);
+    check_one_of(
+        label,
+        stroke,
+        "stroke-alignment",
+        &STROKE_ALIGNMENTS,
+        errors,
+    );
+    check_cap(label, stroke, "stroke-cap-start", errors);
+    check_cap(label, stroke, "stroke-cap-end", errors);
+    check_hex(label, stroke, "stroke-color", errors);
+    if let Some(gradient) = stroke.get_kw("stroke-color-gradient") {
+        check_gradient(&format!("{label} :stroke-color-gradient"), gradient, errors);
+    }
+    if let Some(image) = stroke.get_kw("stroke-image") {
+        check_image(&format!("{label} :stroke-image"), image, errors);
+    }
+    check_bool(label, stroke, "hidden", errors);
+    check_one_kind(
+        label,
+        stroke,
+        &["stroke-color", "stroke-color-gradient", "stroke-image"],
+        errors,
+    );
+}
+
+/// `schema:gradient`: closed map with numeric geometry and color stops.
+fn check_gradient(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(gradient) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_closed(label, gradient, &GRADIENT_KEYS, errors);
+    check_one_of(label, gradient, "type", &GRADIENT_TYPES, errors);
+    for key in ["start-x", "start-y", "end-x", "end-y", "width"] {
+        check_number(label, gradient, key, errors);
+    }
+    match gradient.get_kw("stops").and_then(Value::items) {
+        Some(items) if !items.is_empty() => {
+            for (index, item) in items.iter().enumerate() {
+                check_gradient_stop(&format!("{label} :stops[{index}]"), item, errors);
+            }
+        }
+        Some(_) => errors.push(format!("{label} :stops is empty")),
+        None => errors.push(format!("{label} has no vector :stops")),
+    }
+}
+
+fn check_gradient_stop(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(stop) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_closed(label, stop, &["color", "opacity", "offset"], errors);
+    check_hex(label, stop, "color", errors);
+    check_unit(label, stop, "opacity", errors);
+    check_unit(label, stop, "offset", errors);
+    if stop.get_kw("offset").is_none() {
+        errors.push(format!("{label} has no :offset"));
+    }
+}
+
+/// `schema:image`: closed map with media metadata and an optional transform.
+fn check_image(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(image) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_closed(label, image, &IMAGE_KEYS, errors);
+    for key in ["width", "height"] {
+        match image.get_kw(key) {
+            Some(value) if value.as_i64().is_some_and(|size| size >= 0) => {}
+            Some(_) => errors.push(format!("{label} :{key} is not a non-negative integer")),
+            None => errors.push(format!("{label} has no :{key}")),
+        }
+    }
+    if image.get_kw("mtype").and_then(Value::as_str).is_none() {
+        errors.push(format!("{label} has no string :mtype"));
+    }
+    match image.get_kw("id").and_then(Value::as_uuid) {
+        Some(_) => {}
+        None => errors.push(format!("{label} has no uuid :id")),
+    }
+    if let Some(name) = image.get_kw("name") {
+        if name.as_str().is_none() {
+            errors.push(format!("{label} :name is not a string"));
+        }
+    }
+    check_bool(label, image, "keep-aspect-ratio", errors);
+    if let Some(transform) = image.get_kw("transform") {
+        let Some(transform) = transform.as_map() else {
+            errors.push(format!("{label} :transform is not a map"));
+            return;
+        };
+        check_closed(
+            &format!("{label} :transform"),
+            transform,
+            &["x", "y", "width", "height"],
+            errors,
+        );
+        for key in ["x", "y", "width", "height"] {
+            check_number(&format!("{label} :transform"), transform, key, errors);
+        }
+    }
+}
+
+/// `schema:shadow`: closed map with a style and a plain color.
+fn check_shadow(label: &str, shadow: &transit::Map, errors: &mut Vec<String>) {
+    check_closed(label, shadow, &SHADOW_KEYS, errors);
+    if let Some(id) = shadow.get_kw("id") {
+        if !id.is_nil() && id.as_uuid().is_none() {
+            errors.push(format!("{label} :id is not a uuid"));
+        }
+    }
+    check_one_of(label, shadow, "style", &SHADOW_STYLES, errors);
+    for key in ["offset-x", "offset-y", "spread"] {
+        check_number(label, shadow, key, errors);
+    }
+    check_non_negative(label, shadow, "blur", errors);
+    check_bool(label, shadow, "hidden", errors);
+    match shadow.get_kw("color") {
+        Some(color) => check_shadow_color(&format!("{label} :color"), color, errors),
+        None => errors.push(format!("{label} has no :color")),
+    }
+}
+
+fn check_shadow_color(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(color) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_closed(
+        label,
+        color,
+        &["opacity", "ref-id", "ref-file", "color"],
+        errors,
+    );
+    check_unit(label, color, "opacity", errors);
+    check_uuid(label, color, "ref-id", errors);
+    check_uuid(label, color, "ref-file", errors);
+    match color.get_kw("color") {
+        Some(_) => check_hex(label, color, "color", errors),
+        None => errors.push(format!("{label} has no :color")),
+    }
+}
+
+fn check_closed(label: &str, map: &transit::Map, allowed: &[&str], errors: &mut Vec<String>) {
+    for key in map.keys() {
+        let Some(name) = key.as_keyword().or_else(|| key.as_str()) else {
+            continue;
+        };
+        if !allowed.contains(&name) {
+            errors.push(format!("{label} has unknown key :{name}"));
+        }
+    }
+}
+
+fn check_uuid(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.is_nil() && value.as_uuid().is_none() {
+            errors.push(format!("{label} :{key} is not a uuid"));
+        }
+    }
+}
+
+fn check_number(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
+            errors.push(format!("{label} :{key} is not a number"));
+        }
+    }
+}
+
+fn check_non_negative(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        let valid = match value {
+            Value::Integer(number) => *number >= 0,
+            other => other.as_f64().is_some_and(|number| number >= 0.0),
+        };
+        if !valid {
+            errors.push(format!("{label} :{key} is not a non-negative number"));
+        }
+    }
+}
+
+fn check_unit(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !unit_number(value) {
+            errors.push(format!("{label} :{key} is not between 0 and 1"));
+        }
+    }
+}
+
+fn check_hex(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !value.as_str().is_some_and(hex_color) {
+            errors.push(format!("{label} :{key} is not a hex color"));
+        }
+    }
+}
+
+fn check_bool(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !matches!(value, Value::Bool(_)) {
+            errors.push(format!("{label} :{key} is not a boolean"));
+        }
+    }
+}
+
+fn check_one_of(
+    label: &str,
+    map: &transit::Map,
+    key: &str,
+    values: &[&str],
+    errors: &mut Vec<String>,
+) {
+    if let Some(value) = map.get_kw(key) {
+        match value.as_keyword() {
+            Some(name) if values.contains(&name) => {}
+            Some(name) => errors.push(format!("{label} :{key} has unknown value :{name}")),
+            None => errors.push(format!("{label} :{key} is not a keyword")),
+        }
+    }
+}
+
+fn check_cap(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if value.is_nil() {
+            return;
+        }
+        match value.as_keyword() {
+            Some(name) if STROKE_CAPS.contains(&name) => {}
+            Some(name) => errors.push(format!("{label} :{key} has unknown cap :{name}")),
+            None => errors.push(format!("{label} :{key} is not a keyword")),
+        }
+    }
+}
+
+fn check_one_kind(label: &str, map: &transit::Map, keys: &[&str], errors: &mut Vec<String>) {
+    let kinds = keys.iter().filter(|key| map.get_kw(key).is_some()).count();
+    if kinds != 1 {
+        let names: Vec<String> = keys.iter().map(|key| format!(":{key}")).collect();
+        errors.push(format!("{label} needs exactly one of {}", names.join("/")));
+    }
+}
+
+fn hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let digits = bytes.len().checked_sub(1);
+    matches!(digits, Some(3 | 6))
+        && bytes.first() == Some(&b'#')
+        && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
 /// `schema:text-attrs`: the paragraph tree and the optional position data.
@@ -559,9 +946,15 @@ fn check_colors(colors: Option<&Value>, errors: &mut Vec<String>) {
             ));
         }
         if let Some(plain) = color.get_kw("color") {
-            if plain.as_str().is_none() {
-                errors.push(format!("color {id} :color is not a string"));
+            if !plain.as_str().is_some_and(hex_color) {
+                errors.push(format!("color {id} :color is not a hex color"));
             }
+        }
+        if let Some(gradient) = color.get_kw("gradient") {
+            check_gradient(&format!("color {id} :gradient"), gradient, errors);
+        }
+        if let Some(image) = color.get_kw("image") {
+            check_image(&format!("color {id} :image"), image, errors);
         }
     }
 }
@@ -1144,6 +1537,206 @@ mod tests {
         assert_eq!(
             body.get_kw("code").and_then(Value::as_keyword),
             Some("data-validation")
+        );
+    }
+
+    #[test]
+    fn a_fill_needs_one_color_kind_and_a_valid_gradient() {
+        let shape = Uuid::from_u128(2);
+        let gradient = Value::map([
+            (Value::kw("type"), Value::kw("linear")),
+            (Value::kw("start-x"), Value::Integer(0)),
+            (Value::kw("start-y"), Value::Integer(0)),
+            (Value::kw("end-x"), Value::Integer(10)),
+            (Value::kw("end-y"), Value::Integer(0)),
+            (Value::kw("width"), Value::Integer(10)),
+            (
+                Value::kw("stops"),
+                Value::vector([
+                    Value::map([
+                        (Value::kw("color"), Value::str("#ff0000")),
+                        (Value::kw("offset"), Value::Double(0.0)),
+                    ]),
+                    Value::map([
+                        (Value::kw("color"), Value::str("#00ff00")),
+                        (Value::kw("offset"), Value::Double(1.0)),
+                    ]),
+                ]),
+            ),
+        ]);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("fills"),
+                Value::vector([Value::map([
+                    (Value::kw("fill-color"), Value::str("#ff0000")),
+                    (Value::kw("fill-color-gradient"), gradient),
+                    (Value::kw("fill-opacity"), Value::Double(1.5)),
+                ])]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":fills[0] needs exactly one of")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":fill-opacity is not between")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn a_stroke_checks_style_width_and_caps() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("strokes"),
+                Value::vector([Value::map([
+                    (Value::kw("stroke-style"), Value::str("solid")),
+                    (Value::kw("stroke-width"), Value::Integer(-1)),
+                    (Value::kw("stroke-cap-start"), Value::kw("bad")),
+                    (Value::kw("stroke-color"), Value::str("#fff")),
+                ])]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":stroke-style is not a keyword")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":stroke-width is not a non-negative number")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":stroke-cap-start has unknown cap")),
+            "{dump}"
+        );
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.contains("needs exactly one of")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn a_shadow_checks_style_blur_and_color() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("shadow"),
+                Value::vector([
+                    Value::map([
+                        (Value::kw("style"), Value::kw("inner-shadow")),
+                        (Value::kw("offset-x"), Value::Integer(0)),
+                        (Value::kw("offset-y"), Value::Integer(2)),
+                        (Value::kw("blur"), Value::Integer(-1)),
+                        (Value::kw("spread"), Value::Integer(0)),
+                        (Value::kw("hidden"), Value::Bool(false)),
+                        (
+                            Value::kw("color"),
+                            Value::map([(Value::kw("color"), Value::str("#000000"))]),
+                        ),
+                    ]),
+                    Value::map([
+                        (Value::kw("style"), Value::kw("drop-shadow")),
+                        (Value::kw("color"), Value::map([])),
+                        (Value::kw("extra"), Value::Bool(true)),
+                    ]),
+                ]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":blur is not a non-negative number")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":shadow[1] has unknown key :extra")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":shadow[1] :color has no :color")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn library_colors_validate_gradients_and_images() {
+        let mut data = valid_file();
+        let colors = Value::map([
+            (
+                Value::Uuid(Uuid::from_u128(10)),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::from_u128(10))),
+                    (Value::kw("name"), Value::str("Gradient")),
+                    (
+                        Value::kw("gradient"),
+                        Value::map([(Value::kw("type"), Value::kw("radial"))]),
+                    ),
+                ]),
+            ),
+            (
+                Value::Uuid(Uuid::from_u128(11)),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::from_u128(11))),
+                    (Value::kw("name"), Value::str("Image")),
+                    (
+                        Value::kw("image"),
+                        Value::map([
+                            (Value::kw("width"), Value::Integer(-1)),
+                            (Value::kw("height"), Value::Integer(10)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        set_key(&mut data, "colors", colors);
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":gradient has no vector :stops")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":image :width is not a non-negative integer")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":image has no string :mtype")),
+            "{dump}"
         );
     }
 }

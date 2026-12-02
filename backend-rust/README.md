@@ -1005,6 +1005,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   写 tagged 值；DTCG 键保持原大小写。binfile 108 条、rpc `binfile`
   19 条、fmt 与 clippy 通过。已知偏差：`tokens-status` 未转 id、
   `$extensions` 与引用解析未移植。
+- M235 已有：填充/描边/阴影 schema。`check_fill`/`check_stroke`
+  校验闭集键、颜色/渐变/图片三选一、透明度、hex、描边样式/对齐/
+  端点与非负宽度；`check_gradient` 校验类型、几何与 stops；
+  `check_image` 校验宽高、mtype、UUID 与 transform；`check_shadow`
+  校验样式、偏移/模糊/扩散与纯色；库颜色复用同一组检查。
+  `file_schema` 18 条、rpc 全量 331 条、fmt 与 clippy 通过。
+  已知偏差：`grids`/`exports`/`interactions`、布局属性与
+  `applied-tokens` 未校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
