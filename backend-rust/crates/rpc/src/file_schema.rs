@@ -41,7 +41,7 @@ pub fn validate_file_data(data: &Value) -> Vec<String> {
     check_colors(map.get_kw("colors"), &mut errors);
     check_typographies(map.get_kw("typographies"), &mut errors);
     check_options(map.get_kw("options"), &mut errors);
-    check_plugin_data(map.get_kw("plugin-data"), &mut errors);
+    check_plugin_data("plugin-data", map.get_kw("plugin-data"), &mut errors);
     check_tokens_lib(map.get_kw("tokens-lib"), &mut errors);
     check_tokens_status(map.get_kw("tokens-status"), &mut errors);
     if let Some(source) = map.get_kw("tokens-source") {
@@ -108,7 +108,11 @@ fn check_container(
     let label = format!("{kind} {id}");
     check_optional_string(container, "path", &label, errors);
     check_optional_instant(container, "modified-at", &label, errors);
-    check_plugin_data(container.get_kw("plugin-data"), errors);
+    check_plugin_data(
+        &format!("{label} :plugin-data"),
+        container.get_kw("plugin-data"),
+        errors,
+    );
     if let Some(kind_value) = container.get_kw("type") {
         match kind_value.as_keyword() {
             Some("page" | "component") => {}
@@ -1245,6 +1249,11 @@ fn check_shape_generic(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>)
     if let Some(tokens) = shape.get_kw("applied-tokens") {
         check_applied_tokens(&format!("{label} :applied-tokens"), tokens, errors);
     }
+    check_plugin_data(
+        &format!("{label} :plugin-data"),
+        shape.get_kw("plugin-data"),
+        errors,
+    );
     check_layout_attrs(id, shape, errors);
 }
 
@@ -2003,7 +2012,11 @@ fn check_colors(colors: Option<&Value>, errors: &mut Vec<String>) {
         }
         let label = format!("color {id}");
         check_optional_instant(color, "modified-at", &label, errors);
-        check_plugin_data(color.get_kw("plugin-data"), errors);
+        check_plugin_data(
+            &format!("{label} :plugin-data"),
+            color.get_kw("plugin-data"),
+            errors,
+        );
     }
 }
 
@@ -2078,29 +2091,29 @@ fn check_options(options: Option<&Value>, errors: &mut Vec<String>) {
 }
 
 /// `schema:plugin-data`: keyword plugin ids to string-to-string maps.
-fn check_plugin_data(plugin_data: Option<&Value>, errors: &mut Vec<String>) {
+fn check_plugin_data(label: &str, plugin_data: Option<&Value>, errors: &mut Vec<String>) {
     let Some(plugin_data) = plugin_data else {
         return;
     };
     let Some(plugin_data) = plugin_data.as_map() else {
-        errors.push("plugin-data is not a map".to_owned());
+        errors.push(format!("{label} is not a map"));
         return;
     };
     for (key, value) in plugin_data.iter() {
         let Some(plugin) = key.as_keyword() else {
-            errors.push("plugin-data contains a non-keyword key".to_owned());
+            errors.push(format!("{label} contains a non-keyword key"));
             continue;
         };
         let Some(entries) = value.as_map() else {
-            errors.push(format!("plugin-data :{plugin} is not a map"));
+            errors.push(format!("{label} :{plugin} is not a map"));
             continue;
         };
         for (entry_key, entry_value) in entries.iter() {
             if entry_key.as_str().is_none() {
-                errors.push(format!("plugin-data :{plugin} contains a non-string key"));
+                errors.push(format!("{label} :{plugin} contains a non-string key"));
             }
             if entry_value.as_str().is_none() {
-                errors.push(format!("plugin-data :{plugin} contains a non-string value"));
+                errors.push(format!("{label} :{plugin} contains a non-string value"));
             }
         }
     }
@@ -4188,6 +4201,38 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains(":overlay-position has no :y")),
+            "{errors:?}"
+        );
+
+        let bad_shape_plugin_data = Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("plugin-data"), Value::str("nope")),
+        ]);
+        let errors = validate_file_data(&file_with_shape(bad_shape_plugin_data));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":plugin-data is not a map")),
+            "{errors:?}"
+        );
+
+        let bad_shape_plugin_entry = Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("plugin-data"),
+                Value::map([(
+                    Value::kw("my.plugin"),
+                    Value::map([(Value::str("k"), Value::Integer(2))]),
+                )]),
+            ),
+        ]);
+        let errors = validate_file_data(&file_with_shape(bad_shape_plugin_entry));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":plugin-data :my.plugin contains a non-string value")),
             "{errors:?}"
         );
     }

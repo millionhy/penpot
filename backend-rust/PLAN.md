@@ -2332,14 +2332,19 @@ hidden。删除 `SHADOW_KEYS`。rpc lib 362 条通过，fmt 与 clippy 通过。
 M263 补 token-set tokens 有序 map：`check_token_set` 在检查 token
 内容前先要求 `:tokens` 是 ordered map，普通 map 直接报错并停止下钻。
 既有两处 token 夹具改用 ordered map，新增普通 map 被拒绝的断言。
-rpc lib 362 条通过，fmt 与 clippy 通过。已知偏差：`schema:token` 的
-`:value` 仍只查键存在，未逐项校验值形状。
+rpc lib 362 条通过，fmt 与 clippy 通过。`schema:token` 的 `:value`
+是 `::sm/any`，所以只要求键存在，与 malli 一致。
 
 M264 补 token 集合字段：`check_string_set` 与 `check_uuid_set` 只接受
 set/ordered-set。tokens-lib 的 active-themes、token-theme 的 sets、
 tokens-status 的两个 id 集合改走这两个助手；夹具换成 set，并新增
 vector 被拒的断言。过长测试拆成三条用例。rpc lib 364 条通过，fmt
 与 clippy 通过。已知偏差：active-themes 不校验主题路径是否存在。
+
+M265 补 shape plugin-data：`check_plugin_data` 改为接受标签，顶层、
+页面/组件容器、库颜色与每个 shape 都走同一检查；shape 级错误带
+shape id 前缀。新增 shape 非 map 与嵌套非字符串值两条断言。rpc lib
+364 条通过，fmt 与 clippy 通过。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
