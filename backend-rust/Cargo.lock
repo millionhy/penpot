@@ -1229,6 +1229,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileschema"
+version = "0.1.0"
+dependencies = [
+ "errors",
+ "transit",
+ "uuid",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2748,6 +2757,7 @@ dependencies = [
  "config",
  "errors",
  "fdata",
+ "fileschema",
  "flate2",
  "http-body-util",
  "httpclient",

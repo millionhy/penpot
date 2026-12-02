@@ -2646,6 +2646,11 @@ skip_changes，由 skip-validate 参数填充；pg 默认严格校验，soft 模
 条、rpc lib 405 条、rpc 文件集成 159 条、pg 76 条通过；fmt 与 clippy 通过。
 已知偏差：变更校验仍是 Rust 自写子集，完整 malli 对齐继续。
 
+M322 把 rpc 的 file_schema 全部检查搬到新 crate crates/fileschema；
+rpc/src/file_schema.rs 改成 pub use 转发，pg 侧 rpc::file_schema::* 路径
+不变。fileschema 58 条、rpc lib 347 条、pg 76 条通过；fmt 与 clippy 通过。
+已知偏差：纯搬家，add-obj :obj 仍走浅检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

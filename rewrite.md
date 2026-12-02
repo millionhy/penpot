@@ -6031,6 +6031,21 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.417 本轮（2026-12-03，第四百一十六批：backend-rust M322 抽出共享 fileschema）
+
+- 目标：让文件数据校验与变更校验共用同一份形状检查，为 `add-obj` 接完整
+  `cts/schema:shape` 做准备。
+- 实现：`rpc::file_schema` 的全部检查移到新 crate `crates/fileschema`；
+  `rpc/src/file_schema.rs` 改成一层 `pub use` 转发，`pg` 里
+  `rpc::file_schema::*` 的调用路径保持不变。
+- 测试：fileschema 58 条、rpc lib 347 条、pg 76 条通过；fmt 与 clippy
+  （fileschema/rpc/pg，all targets，`-D warnings`）通过。
+- 已知偏差：本轮只是搬家，`add-obj :obj` 仍是浅检查，下一批再接完整形状
+  schema。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.416 本轮（2026-12-03，第四百一十五批：backend-rust M321 change schema 默认校验）
 
 - 目标：对齐参考 `process-changes` 的默认行为，让 `update-file` 无条件

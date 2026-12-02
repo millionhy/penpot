@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M322 已有：共享 `fileschema` crate。`rpc::file_schema` 的全部检查搬到
+  `crates/fileschema`，`rpc` 侧改为 `pub use` 转发，`pg` 的调用路径不变。
+  fileschema 58 条、rpc lib 347 条、pg 76 条通过。已知偏差：纯搬家，
+  `add-obj :obj` 仍是浅检查。
 - M321 已有：update-file 默认 change schema 校验。`ValidationMode` 新增
   `skip_changes`，由 `skip-validate` 填充；pg 默认严格校验，soft 模式记
   日志，skip 模式跳过。changes 77 条、rpc lib 405 条、rpc 文件集成 159

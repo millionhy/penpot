@@ -1,0 +1,16 @@
+[package]
+name = "fileschema"
+description = "Structural schema checks shared by file data and change validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+errors = { path = "../errors" }
+transit = { path = "../transit" }
+uuid.workspace = true
+
+[lints]
+workspace = true
