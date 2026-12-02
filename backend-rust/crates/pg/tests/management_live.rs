@@ -195,3 +195,86 @@ async fn update_theme_writes_the_column_and_reports_a_missing_row() {
         .execute(pool)
         .await;
 }
+
+#[tokio::test]
+#[ignore = "needs disposable PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn non_member_invitations_read_live_emails_and_delete_them() {
+    let database = database();
+    let pool = database.pool();
+    let owner = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let member_email = format!("member-{member}@example.com");
+
+    for (id, email) in [
+        (owner, format!("owner-{owner}@example.com")),
+        (member, member_email.clone()),
+    ] {
+        sqlx::query(
+            "INSERT INTO profile (id, email, fullname, password, is_active) \
+             VALUES ($1, $2, 'Rust Invitation', $3, true)",
+        )
+        .bind(id)
+        .bind(email)
+        .bind(LIVE_HASH)
+        .execute(pool)
+        .await
+        .expect("insert profile");
+    }
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'Rust Invitations')")
+        .bind(team)
+        .execute(pool)
+        .await
+        .expect("insert team");
+    for email in [member_email.as_str(), "external@example.com"] {
+        sqlx::query(
+            "INSERT INTO team_invitation (team_id, email_to, role, valid_until) \
+             VALUES ($1, $2, 'editor', now() + interval '1 hour')",
+        )
+        .bind(team)
+        .bind(email)
+        .execute(pool)
+        .await
+        .expect("insert invitation");
+    }
+
+    let store = PgProfileStore::new(database.clone());
+    assert_eq!(
+        store.profile_emails(&[member]).await.expect("member email"),
+        vec![member_email.clone()]
+    );
+    assert!(store
+        .non_member_invitation_exists(&[team], std::slice::from_ref(&member_email))
+        .await
+        .expect("exists"));
+    assert!(store
+        .non_member_invitation_exists(&[team], &[])
+        .await
+        .expect("empty member set"));
+
+    store
+        .delete_non_member_invitations(&[team], &[member])
+        .await
+        .expect("delete non-members");
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT email_to FROM team_invitation WHERE team_id = $1 ORDER BY email_to",
+    )
+    .bind(team)
+    .fetch_all(pool)
+    .await
+    .expect("remaining invitations");
+    assert_eq!(remaining, std::slice::from_ref(&member_email));
+    assert!(!store
+        .non_member_invitation_exists(&[team], std::slice::from_ref(&member_email))
+        .await
+        .expect("exists after delete"));
+
+    let _ = sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM profile WHERE id = ANY($1)")
+        .bind(&[owner, member][..])
+        .execute(pool)
+        .await;
+}

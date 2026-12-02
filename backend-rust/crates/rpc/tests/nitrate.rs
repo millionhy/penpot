@@ -2239,11 +2239,6 @@ struct InvitationStore {
     rows: Vec<OrganizationInvitation>,
     deleted: Mutex<Vec<(Uuid, String, Vec<Uuid>)>>,
     deleted_all: Mutex<Vec<(Uuid, Vec<Uuid>)>>,
-    member_ids: Mutex<Vec<Vec<Uuid>>>,
-    member_emails: Vec<String>,
-    exists: bool,
-    exists_queries: Mutex<Vec<(Vec<Uuid>, Vec<String>)>>,
-    deleted_non_member: Mutex<Vec<(Vec<Uuid>, Vec<Uuid>)>>,
 }
 
 #[async_trait::async_trait]
@@ -2279,38 +2274,6 @@ impl NitrateInvitationStore for InvitationStore {
             .lock()
             .expect("deleted all")
             .push((organization_id, team_ids.to_vec()));
-        Ok(())
-    }
-
-    async fn profile_emails(&self, member_ids: &[Uuid]) -> Result<Vec<String>, Cause> {
-        self.member_ids
-            .lock()
-            .expect("member ids")
-            .push(member_ids.to_vec());
-        Ok(self.member_emails.clone())
-    }
-
-    async fn exists_non_member_team_invitations(
-        &self,
-        team_ids: &[Uuid],
-        member_emails: &[String],
-    ) -> Result<bool, Cause> {
-        self.exists_queries
-            .lock()
-            .expect("exists queries")
-            .push((team_ids.to_vec(), member_emails.to_vec()));
-        Ok(self.exists)
-    }
-
-    async fn delete_non_member_team_invitations(
-        &self,
-        team_ids: &[Uuid],
-        member_ids: &[Uuid],
-    ) -> Result<(), Cause> {
-        self.deleted_non_member
-            .lock()
-            .expect("deleted non member")
-            .push((team_ids.to_vec(), member_ids.to_vec()));
         Ok(())
     }
 }
@@ -2467,109 +2430,6 @@ async fn delete_all_organization_invitations_is_public() {
     assert_eq!(deleted_all.len(), 1);
     assert_eq!(deleted_all[0].0, ORGANIZATION);
     assert_eq!(deleted_all[0].1.len(), 5);
-}
-
-fn non_member_invitation_params() -> Value {
-    Value::map([
-        (
-            Value::kw("team-ids"),
-            Value::Array(vec![
-                Value::Uuid(Uuid::from_u128(0x31)),
-                Value::Uuid(Uuid::from_u128(0x32)),
-            ]),
-        ),
-        (
-            Value::kw("member-ids"),
-            Value::Array(vec![
-                Value::Uuid(Uuid::from_u128(0x33)),
-                Value::Uuid(Uuid::from_u128(0x34)),
-            ]),
-        ),
-    ])
-}
-
-#[tokio::test]
-async fn exists_non_member_team_invitations_resolves_member_emails() {
-    let store = Arc::new(InvitationStore {
-        member_emails: vec!["member@example.com".to_owned()],
-        exists: true,
-        ..InvitationStore::default()
-    });
-    let router = invitation_router(summary_client(), Arc::clone(&store));
-    let response = send(
-        &router,
-        post_params(
-            "exists-organization-team-invitations-for-non-members",
-            Some(PROFILE),
-            non_member_invitation_params(),
-        ),
-    )
-    .await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        body(response).await.get_kw("exists"),
-        Some(&Value::Bool(true))
-    );
-    assert_eq!(
-        store.member_ids.lock().expect("member ids").as_slice(),
-        &[vec![Uuid::from_u128(0x33), Uuid::from_u128(0x34)]]
-    );
-    let queries = store.exists_queries.lock().expect("exists queries");
-    assert_eq!(queries.len(), 1);
-    assert_eq!(
-        queries[0].0,
-        vec![Uuid::from_u128(0x31), Uuid::from_u128(0x32)]
-    );
-    assert_eq!(queries[0].1, vec!["member@example.com".to_owned()]);
-}
-
-#[tokio::test]
-async fn exists_non_member_team_invitations_reports_false() {
-    let store = Arc::new(InvitationStore::default());
-    let router = invitation_router(summary_client(), Arc::clone(&store));
-    let response = send(
-        &router,
-        post_params(
-            "exists-organization-team-invitations-for-non-members",
-            Some(PROFILE),
-            non_member_invitation_params(),
-        ),
-    )
-    .await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        body(response).await.get_kw("exists"),
-        Some(&Value::Bool(false))
-    );
-}
-
-#[tokio::test]
-async fn delete_non_member_team_invitations_passes_the_ids() {
-    let store = Arc::new(InvitationStore::default());
-    let router = invitation_router(summary_client(), Arc::clone(&store));
-    let response = send(
-        &router,
-        post_params(
-            "delete-organization-team-invitations-for-non-members",
-            Some(PROFILE),
-            non_member_invitation_params(),
-        ),
-    )
-    .await;
-
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let deleted = store.deleted_non_member.lock().expect("deleted non member");
-    assert_eq!(deleted.len(), 1);
-    assert_eq!(
-        deleted[0].0,
-        vec![Uuid::from_u128(0x31), Uuid::from_u128(0x32)]
-    );
-    assert_eq!(
-        deleted[0].1,
-        vec![Uuid::from_u128(0x33), Uuid::from_u128(0x34)]
-    );
 }
 
 #[tokio::test]

@@ -539,23 +539,6 @@ pub trait NitrateInvitationStore: Send + Sync {
         organization_id: Uuid,
         team_ids: &[Uuid],
     ) -> Result<(), Cause>;
-
-    /// `sql:get-profile-emails-by-ids`: emails of non-deleted profiles.
-    async fn profile_emails(&self, member_ids: &[Uuid]) -> Result<Vec<String>, Cause>;
-
-    /// `sql:exists-non-member-organization-team-invitations`.
-    async fn exists_non_member_team_invitations(
-        &self,
-        team_ids: &[Uuid],
-        member_emails: &[String],
-    ) -> Result<bool, Cause>;
-
-    /// `sql:delete-non-member-organization-team-invitations`.
-    async fn delete_non_member_team_invitations(
-        &self,
-        team_ids: &[Uuid],
-        member_ids: &[Uuid],
-    ) -> Result<(), Cause>;
 }
 
 /// One organization invitation ready to be stored.
@@ -1022,56 +1005,19 @@ impl NitrateCommands {
                 );
 
                 let client = self.client.clone();
-                let store = Arc::clone(&invitations);
                 registry.register(
                     Command::new("delete-all-organization-invitations", move |ctx| {
-                        delete_all_organization_invitations(client.clone(), Arc::clone(&store), ctx)
+                        delete_all_organization_invitations(
+                            client.clone(),
+                            Arc::clone(&invitations),
+                            ctx,
+                        )
                     })
                     .public()
                     .params(ParamSchema::new([ParamSpec::required(
                         "organization-id",
                         ParamKind::Uuid,
                     )])),
-                );
-
-                let store = Arc::clone(&invitations);
-                registry.register(
-                    Command::new(
-                        "exists-organization-team-invitations-for-non-members",
-                        move |ctx| {
-                            exists_organization_team_invitations_for_non_members(
-                                Arc::clone(&store),
-                                ctx,
-                            )
-                        },
-                    )
-                    .params(ParamSchema::new([
-                        ParamSpec::required("team-ids", ParamKind::Vec(Box::new(ParamKind::Uuid))),
-                        ParamSpec::required(
-                            "member-ids",
-                            ParamKind::Vec(Box::new(ParamKind::Uuid)),
-                        ),
-                    ])),
-                );
-
-                let store = Arc::clone(&invitations);
-                registry.register(
-                    Command::new(
-                        "delete-organization-team-invitations-for-non-members",
-                        move |ctx| {
-                            delete_organization_team_invitations_for_non_members(
-                                Arc::clone(&store),
-                                ctx,
-                            )
-                        },
-                    )
-                    .params(ParamSchema::new([
-                        ParamSpec::required("team-ids", ParamKind::Vec(Box::new(ParamKind::Uuid))),
-                        ParamSpec::required(
-                            "member-ids",
-                            ParamKind::Vec(Box::new(ParamKind::Uuid)),
-                        ),
-                    ])),
                 );
             }
 
@@ -2582,60 +2528,6 @@ fn delete_all_organization_invitations(
         let team_ids = organization_team_ids(client.as_ref(), organization_id).await?;
         invitations
             .delete_all_organization_invitations(organization_id, &team_ids)
-            .await?;
-        Ok(CommandResult::empty())
-    })
-}
-
-fn non_member_invitation_params(
-    ctx: &crate::context::CommandContext,
-) -> Result<(Vec<Uuid>, Vec<Uuid>), Cause> {
-    let team_ids = ctx
-        .param("team-ids")
-        .and_then(Value::items)
-        .ok_or_else(params_validation)?
-        .into_iter()
-        .map(|item| item.as_uuid().ok_or_else(params_validation))
-        .collect::<Result<Vec<_>, _>>()?;
-    let member_ids = ctx
-        .param("member-ids")
-        .and_then(Value::items)
-        .ok_or_else(params_validation)?
-        .into_iter()
-        .map(|item| item.as_uuid().ok_or_else(params_validation))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((team_ids, member_ids))
-}
-
-/// `exists-organization-team-invitations-for-non-members`: whether a team in
-/// the request has a pending invitation for an email outside the member set.
-fn exists_organization_team_invitations_for_non_members(
-    invitations: Arc<dyn NitrateInvitationStore>,
-    ctx: crate::context::CommandContext,
-) -> HandlerFuture {
-    Box::pin(async move {
-        let (team_ids, member_ids) = non_member_invitation_params(&ctx)?;
-        let member_emails = invitations.profile_emails(&member_ids).await?;
-        let exists = invitations
-            .exists_non_member_team_invitations(&team_ids, &member_emails)
-            .await?;
-        Ok(CommandResult::ok(Value::map([(
-            Value::kw("exists"),
-            Value::Bool(exists),
-        )])))
-    })
-}
-
-/// `delete-organization-team-invitations-for-non-members`: drop pending
-/// invitations whose recipient is not in the supplied member set.
-fn delete_organization_team_invitations_for_non_members(
-    invitations: Arc<dyn NitrateInvitationStore>,
-    ctx: crate::context::CommandContext,
-) -> HandlerFuture {
-    Box::pin(async move {
-        let (team_ids, member_ids) = non_member_invitation_params(&ctx)?;
-        invitations
-            .delete_non_member_team_invitations(&team_ids, &member_ids)
             .await?;
         Ok(CommandResult::empty())
     })

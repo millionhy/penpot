@@ -59,7 +59,8 @@ const SQL_EXISTS_NON_MEMBER_INVITATIONS: &str = "SELECT EXISTS (SELECT 1 FROM te
 
 const SQL_DELETE_NON_MEMBER_INVITATIONS: &str = "DELETE FROM team_invitation \
   WHERE team_id = ANY($1) \
-    AND email_to <> ALL($2)";
+    AND email_to <> ALL($2) \
+ RETURNING email_to";
 
 #[async_trait]
 impl ManagementStore for PgProfileStore {
@@ -179,14 +180,25 @@ impl ManagementStore for PgProfileStore {
     async fn delete_non_member_invitations(
         &self,
         team_ids: &[Uuid],
-        emails: &[String],
+        member_ids: &[Uuid],
     ) -> Result<(), Cause> {
-        sqlx::query(SQL_DELETE_NON_MEMBER_INVITATIONS)
-            .bind(team_ids)
-            .bind(emails)
-            .execute(self.database().pool())
+        let mut tx = self.database().begin().await?;
+        let rows = sqlx::query(SQL_PROFILE_EMAILS)
+            .bind(member_ids)
+            .fetch_all(&mut *tx)
             .await
             .map_err(db::map_sqlx)?;
+        let emails: Vec<String> = rows
+            .into_iter()
+            .map(|row| row.try_get("email").map_err(db::map_sqlx))
+            .collect::<Result<_, _>>()?;
+        sqlx::query(SQL_DELETE_NON_MEMBER_INVITATIONS)
+            .bind(team_ids)
+            .bind(&emails)
+            .execute(&mut *tx)
+            .await
+            .map_err(db::map_sqlx)?;
+        tx.commit().await.map_err(db::map_sqlx)?;
         Ok(())
     }
 }

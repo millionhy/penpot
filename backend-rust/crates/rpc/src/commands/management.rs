@@ -96,7 +96,7 @@ pub trait ManagementStore: Send + Sync {
     async fn delete_non_member_invitations(
         &self,
         team_ids: &[Uuid],
-        emails: &[String],
+        member_ids: &[Uuid],
     ) -> Result<(), Cause>;
 }
 
@@ -516,8 +516,8 @@ fn update_profile_props(
 /// share.
 fn invitation_params() -> ParamSchema {
     ParamSchema::new([
-        ParamSpec::required("team-ids", ParamKind::Any),
-        ParamSpec::required("member-ids", ParamKind::Any),
+        ParamSpec::required("team-ids", ParamKind::Vec(Box::new(ParamKind::Uuid))),
+        ParamSpec::required("member-ids", ParamKind::Vec(Box::new(ParamKind::Uuid))),
     ])
 }
 
@@ -546,9 +546,8 @@ fn delete_non_member_invitations(
     Box::pin(async move {
         let team_ids = uuid_vector(&ctx, "team-ids")?;
         let member_ids = uuid_vector(&ctx, "member-ids")?;
-        let emails = store.profile_emails(&member_ids).await?;
         store
-            .delete_non_member_invitations(&team_ids, &emails)
+            .delete_non_member_invitations(&team_ids, &member_ids)
             .await?;
         Ok(CommandResult::empty())
     })

@@ -2476,6 +2476,14 @@ M286 补最后两条 Nitrate 管理命令：
 1 条 `#[ignore]`；fmt 与 clippy 通过。至此 S1 清单的 186 个唯一
 RPC 命令名全部在 Rust 注册。
 
+M287 归并非成员邀请命令：检查发现 `ManagementCommands` 已有同名
+`exists-organization-team-invitations-for-non-members` 与
+`delete-organization-team-invitations-for-non-members`，全局 registry
+会覆盖 M286 在 `NitrateCommands` 里的重复注册。删除重复路径后，管理
+端参数从 `Any` 收紧为 UUID 向量；delete 在单事务内重读邮箱并执行带
+`RETURNING email_to` 的删除。rpc management 30 条、nitrate 119 条
+通过；`management_live` 新增 1 条 `#[ignore]`；fmt 与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

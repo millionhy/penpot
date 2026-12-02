@@ -1219,6 +1219,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   再用 `email_to <> ALL(...)` 判断或删除非成员邀请。delete 在单事务
   内重读邮箱。rpc nitrate 122 条通过；pg live 新增 1 条 `#[ignore]`。
   至此 S1 清单的 186 个唯一 RPC 命令名全部注册。
+- M287 已有：非成员邀请命令归并。两条命令实际由
+  `ManagementCommands` 注册；M286 在 `NitrateCommands` 加的重复路径
+  会被全局 registry 覆盖，已删除。管理端参数收紧为 UUID 向量；
+  `delete_non_member_invitations` 在单事务内重读邮箱并执行带
+  `RETURNING email_to` 的删除。rpc management 30 条、nitrate 119 条
+  通过；`management_live` 新增 1 条 `#[ignore]`。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

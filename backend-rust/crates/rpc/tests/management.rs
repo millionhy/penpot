@@ -247,12 +247,12 @@ impl ManagementStore for Store {
     async fn delete_non_member_invitations(
         &self,
         team_ids: &[Uuid],
-        emails: &[String],
+        member_ids: &[Uuid],
     ) -> Result<(), Cause> {
         self.calls.lock().expect("calls").push(format!(
             "delete-invitations:{}:{}",
             team_ids.len(),
-            emails.len()
+            member_ids.len()
         ));
         Ok(())
     }
@@ -876,10 +876,7 @@ async fn delete_non_member_invitations_returns_204() {
     .await;
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        store.calls(),
-        vec!["emails:1".to_owned(), "delete-invitations:2:1".to_owned()]
-    );
+    assert_eq!(store.calls(), vec!["delete-invitations:2:1".to_owned()]);
 }
 
 #[tokio::test]
