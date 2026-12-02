@@ -366,6 +366,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         required: false,
     },
     KeySpec {
+        name: "error-report-webhook",
+        kind: ValueKind::Str,
+        default: None,
+        required: false,
+    },
+    KeySpec {
         name: "quotes-upload-chunks-per-session",
         kind: ValueKind::Int,
         default: Some("20"),

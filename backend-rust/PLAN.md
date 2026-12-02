@@ -2543,6 +2543,9 @@ M305 补 rlimit 启动重试：配置文件存在但解析失败时以空表启�
 M306 补 rlimit 拒绝事件落库：`RateLimiter` 在 Blocked 时调用
 `RateLimitReporter`，server 异步写 `server_error_report`（source 5）。
 
+M307 补 rlimit mattermost 通知：`error-report-webhook` 配置存在时，
+`MattermostRateLimitReporter` 异步 POST 拒绝摘要；`FanoutReporter` 同时落库。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

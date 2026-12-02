@@ -88,7 +88,7 @@ use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
 use rpc::file_update::{AutoSnapshotPolicy, FileDataWriter};
 use rpc::quotes::{QuoteChecker, QuoteStore, QuoteTarget};
-use rpc::rlimit::RateLimiter;
+use rpc::rlimit::{RateLimitReporter, RateLimiter};
 use rpc::{
     build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult,
     ConcurrencyLimiter, Options, Registry, TokenResolver,
@@ -105,7 +105,7 @@ use uuid::Uuid;
 use crate::builtin_templates::BuiltinTemplateSource;
 use crate::login_lockout::RedisLoginLockout;
 use crate::rlimit_redis::RedisRateLimit;
-use crate::rlimit_reporter::PgRateLimitReporter;
+use crate::rlimit_reporter::{FanoutReporter, MattermostRateLimitReporter, PgRateLimitReporter};
 use crate::worker_runtime::WorkerRuntime;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6061";
@@ -504,15 +504,25 @@ async fn load_rate_limiter(
             RateLimiter::new(table)
         }
     };
+    let version = config::release_version().full.unwrap_or_default();
+    let mut reporters: Vec<Arc<dyn RateLimitReporter>> = vec![Arc::new(PgRateLimitReporter::new(
+        database.clone(),
+        config.tenant().to_owned(),
+        config.public_uri().to_owned(),
+        version.clone(),
+    ))];
+    if let Some(webhook) = config.str("error-report-webhook") {
+        reporters.push(Arc::new(MattermostRateLimitReporter::new(
+            webhook.to_owned(),
+            config.tenant().to_owned(),
+            config.host().to_owned(),
+            config.public_uri().to_owned(),
+        )));
+    }
     let limiter = Arc::new(
         limiter
             .with_soft(flags.contains("soft-rpc-rlimit"))
-            .with_reporter(Arc::new(PgRateLimitReporter::new(
-                database.clone(),
-                config.tenant().to_owned(),
-                config.public_uri().to_owned(),
-                config::release_version().full.unwrap_or_default(),
-            ))),
+            .with_reporter(Arc::new(FanoutReporter::new(reporters))),
     );
     spawn_rlimit_watcher(Arc::clone(&limiter), path);
     Some(limiter)

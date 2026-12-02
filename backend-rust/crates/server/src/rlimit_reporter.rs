@@ -5,7 +5,12 @@
 //! (`~:hint`, `~:tenant`, `~:version`); the `context` and `value` strings
 //! differ from Clojure's pprint layout.
 
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+
 use db::Database;
+use httpclient::{HttpRequest, ReqwestTransport, SsrfPolicy, Transport};
 use rpc::rlimit::{LimitSample, RateLimitEvent, RateLimitReporter, Strategy};
 
 /// `source`/`version` column value for rate-limit rejections.
@@ -61,6 +66,84 @@ impl RateLimitReporter for PgRateLimitReporter {
     }
 }
 
+/// Fan-out used when both the database and mattermost are configured.
+pub struct FanoutReporter {
+    reporters: Vec<Arc<dyn RateLimitReporter>>,
+}
+
+impl FanoutReporter {
+    #[must_use]
+    pub fn new(reporters: Vec<Arc<dyn RateLimitReporter>>) -> Self {
+        Self { reporters }
+    }
+}
+
+impl RateLimitReporter for FanoutReporter {
+    fn report(&self, event: RateLimitEvent) {
+        for reporter in &self.reporters {
+            reporter.report(event.clone());
+        }
+    }
+}
+
+/// `app.loggers.mattermost` for the `:error-report-webhook`.
+///
+/// Unlike the JVM logger this only runs when the webhook is configured.
+pub struct MattermostRateLimitReporter {
+    transport: Arc<ReqwestTransport>,
+    webhook: String,
+    tenant: String,
+    host: String,
+    public_uri: String,
+}
+
+impl MattermostRateLimitReporter {
+    #[must_use]
+    pub fn new(
+        webhook: impl Into<String>,
+        tenant: impl Into<String>,
+        host: impl Into<String>,
+        public_uri: impl Into<String>,
+    ) -> Self {
+        Self {
+            transport: Arc::new(ReqwestTransport::new(SsrfPolicy::unrestricted())),
+            webhook: webhook.into(),
+            tenant: tenant.into(),
+            host: host.into(),
+            public_uri: public_uri.into(),
+        }
+    }
+}
+
+impl RateLimitReporter for MattermostRateLimitReporter {
+    fn report(&self, event: RateLimitEvent) {
+        let transport = Arc::clone(&self.transport);
+        let webhook = self.webhook.clone();
+        let text = mattermost_text(&event, &self.host, &self.tenant, &self.public_uri);
+        tokio::spawn(async move {
+            let request = HttpRequest {
+                method: "POST".to_owned(),
+                uri: webhook,
+                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                body: serde_json::json!({ "text": text }).to_string(),
+                timeout: Duration::from_secs(10),
+            };
+            match transport.send(request).await {
+                Ok(response) if response.status == 200 => {}
+                Ok(response) => {
+                    tracing::warn!(
+                        status = response.status,
+                        "mattermost rejected the rlimit notice"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "rlimit notice was not sent to mattermost");
+                }
+            }
+        });
+    }
+}
+
 fn report_json(event: &RateLimitEvent, tenant: &str, public_uri: &str, version: &str) -> String {
     let hint = format!("Rate Limit Rejection: {} for {}", event.method, event.uid);
     let context = format!(
@@ -104,6 +187,31 @@ fn strategy_name(strategy: Strategy) -> &'static str {
     }
 }
 
+fn mattermost_text(event: &RateLimitEvent, host: &str, tenant: &str, public_uri: &str) -> String {
+    let base = public_uri.trim_end_matches('/');
+    let mut text = format!(
+        "#notification | rlimit reject of {} for {}\n{base}/dbg/error/{}\n\
+         - host: #{host}\n- tenant: #{tenant}\n- origin: #rlimit\n\
+         - href: `{base}`\n\nRejected by:\n------------",
+        event.method, event.uid, event.id
+    );
+    if let Some(sample) = event.results.iter().find(|sample| !sample.allowed) {
+        let _ = write!(
+            text,
+            "\nMethod:         {}\nLimit Name:     {}\nLimit Strategy: {}",
+            event.method,
+            sample.name,
+            strategy_name(sample.strategy)
+        );
+    }
+    let _ = write!(
+        text,
+        "\n\nResults & Config:\n-----------------\n{}",
+        samples_string(&event.results)
+    );
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +250,28 @@ mod tests {
             .as_str()
             .expect("value")
             .contains(":rlimit/strategy :window"));
+    }
+
+    #[test]
+    fn mattermost_text_names_the_rejected_limit() {
+        let event = RateLimitEvent {
+            id: Uuid::nil(),
+            method: "main.get-file".to_owned(),
+            uid: "10.0.0.1".to_owned(),
+            tenant: "team".to_owned(),
+            results: vec![LimitSample {
+                name: "get-file".to_owned(),
+                strategy: Strategy::Window,
+                allowed: false,
+                remaining: 0,
+                reset_epoch_secs: 1_700_000_000,
+            }],
+        };
+        let text = mattermost_text(&event, "penpot.local", "team", "https://penpot.test/");
+        assert!(text.starts_with("#notification | rlimit reject of main.get-file for 10.0.0.1"));
+        assert!(text.contains("https://penpot.test/dbg/error/"));
+        assert!(text.contains("- host: #penpot.local"));
+        assert!(text.contains("Limit Name:     get-file"));
+        assert!(text.contains(":rlimit/strategy :window"));
     }
 }

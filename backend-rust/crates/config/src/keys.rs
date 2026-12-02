@@ -28,7 +28,6 @@ pub const PENDING_KEYS: &[&str] = &[
     "default-blob-version",
     "default-executor-parallelism",
     "default-rpc-rlimit",
-    "error-report-webhook",
     "exporter-shared-key",
     "font-max-file-size",
     "font-process-cpu",
