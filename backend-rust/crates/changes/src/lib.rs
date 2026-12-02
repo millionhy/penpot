@@ -132,13 +132,37 @@ pub fn validate_change(change: &Value) -> Vec<String> {
         return errors;
     };
     match kind {
+        "set-comment-thread-position" => check_set_comment_thread_position(map, &mut errors),
         "set-guide" => check_set_guide(map, &mut errors),
         "set-flow" => check_set_flow(map, &mut errors),
         "set-default-grid" => check_set_default_grid(map, &mut errors),
         "set-plugin-data" => check_set_plugin_data(map, &mut errors),
+        "add-page" => check_add_page(map, &mut errors),
+        "mod-page" => check_mod_page(map, &mut errors),
+        "del-page" => check_required_uuid(map, "id", "del-page", &mut errors),
+        "mov-page" => {
+            check_required_uuid(map, "id", "mov-page", &mut errors);
+            check_required_integer(map, "index", "mov-page", &mut errors);
+        }
         _ => {}
     }
     errors
+}
+
+fn check_set_comment_thread_position(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(
+        change,
+        "comment-thread-id",
+        "set-comment-thread-position",
+        errors,
+    );
+    check_required_uuid(change, "page-id", "set-comment-thread-position", errors);
+    check_maybe_uuid(change, "frame-id", "set-comment-thread-position", errors);
+    match change.get_kw("position") {
+        None => errors.push("set-comment-thread-position has no :position".to_owned()),
+        Some(position) if position.is_nil() => {}
+        Some(position) => check_point_at(position, "set-comment-thread-position :position", errors),
+    }
 }
 
 fn check_set_guide(change: &Map, errors: &mut Vec<String>) {
@@ -251,6 +275,24 @@ fn check_set_plugin_data(change: &Map, errors: &mut Vec<String>) {
     }
 }
 
+fn check_add_page(change: &Map, errors: &mut Vec<String>) {
+    check_optional_uuid(change, "id", "add-page", errors);
+    check_optional_string(change, "name", "add-page", errors);
+}
+
+fn check_mod_page(change: &Map, errors: &mut Vec<String>) {
+    check_required_uuid(change, "id", "mod-page", errors);
+    check_optional_string(change, "name", "mod-page", errors);
+    check_maybe_hex(change, "background", "mod-page", errors);
+    check_maybe_hex(change, "pixel-grid-color", "mod-page", errors);
+    check_maybe_safe_number(change, "pixel-grid-opacity", "mod-page", errors);
+    if let Some(value) = change.get_kw("background-token") {
+        if !value.is_nil() && !value.as_str().is_some_and(valid_token_name) {
+            errors.push("mod-page :background-token is not a token name".to_owned());
+        }
+    }
+}
+
 fn check_required_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
     match map.get_kw(key) {
         Some(value) if value.as_uuid().is_some() => {}
@@ -267,10 +309,34 @@ fn check_optional_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<Strin
     }
 }
 
+fn check_maybe_uuid(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.is_nil() || value.as_uuid().is_some() => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a uuid or nil")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_optional_string(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if value.as_str().is_none() {
+            errors.push(format!("{label} :{key} is not a string"));
+        }
+    }
+}
+
 fn check_required_string(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
     match map.get_kw(key) {
         Some(value) if value.as_str().is_some() => {}
         Some(_) => errors.push(format!("{label} :{key} is not a string")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_required_integer(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(Value::Integer(_)) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not an integer")),
         None => errors.push(format!("{label} has no :{key}")),
     }
 }
@@ -338,6 +404,28 @@ fn check_optional_number(map: &Map, key: &str, min: f64, label: &str, errors: &m
     }
 }
 
+fn check_maybe_safe_number(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.is_nil() || safe_number(value) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a safe number or nil")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_point_at(value: &Value, label: &str, errors: &mut Vec<String>) {
+    let Some(point) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    for key in ["x", "y"] {
+        match point.get_kw(key) {
+            Some(value) if safe_number(value) => {}
+            Some(_) => errors.push(format!("{label} :{key} is not a safe number")),
+            None => errors.push(format!("{label} has no :{key}")),
+        }
+    }
+}
+
 fn check_grid_color(params: &Map, label: &str, errors: &mut Vec<String>) {
     match params.get_kw("color") {
         Some(value) => {
@@ -363,6 +451,14 @@ fn check_optional_hex(map: &Map, key: &str, label: &str, errors: &mut Vec<String
     }
 }
 
+fn check_maybe_hex(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.is_nil() || value.as_str().is_some_and(hex_color) => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a hex color or nil")),
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
 fn safe_number(value: &Value) -> bool {
     match value {
         Value::Integer(number) => number.unsigned_abs() <= 2_147_483_647,
@@ -370,6 +466,27 @@ fn safe_number(value: &Value) -> bool {
             .as_f64()
             .is_some_and(|number| number.is_finite() && number.abs() <= 2_147_483_647.0),
     }
+}
+
+fn valid_token_name(name: &str) -> bool {
+    let mut segments = name.split('.');
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    if !first
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric() || first == '_' || first == '-')
+    {
+        return false;
+    }
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|char| char.is_ascii_alphanumeric() || matches!(char, '_' | '-' | '$'))
+    };
+    valid_segment(first) && segments.all(valid_segment)
 }
 
 fn hex_color(value: &str) -> bool {
@@ -3221,6 +3338,211 @@ mod tests {
                     (kw("value"), Value::Nil),
                 ]),
                 "set-plugin-data :shape requires a uuid :page-id",
+            ),
+        ];
+
+        for (change, expected) in cases {
+            let errors = validate_change(&change);
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_change_accepts_comment_and_page_change_schemas() {
+        let changes = [
+            Value::map([
+                (kw("type"), kw("set-comment-thread-position")),
+                (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("frame-id"), Value::Uuid(RECT)),
+                (
+                    kw("position"),
+                    Value::map([
+                        (kw("x"), Value::Double(10.0)),
+                        (kw("y"), Value::Integer(20)),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("set-comment-thread-position")),
+                (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                (kw("page-id"), Value::Uuid(P1)),
+                (kw("frame-id"), Value::Nil),
+                (kw("position"), Value::Nil),
+            ]),
+            Value::map([
+                (kw("type"), kw("add-page")),
+                (kw("id"), Value::Uuid(P2)),
+                (kw("name"), Value::str("Page 2")),
+            ]),
+            Value::map([
+                (kw("type"), kw("add-page")),
+                (
+                    kw("page"),
+                    Value::map([
+                        (kw("id"), Value::Uuid(P2)),
+                        (kw("name"), Value::str("Page 2")),
+                    ]),
+                ),
+            ]),
+            Value::map([
+                (kw("type"), kw("mod-page")),
+                (kw("id"), Value::Uuid(P1)),
+                (kw("name"), Value::str("Renamed")),
+                (kw("background"), Value::str("#abc")),
+                (kw("background-token"), Value::str("color.bg")),
+                (kw("pixel-grid-color"), Value::str("#123456")),
+                (kw("pixel-grid-opacity"), Value::Double(0.5)),
+            ]),
+            Value::map([
+                (kw("type"), kw("mod-page")),
+                (kw("id"), Value::Uuid(P1)),
+                (kw("background"), Value::Nil),
+                (kw("background-token"), Value::Nil),
+                (kw("pixel-grid-color"), Value::Nil),
+                (kw("pixel-grid-opacity"), Value::Nil),
+            ]),
+            Value::map([(kw("type"), kw("del-page")), (kw("id"), Value::Uuid(P2))]),
+            Value::map([
+                (kw("type"), kw("mov-page")),
+                (kw("id"), Value::Uuid(P1)),
+                (kw("index"), Value::Integer(0)),
+            ]),
+        ];
+
+        for change in changes {
+            assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of malformed change cases")]
+    fn validate_change_reports_malformed_comment_and_page_shapes() {
+        let cases = [
+            (
+                Value::map([
+                    (kw("type"), kw("set-comment-thread-position")),
+                    (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                    (kw("frame-id"), Value::Nil),
+                    (kw("position"), Value::Nil),
+                ]),
+                "set-comment-thread-position has no :page-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-comment-thread-position")),
+                    (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("position"), Value::Nil),
+                ]),
+                "set-comment-thread-position has no :frame-id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-comment-thread-position")),
+                    (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("frame-id"), Value::str("frame")),
+                    (kw("position"), Value::Nil),
+                ]),
+                "set-comment-thread-position :frame-id is not a uuid or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-comment-thread-position")),
+                    (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("frame-id"), Value::Nil),
+                ]),
+                "set-comment-thread-position has no :position",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-comment-thread-position")),
+                    (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("frame-id"), Value::Uuid(RECT)),
+                    (kw("position"), Value::str("10,20")),
+                ]),
+                "set-comment-thread-position :position is not a map",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-comment-thread-position")),
+                    (kw("comment-thread-id"), Value::Uuid(THREAD)),
+                    (kw("page-id"), Value::Uuid(P1)),
+                    (kw("frame-id"), Value::Uuid(RECT)),
+                    (
+                        kw("position"),
+                        Value::map([(kw("x"), Value::str("10")), (kw("y"), Value::Integer(20))]),
+                    ),
+                ]),
+                "set-comment-thread-position :position :x is not a safe number",
+            ),
+            (
+                Value::map([(kw("type"), kw("add-page")), (kw("id"), Value::str("page"))]),
+                "add-page :id is not a uuid",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("add-page")),
+                    (kw("name"), Value::Integer(2)),
+                ]),
+                "add-page :name is not a string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-page")),
+                    (kw("name"), Value::str("Renamed")),
+                ]),
+                "mod-page has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-page")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (kw("name"), Value::Nil),
+                ]),
+                "mod-page :name is not a string",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-page")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (kw("background"), Value::str("white")),
+                ]),
+                "mod-page :background is not a hex color or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-page")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (kw("background-token"), Value::str("bad name")),
+                ]),
+                "mod-page :background-token is not a token name",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-page")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (kw("pixel-grid-opacity"), Value::str("half")),
+                ]),
+                "mod-page :pixel-grid-opacity is not a safe number or nil",
+            ),
+            (
+                Value::map([(kw("type"), kw("del-page"))]),
+                "del-page has no :id",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mov-page")),
+                    (kw("id"), Value::Uuid(P1)),
+                    (kw("index"), Value::Double(1.5)),
+                ]),
+                "mov-page :index is not an integer",
             ),
         ];
 

@@ -2595,6 +2595,14 @@ data 检查对象类型、shape 的 page-id、namespace、key 与 value。未知
 通过。已知偏差：尚未接 RPC 入口，comment-thread-position 与页面增删
 移动 schema 留给下一片。
 
+M315 补 comment 与 page 变更 schema：`changes::validate_change` 增加
+set-comment-thread-position、add-page、mod-page、del-page 与 mov-page。
+评论位置检查 thread-id/page-id UUID、可空 frame-id、可空 position 与
+point 坐标；页面增改删除检查 UUID、name、背景与像素网格字段；移动要求
+整数 index。新增合法表、16 个错误分支与未知类型放行测试；changes 67
+条、rpc lib 405 条通过；fmt 与 clippy 通过。已知偏差：尚未接 RPC 入口，
+对象与资源类变更 schema 留给后续批次。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
