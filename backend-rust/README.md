@@ -1230,6 +1230,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M325 已有：set-touched 只接受集合。`check_operation` 只接 transit set，
+  向量不再放行，集合内非 keyword 单独报错。changes 77 条、rpc lib 347 条、
+  pg 76 条通过。已知偏差：assign/set 值仍按 `::sm/any`。
 - M324 已有：库颜色变更闭集。`fileschema::check_closed` 公开复用，
   `add-color`/`mod-color` 的 color、gradient、image、transform 四层都拒绝
   未知键。changes 77 条、fileschema 59 条、pg 76 条、rpc 文件集成 159 条

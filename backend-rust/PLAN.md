@@ -2662,6 +2662,11 @@ add-color/mod-color 的 color、gradient、image、transform 四层都检查未�
 changes 77 条、fileschema 59 条、pg 76 条、rpc 文件集成 159 条通过；fmt 与
 clippy 通过。已知偏差：gradient stop 在参考里也不是闭集，保持开放。
 
+M325 让 set-touched 只接受集合：check_operation 只接 Value::Set 与
+OrderedSet，非集合报 not a set，集合内非 keyword 单独报错；向量不再放行。
+changes 77 条、rpc lib 347 条、pg 76 条通过；fmt 与 clippy 通过。已知偏差：
+assign/set 操作值仍按 ::sm/any 口径。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

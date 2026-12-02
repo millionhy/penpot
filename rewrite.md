@@ -6031,6 +6031,20 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.420 本轮（2026-12-03，第四百一十九批：backend-rust M325 set-touched 只接受集合）
+
+- 目标：对齐 `schema:operation` 的 `[:set :keyword]`，`mod-obj` 的
+  set-touched 只接受 transit 集合，向量不再放行。
+- 实现：`check_operation` 只接 `Value::Set` 与 `Value::OrderedSet`；非集合
+  报「not a set of keywords or nil」，集合内非 keyword 单独报
+  「holds a non-keyword」。
+- 测试：changes 77 条（新增两条分支）、rpc lib 347 条、pg 76 条通过；fmt
+  与 clippy（changes/rpc/pg，all targets，`-D warnings`）通过。
+- 已知偏差：assign/set 操作值仍按参考的 `::sm/any` 口径。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.419 本轮（2026-12-03，第四百一十八批：backend-rust M324 库颜色变更闭集）
 
 - 目标：对齐 `ctc/schema:library-color` 的 `:closed true`，让变更侧也拒绝

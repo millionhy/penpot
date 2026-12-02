@@ -442,14 +442,12 @@ fn check_operation(operation: &Value, index: usize, errors: &mut Vec<String>) {
         }
         "set-touched" => match operation.get_kw("touched") {
             Some(value) if value.is_nil() => {}
-            Some(value) => {
-                let keywords = value
-                    .items()
-                    .is_some_and(|items| items.into_iter().all(|item| item.as_keyword().is_some()));
-                if !keywords {
-                    errors.push(format!("{label} :touched is not a set of keywords or nil"));
+            Some(Value::Set(items) | Value::OrderedSet(items)) => {
+                if items.iter().any(|item| item.as_keyword().is_none()) {
+                    errors.push(format!("{label} :touched holds a non-keyword"));
                 }
             }
+            Some(_) => errors.push(format!("{label} :touched is not a set of keywords or nil")),
             None => errors.push(format!("{label} has no :touched")),
         },
         "set-remote-synced" => {
@@ -4599,6 +4597,37 @@ mod tests {
                     ),
                 ]),
                 ":operations[0] :touched is not a set of keywords or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (
+                        kw("operations"),
+                        Value::Array(vec![Value::map([
+                            (kw("type"), kw("set-touched")),
+                            (kw("touched"), Value::vector([kw("geometry")])),
+                        ])]),
+                    ),
+                ]),
+                ":operations[0] :touched is not a set of keywords or nil",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("mod-obj")),
+                    (kw("id"), Value::Uuid(RECT)),
+                    (
+                        kw("operations"),
+                        Value::Array(vec![Value::map([
+                            (kw("type"), kw("set-touched")),
+                            (
+                                kw("touched"),
+                                Value::Set(transit::Set::from_iter([Value::str("no")])),
+                            ),
+                        ])]),
+                    ),
+                ]),
+                ":operations[0] :touched holds a non-keyword",
             ),
             (
                 Value::map([
