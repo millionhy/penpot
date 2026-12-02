@@ -1230,6 +1230,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M353 已有：fragment 回包字段。`get-file-fragment` 把解码内容放在
+  `content`，与 Clojure `schema:file-fragment` 和前端类型一致；
+  内联、storage 与分享链接 3 条测试通过。
 - M352 已有：复制文件后端与元数据。`FileBundleRow`/`FileCopy` 带
   `metadata`，复制前去掉源 `storage-ref-id`；`insert_file_copy` 按
   配置写 storage 对象或内联 db 行，`PgProjectStore` 也接同一套

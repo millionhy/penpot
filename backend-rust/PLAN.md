@@ -2881,6 +2881,12 @@ M352 让复制文件遵守 data backend：`FileBundleRow` 与 `FileCopy` 带
 `generated-by` 与迁移行。fmt 与 clippy 通过。已知偏差：live 未跑，
 storage 分片与缩略图复制未接。
 
+M353 修正 `get-file-fragment` 回包：解码后的内容放进 `content`，
+不再叫 `data`。这与 Clojure `schema:file-fragment` 和前端类型一致；
+内联 blob、storage blob 与分享链接页范围 3 条测试通过，fmt 与
+clippy 通过。fragment 仍不做 pointer/objects realize，与参考实现
+一致。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

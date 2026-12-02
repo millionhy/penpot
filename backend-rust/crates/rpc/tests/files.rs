@@ -4394,7 +4394,7 @@ async fn get_file_fragment_decodes_the_fragment_and_checks_the_relation() {
     );
     assert_eq!(
         fragment
-            .get_kw("data")
+            .get_kw("content")
             .and_then(Value::as_map)
             .and_then(|data| data.get_kw("id")),
         Some(&Value::Integer(1))
@@ -6026,7 +6026,7 @@ async fn get_file_fragment_reads_storage_backed_data_through_the_blob_store() {
     let fragment = body(response).await;
     assert_eq!(
         fragment
-            .get_kw("data")
+            .get_kw("content")
             .and_then(Value::as_map)
             .and_then(|data| data.get_kw("id")),
         Some(&Value::Integer(7))

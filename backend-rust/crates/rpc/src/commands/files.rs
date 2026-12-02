@@ -2076,7 +2076,7 @@ fn get_file_fragment(
             (Value::kw("id"), Value::Uuid(row.id)),
             (Value::kw("file-id"), Value::Uuid(row.file_id)),
             (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
-            (Value::kw("data"), data),
+            (Value::kw("content"), data),
         ])))
     })
 }
