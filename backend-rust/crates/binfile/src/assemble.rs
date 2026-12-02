@@ -17,6 +17,7 @@ use transit::{Map as TransitMap, Value};
 use uuid::Uuid;
 
 use crate::document::{DocumentError, FileDoc, PageDoc};
+use crate::dtcg::import_dtcg;
 use crate::import::{required, FilePlan, ImportError, ImportPlan};
 use crate::json::kebabize;
 use crate::shape::{clean_post_decode, clean_pre_decode, ShapeDoc};
@@ -32,7 +33,7 @@ pub struct ImportedFile {
     pub colors: BTreeMap<Uuid, Json>,
     pub typographies: BTreeMap<Uuid, Json>,
     pub components: BTreeMap<Uuid, Json>,
-    pub tokens_lib: Option<Json>,
+    pub tokens_lib: Option<Value>,
     pub tokens_status: Option<Json>,
     pub plugin_data: Option<Json>,
 }
@@ -84,7 +85,11 @@ pub fn assemble_file(
     let colors = assemble_categories(entries, &file.colors)?;
     let typographies = assemble_categories(entries, &file.typographies)?;
     let components = assemble_components(entries, &file.components)?;
-    let tokens_lib = assemble_optional(entries, file.tokens.as_deref())?;
+    let tokens_lib = file
+        .tokens
+        .as_deref()
+        .map(|path| import_tokens(entries, path))
+        .transpose()?;
     let tokens_status = assemble_optional(entries, file.tokens_status.as_deref())?;
     let plugin_data = assemble_optional(entries, file.plugin_data.as_deref())?;
 
@@ -107,9 +112,7 @@ pub fn assemble_file(
 /// tokens and plugin data. Empty categories become `nil`, as `not-empty`
 /// does in Clojure.
 ///
-/// Deferred: the tokens library is stored as the decoded DTCG JSON instead
-/// of a `penpot/tokens-lib/v1.4` tagged value, and `tokens-status` keeps
-/// names until the DTCG reader and `names->ids` are ported.
+/// Deferred: `tokens-status` keeps names until `names->ids` is ported.
 #[must_use]
 pub fn file_data(file: &ImportedFile) -> Value {
     let mut pages = Vec::with_capacity(file.pages.len());
@@ -130,7 +133,7 @@ pub fn file_data(file: &ImportedFile) -> Value {
     );
     map.insert(
         Value::kw("tokens-lib"),
-        optional_value(file.tokens_lib.as_ref()),
+        file.tokens_lib.clone().unwrap_or(Value::Nil),
     );
     map.insert(
         Value::kw("tokens-status"),
@@ -198,6 +201,16 @@ fn category_value(categories: &BTreeMap<Uuid, Json>) -> Value {
 
 fn optional_value(value: Option<&Json>) -> Value {
     value.map_or(Value::Nil, value_from_json)
+}
+
+fn import_tokens(entries: &BTreeMap<String, Vec<u8>>, path: &str) -> Result<Value, ImportError> {
+    let bytes = required(entries, path)?;
+    let document: Json =
+        serde_json::from_slice(bytes).map_err(|_| ImportError::Json(path.to_owned()))?;
+    import_dtcg(&document).map_err(|error| ImportError::Dtcg {
+        path: path.to_owned(),
+        error,
+    })
 }
 
 fn assemble_pages(
@@ -419,7 +432,19 @@ mod tests {
         insert(
             &mut entries,
             format!("files/{FILE}/tokens.json"),
-            serde_json::json!({"sets": {"core": {"name": "Core"}}}),
+            serde_json::json!({
+                "$themes": [],
+                "$metadata": {
+                    "tokenSetOrder": ["core"],
+                    "activeThemes": [],
+                    "activeSets": []
+                },
+                "core": {
+                    "colors": {
+                        "red": {"$value": "#ff0000", "$type": "color"}
+                    }
+                }
+            }),
         );
         insert(
             &mut entries,
@@ -432,6 +457,36 @@ mod tests {
     fn assemble(entries: &BTreeMap<String, Vec<u8>>) -> ImportedFile {
         let plan = plan_import(entries).expect("plan");
         assemble_file(entries, &plan.files[0], 1234).expect("file")
+    }
+
+    fn library_parts(tokens: &Value) -> (&TransitMap, &TransitMap, &transit::Set) {
+        let Value::Tagged { tag, rep } = tokens else {
+            panic!("expected tagged tokens")
+        };
+        assert_eq!(tag, "penpot/tokens-lib/v1.4");
+        let Value::List(items) = &**rep else {
+            panic!("expected token library list")
+        };
+        let [Value::OrderedMap(sets), Value::OrderedMap(themes), Value::Set(active)] =
+            items.as_slice()
+        else {
+            panic!("expected sets, themes and active themes")
+        };
+        (sets, themes, active)
+    }
+
+    fn set_payload(value: &Value) -> &TransitMap {
+        let Value::Tagged { tag, rep } = value else {
+            panic!("expected token set")
+        };
+        assert!(tag.starts_with("penpot/token-set"));
+        let Value::List(items) = &**rep else {
+            panic!("expected token set list")
+        };
+        match &items[0] {
+            Value::Map(map) | Value::OrderedMap(map) => map,
+            _ => panic!("expected token set payload"),
+        }
     }
 
     #[test]
@@ -473,10 +528,10 @@ mod tests {
             component["objects"][SHAPE]["content"],
             serde_json::json!(["c2"])
         );
-        assert!(file
-            .tokens_lib
-            .as_ref()
-            .is_some_and(|tokens| tokens["sets"]["core"]["name"] == Json::String("Core".into())));
+        let tokens = file.tokens_lib.as_ref().expect("tokens");
+        let (sets, _, _) = library_parts(tokens);
+        let core = set_payload(sets.get(&Value::str("S-core")).expect("core set"));
+        assert_eq!(core.get_kw("name"), Some(&Value::str("core")));
         assert!(file.plugin_data.is_some());
         assert!(file.tokens_status.is_none());
         assert!(file.typographies.is_empty());
@@ -632,16 +687,26 @@ mod tests {
             panic!("expected file data")
         };
 
-        let Some(Value::Map(tokens)) = data.get_kw("tokens-lib") else {
-            panic!("expected tokens")
+        let tokens = data.get_kw("tokens-lib").expect("expected tokens");
+        let (sets, themes, active) = library_parts(tokens);
+        let core = set_payload(sets.get(&Value::str("S-core")).expect("core set"));
+        assert_eq!(core.get_kw("name"), Some(&Value::str("core")));
+        let Some(Value::OrderedMap(tokens)) = core.get_kw("tokens") else {
+            panic!("expected core tokens")
         };
-        let Some(Value::Map(sets)) = tokens.get(&Value::kw("sets")) else {
-            panic!("expected sets")
+        let Some(Value::Tagged { rep, .. }) = tokens.get(&Value::str("colors.red")) else {
+            panic!("expected color token")
         };
-        let Some(Value::Map(core)) = sets.get(&Value::kw("core")) else {
-            panic!("expected core set")
+        let Value::List(items) = &**rep else {
+            panic!("expected token list")
         };
-        assert_eq!(core.get_kw("name"), Some(&Value::str("Core")));
+        let Value::Map(token) = &items[0] else {
+            panic!("expected token payload")
+        };
+        assert_eq!(token.get_kw("type"), Some(&Value::kw("color")));
+        assert_eq!(token.get_kw("value"), Some(&Value::str("#ff0000")));
+        assert!(themes.get(&Value::str("")).is_some());
+        assert!(active.contains(&Value::str("/__PENPOT__HIDDEN__TOKEN__THEME__")));
 
         let Some(Value::Map(plugin)) = data.get_kw("plugin-data") else {
             panic!("expected plugin data")

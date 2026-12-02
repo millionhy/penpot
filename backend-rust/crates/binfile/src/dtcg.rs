@@ -8,6 +8,7 @@
 
 use serde_json::{Map as JsonMap, Value as Json};
 use transit::{Map as TransitMap, Value};
+use uuid::Uuid;
 
 use crate::json::{to_json, JsonError};
 
@@ -426,6 +427,550 @@ fn field_str(map: &TransitMap, key: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// A DTCG document that cannot become a token library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DtcgError {
+    /// The top-level JSON value is not an object.
+    NotAnObject,
+    /// The document held no set and no theme.
+    NoTokens,
+}
+
+impl std::fmt::Display for DtcgError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAnObject => write!(formatter, "the token document is not an object"),
+            Self::NoTokens => write!(formatter, "the token document contains no tokens"),
+        }
+    }
+}
+
+impl std::error::Error for DtcgError {}
+
+/// Convert a multi-set DTCG document into the internal token library.
+///
+/// Mirrors `ctob/parse-multi-set-dtcg-json`: `$themes` and `$metadata`
+/// provide themes, set order and active selections, every other top-level key
+/// is a token set, and `$type` declared on a group is inherited by its
+/// tokens. Tokens with an unknown type are dropped, as the reference
+/// implementation does.
+///
+/// # Errors
+///
+/// Fails when the document is not an object or contains neither a set nor a
+/// theme.
+pub fn import_dtcg(document: &Json) -> Result<Value, DtcgError> {
+    let Some(object) = document.as_object() else {
+        return Err(DtcgError::NotAnObject);
+    };
+    let metadata = object.get("$metadata").and_then(Json::as_object);
+    let theme_nodes = object
+        .get("$themes")
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let order = metadata_strings(metadata, "tokenSetOrder");
+    let (ordered, nodes) = collect_import_sets(object, &order);
+    let active_sets: Vec<String> = metadata_strings(metadata, "activeSets")
+        .iter()
+        .map(|name| normalize_set_name(name))
+        .collect();
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let themes: Vec<ImportedTheme> = theme_nodes
+        .iter()
+        .map(|node| parse_theme(node, &ordered))
+        .collect();
+
+    let set_tree = import_set_tree(&ordered, &nodes, now);
+    let theme_tree = import_theme_tree(&themes, &active_sets, now);
+    if set_tree.is_empty() && themes.is_empty() {
+        return Err(DtcgError::NoTokens);
+    }
+
+    let mut active_theme_names = metadata_strings(metadata, "activeThemes");
+    if active_theme_names.is_empty() {
+        active_theme_names.push(format!("/{HIDDEN_THEME_NAME}"));
+    }
+    let active = import_active_themes(&active_theme_names, &themes);
+
+    Ok(Value::tagged(
+        "penpot/tokens-lib/v1.4",
+        Value::List(vec![
+            Value::OrderedMap(set_tree),
+            Value::OrderedMap(theme_tree),
+            Value::Set(active),
+        ]),
+    ))
+}
+
+fn metadata_strings(metadata: Option<&JsonMap<String, Json>>, key: &str) -> Vec<String> {
+    metadata
+        .and_then(|map| map.get(key))
+        .and_then(Json::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Json::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn collect_import_sets<'a>(
+    object: &'a JsonMap<String, Json>,
+    order: &[String],
+) -> (Vec<String>, Vec<(String, &'a Json)>) {
+    let mut ordered = Vec::new();
+    for name in order {
+        push_unique(&mut ordered, normalize_set_name(name));
+    }
+    let mut nodes = Vec::new();
+    for (name, node) in object {
+        if name == "$themes" || name == "$metadata" {
+            continue;
+        }
+        let normalized = normalize_set_name(name);
+        push_unique(&mut ordered, normalized.clone());
+        nodes.push((normalized, node));
+    }
+    (ordered, nodes)
+}
+
+fn import_set_tree(ordered: &[String], nodes: &[(String, &Json)], now: i64) -> TransitMap {
+    let mut tree = TransitMap::new();
+    for name in ordered {
+        let Some((_, node)) = nodes.iter().find(|(node_name, _)| node_name == name) else {
+            continue;
+        };
+        let mut tokens = Vec::new();
+        flatten_tokens(node, "", None, &mut tokens, now);
+        insert_set(&mut tree, name, token_set_value(name, tokens, now));
+    }
+    tree
+}
+
+fn import_theme_tree(themes: &[ImportedTheme], active_sets: &[String], now: i64) -> TransitMap {
+    let mut tree = TransitMap::new();
+    insert_theme(
+        &mut tree,
+        "",
+        HIDDEN_THEME_NAME,
+        theme_value(
+            Uuid::nil(),
+            "",
+            HIDDEN_THEME_NAME,
+            "",
+            Some(""),
+            false,
+            active_sets,
+            now,
+        ),
+    );
+    for theme in themes {
+        insert_theme(
+            &mut tree,
+            &theme.group,
+            &theme.name,
+            theme_value(
+                theme.id,
+                &theme.group,
+                &theme.name,
+                &theme.description,
+                theme.external_id.as_deref(),
+                theme.is_source,
+                &theme.sets,
+                now,
+            ),
+        );
+    }
+    tree
+}
+
+fn import_active_themes(names: &[String], themes: &[ImportedTheme]) -> transit::Set {
+    let hidden_path = format!("/{HIDDEN_THEME_NAME}");
+    let mut active = transit::Set::new();
+    active.insert(Value::str(hidden_path.clone()));
+    for path in names {
+        if *path == hidden_path {
+            continue;
+        }
+        let Some((group, _)) = path.rsplit_once('/') else {
+            continue;
+        };
+        let Some(theme) = themes
+            .iter()
+            .find(|theme| theme.group == group && theme.path() == *path)
+        else {
+            continue;
+        };
+        // Activating one theme turns off the other themes of its group. The
+        // hidden theme keeps the base set selection and stays active.
+        let group_paths: Vec<String> = themes
+            .iter()
+            .filter(|other| other.group == group)
+            .map(ImportedTheme::path)
+            .collect();
+        let kept: Vec<Value> = active
+            .iter()
+            .filter(|item| {
+                item.as_str()
+                    .is_none_or(|name| !group_paths.iter().any(|path| path == name))
+            })
+            .cloned()
+            .collect();
+        active = kept.into_iter().collect();
+        active.insert(Value::str(theme.path()));
+    }
+    active
+}
+
+struct ImportedTheme {
+    id: Uuid,
+    group: String,
+    name: String,
+    description: String,
+    external_id: Option<String>,
+    is_source: bool,
+    sets: Vec<String>,
+}
+
+impl ImportedTheme {
+    fn path(&self) -> String {
+        format!("{}/{}", self.group, self.name)
+    }
+}
+
+fn parse_theme(node: &Json, ordered: &[String]) -> ImportedTheme {
+    let map = node.as_object();
+    let raw_id = map.and_then(|map| map.get("id")).and_then(Json::as_str);
+    let id = raw_id
+        .and_then(|text| Uuid::parse_str(text).ok())
+        .unwrap_or_else(Uuid::new_v4);
+    let sets = map
+        .and_then(|map| map.get("selectedTokenSets"))
+        .and_then(Json::as_object)
+        .map(|sets| {
+            sets.keys()
+                .map(|name| normalize_set_name(name))
+                .filter(|name| ordered.contains(name))
+                .collect()
+        })
+        .unwrap_or_default();
+    ImportedTheme {
+        id,
+        group: map
+            .and_then(|map| map.get("group"))
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        name: map
+            .and_then(|map| map.get("name"))
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        description: map
+            .and_then(|map| map.get("description"))
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        external_id: raw_id.map(ToOwned::to_owned),
+        is_source: map
+            .and_then(|map| {
+                map.get("isSource")
+                    .or_else(|| map.get("is-source"))
+                    .and_then(Json::as_bool)
+            })
+            .unwrap_or(false),
+        sets,
+    }
+}
+
+fn flatten_tokens(
+    node: &Json,
+    parent: &str,
+    inherited: Option<&str>,
+    out: &mut Vec<(String, Value)>,
+    now: i64,
+) {
+    let Some(map) = node.as_object() else {
+        return;
+    };
+    for (key, child) in map {
+        let path = if parent.is_empty() {
+            key.clone()
+        } else {
+            format!("{parent}.{key}")
+        };
+        match child {
+            Json::Object(fields) if !fields.contains_key("$value") => {
+                let kind = fields.get("$type").and_then(Json::as_str).or(inherited);
+                flatten_tokens(child, &path, kind, out, now);
+            }
+            _ => {
+                let kind = child.get("$type").and_then(Json::as_str).or(inherited);
+                let Some(kind) = kind.and_then(internal_type) else {
+                    continue;
+                };
+                let value = child
+                    .get("$value")
+                    .map_or(Value::Nil, |value| token_value(kind, value));
+                let description = child
+                    .get("$description")
+                    .and_then(Json::as_str)
+                    .unwrap_or_default();
+                out.push((
+                    path.clone(),
+                    token_value_from(path, kind, value, description, now),
+                ));
+            }
+        }
+    }
+}
+
+fn internal_type(dtcg: &str) -> Option<&'static str> {
+    Some(match dtcg {
+        "boolean" => "boolean",
+        "borderRadius" => "border-radius",
+        "color" => "color",
+        "dimension" => "dimensions",
+        "fontFamilies" | "fontFamily" => "font-family",
+        "fontSizes" | "fontSize" => "font-size",
+        "fontWeights" | "fontWeight" => "font-weight",
+        "letterSpacing" => "letter-spacing",
+        "number" => "number",
+        "opacity" => "opacity",
+        "other" => "other",
+        "rotation" => "rotation",
+        "shadow" | "boxShadow" => "shadow",
+        "sizing" => "sizing",
+        "spacing" => "spacing",
+        "string" => "string",
+        "borderWidth" => "stroke-width",
+        "textCase" => "text-case",
+        "textDecoration" => "text-decoration",
+        "typography" => "typography",
+        _ => return None,
+    })
+}
+
+fn token_value(kind: &str, value: &Json) -> Value {
+    match kind {
+        "font-family" => font_family_value(value),
+        "typography" => typography_import_value(value),
+        "shadow" => shadow_import_value(value),
+        _ => dtcg_value(value),
+    }
+}
+
+fn font_family_value(value: &Json) -> Value {
+    let Json::String(text) = value else {
+        return dtcg_value(value);
+    };
+    Value::vector(
+        text.split(',')
+            .map(str::trim)
+            .filter(|family| !family.is_empty())
+            .map(Value::str),
+    )
+}
+
+fn typography_import_value(value: &Json) -> Value {
+    let Some(map) = value.as_object() else {
+        return dtcg_value(value);
+    };
+    let mut out = TransitMap::new();
+    for (key, item) in map {
+        let Some(internal) = internal_composite_key(key) else {
+            continue;
+        };
+        let value = if internal == "font-family" {
+            font_family_value(item)
+        } else {
+            dtcg_value(item)
+        };
+        out.insert(Value::kw(internal), value);
+    }
+    Value::Map(out)
+}
+
+fn internal_composite_key(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "fontFamilies" | "fontFamily" | "font-families" | "font-family" => "font-family",
+        "fontSizes" | "fontSize" | "font-sizes" | "font-size" => "font-size",
+        "fontWeights" | "fontWeight" | "font-weights" | "font-weight" => "font-weight",
+        "letterSpacing" | "letter-spacing" => "letter-spacing",
+        "lineHeights" | "lineHeight" | "line-heights" | "line-height" => "line-height",
+        "textCase" | "text-case" => "text-case",
+        "textDecoration" | "text-decoration" => "text-decoration",
+        "typography" => "typography",
+        _ => return None,
+    })
+}
+
+fn shadow_import_value(value: &Json) -> Value {
+    match value {
+        Json::Array(items) => Value::vector(items.iter().map(shadow_item)),
+        Json::Object(_) => Value::vector([shadow_item(value)]),
+        _ => dtcg_value(value),
+    }
+}
+
+fn shadow_item(item: &Json) -> Value {
+    let Some(map) = item.as_object() else {
+        return dtcg_value(item);
+    };
+    let legacy_type = map.get("type").and_then(Json::as_str);
+    let mut out = TransitMap::new();
+    for (dtcg, internal) in [
+        ("x", "offset-x"),
+        ("offsetX", "offset-x"),
+        ("y", "offset-y"),
+        ("offsetY", "offset-y"),
+        ("blur", "blur"),
+        ("spread", "spread"),
+        ("color", "color"),
+    ] {
+        if let Some(value) = map.get(dtcg) {
+            out.insert(Value::kw(internal), dtcg_value(value));
+        }
+    }
+    let inset = match map.get("inset") {
+        Some(Json::Bool(value)) => *value,
+        Some(Json::String(text)) if text == "true" => true,
+        Some(Json::String(text)) if text == "false" => false,
+        _ => legacy_type == Some("innerShadow"),
+    };
+    out.insert(Value::kw("inset"), Value::Bool(inset));
+    Value::Map(out)
+}
+
+/// DTCG values are user data, so keys and strings stay exactly as written.
+/// Only the JSON types are mapped onto transit values.
+fn dtcg_value(value: &Json) -> Value {
+    match value {
+        Json::Null => Value::Nil,
+        Json::Bool(flag) => Value::Bool(*flag),
+        Json::Number(number) => match number.as_i64() {
+            Some(integer) => Value::Integer(integer),
+            None => Value::Double(number.as_f64().unwrap_or_default()),
+        },
+        Json::String(text) => Value::str(text.clone()),
+        Json::Array(items) => Value::vector(items.iter().map(dtcg_value)),
+        Json::Object(object) => Value::Map(
+            object
+                .iter()
+                .map(|(key, item)| (Value::str(key.clone()), dtcg_value(item)))
+                .collect(),
+        ),
+    }
+}
+
+fn token_set_value(name: &str, tokens: Vec<(String, Value)>, now: i64) -> Value {
+    let mut payload = TransitMap::new();
+    payload.insert(Value::kw("id"), Value::Uuid(Uuid::new_v4()));
+    payload.insert(Value::kw("name"), Value::str(name));
+    payload.insert(Value::kw("description"), Value::str(""));
+    let mut entries = TransitMap::new();
+    for (name, token) in tokens {
+        entries.insert(Value::str(name), token);
+    }
+    payload.insert(Value::kw("tokens"), Value::OrderedMap(entries));
+    payload.insert(Value::kw("modified-at"), Value::Instant(now));
+    Value::tagged(
+        "penpot/token-set/v2",
+        Value::List(vec![Value::Map(payload)]),
+    )
+}
+
+fn token_value_from(name: String, kind: &str, value: Value, description: &str, now: i64) -> Value {
+    let mut payload = TransitMap::new();
+    payload.insert(Value::kw("id"), Value::Uuid(Uuid::new_v4()));
+    payload.insert(Value::kw("name"), Value::str(name));
+    payload.insert(Value::kw("type"), Value::kw(kind));
+    payload.insert(Value::kw("value"), value);
+    payload.insert(Value::kw("description"), Value::str(description));
+    payload.insert(Value::kw("modified-at"), Value::Instant(now));
+    Value::tagged("penpot/token/v1", Value::List(vec![Value::Map(payload)]))
+}
+
+fn theme_value(
+    id: Uuid,
+    group: &str,
+    name: &str,
+    description: &str,
+    external_id: Option<&str>,
+    is_source: bool,
+    sets: &[String],
+    now: i64,
+) -> Value {
+    let mut payload = TransitMap::new();
+    payload.insert(Value::kw("id"), Value::Uuid(id));
+    let external_id = external_id.map_or_else(|| id.to_string(), ToOwned::to_owned);
+    payload.insert(Value::kw("external-id"), Value::str(external_id));
+    payload.insert(Value::kw("group"), Value::str(group));
+    payload.insert(Value::kw("name"), Value::str(name));
+    payload.insert(Value::kw("description"), Value::str(description));
+    payload.insert(Value::kw("is-source"), Value::Bool(is_source));
+    let mut names = transit::Set::new();
+    for set in sets {
+        names.insert(Value::str(set.clone()));
+    }
+    payload.insert(Value::kw("sets"), Value::Set(names));
+    payload.insert(Value::kw("modified-at"), Value::Instant(now));
+    Value::tagged(
+        "penpot/token-theme/v1",
+        Value::List(vec![Value::Map(payload)]),
+    )
+}
+
+fn insert_set(tree: &mut TransitMap, name: &str, value: Value) {
+    let parts: Vec<&str> = name.split('/').filter(|part| !part.is_empty()).collect();
+    insert_set_path(tree, &parts, value);
+}
+
+fn insert_set_path(tree: &mut TransitMap, parts: &[&str], value: Value) {
+    let Some((part, rest)) = parts.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        tree.insert(Value::str(format!("S-{part}")), value);
+        return;
+    }
+    let key = format!("G-{part}");
+    let mut child = match tree.get(&Value::str(key.clone())) {
+        Some(Value::OrderedMap(map)) => map.clone(),
+        _ => TransitMap::new(),
+    };
+    insert_set_path(&mut child, rest, value);
+    tree.insert(Value::str(key), Value::OrderedMap(child));
+}
+
+fn insert_theme(tree: &mut TransitMap, group: &str, name: &str, value: Value) {
+    let mut names = match tree.get(&Value::str(group.to_owned())) {
+        Some(Value::OrderedMap(map)) => map.clone(),
+        _ => TransitMap::new(),
+    };
+    names.insert(Value::str(name.to_owned()), value);
+    tree.insert(Value::str(group.to_owned()), Value::OrderedMap(names));
+}
+
+fn normalize_set_name(name: &str) -> String {
+    name.split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn push_unique(names: &mut Vec<String>, name: String) {
+    if !name.is_empty() && !names.contains(&name) {
+        names.push(name);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -686,5 +1231,294 @@ mod tests {
         });
         let value = crate::typed::value_from_json(&document);
         assert_eq!(export_dtcg(&value).expect("export"), Some(document));
+    }
+
+    fn imported_parts(library: &Value) -> (&TransitMap, &TransitMap, &transit::Set) {
+        let Value::Tagged { tag, rep } = library else {
+            panic!("expected a tagged token library")
+        };
+        assert_eq!(tag, "penpot/tokens-lib/v1.4");
+        let Value::List(items) = &**rep else {
+            panic!("expected the library list")
+        };
+        let [Value::OrderedMap(sets), Value::OrderedMap(themes), Value::Set(active)] =
+            items.as_slice()
+        else {
+            panic!("expected sets, themes and active themes")
+        };
+        (sets, themes, active)
+    }
+
+    fn set_payload<'a>(sets: &'a TransitMap, name: &str) -> &'a TransitMap {
+        let Some(Value::Tagged { tag, rep }) = sets.get(&Value::str(format!("S-{name}"))) else {
+            panic!("expected set {name}")
+        };
+        assert_eq!(tag, "penpot/token-set/v2");
+        let Value::List(items) = &**rep else {
+            panic!("expected set payload list")
+        };
+        match &items[0] {
+            Value::Map(map) | Value::OrderedMap(map) => map,
+            _ => panic!("expected set payload"),
+        }
+    }
+
+    fn set_tokens<'a>(sets: &'a TransitMap, name: &str) -> &'a TransitMap {
+        let Some(Value::OrderedMap(tokens)) = set_payload(sets, name).get_kw("tokens") else {
+            panic!("expected tokens of {name}")
+        };
+        tokens
+    }
+
+    fn token_payload<'a>(sets: &'a TransitMap, set: &str, name: &str) -> &'a TransitMap {
+        let Some(Value::Tagged { tag, rep }) = set_tokens(sets, set).get(&Value::str(name)) else {
+            panic!("expected token {name}")
+        };
+        assert_eq!(tag, "penpot/token/v1");
+        let Value::List(items) = &**rep else {
+            panic!("expected token payload list")
+        };
+        match &items[0] {
+            Value::Map(map) | Value::OrderedMap(map) => map,
+            _ => panic!("expected token payload"),
+        }
+    }
+
+    #[test]
+    fn imports_sets_in_metadata_order() {
+        let document = json!({
+            "$themes": [],
+            "$metadata": {"tokenSetOrder": ["beta", "alpha"]},
+            "alpha": {
+                "colors": {"red": {"$value": "#ff0000", "$type": "color"}}
+            },
+            "beta": {
+                "spacing": {
+                    "$type": "spacing",
+                    "sm": {"$value": "8", "$description": "Small"}
+                },
+                "junk": {"$value": 1, "$type": "unsupported"}
+            }
+        });
+
+        let library = import_dtcg(&document).expect("import");
+        let (sets, _, _) = imported_parts(&library);
+        assert_eq!(
+            sets.keys().cloned().collect::<Vec<_>>(),
+            vec![Value::str("S-beta"), Value::str("S-alpha")]
+        );
+
+        let sm = token_payload(sets, "beta", "spacing.sm");
+        assert_eq!(sm.get_kw("type"), Some(&Value::kw("spacing")));
+        assert_eq!(sm.get_kw("value"), Some(&Value::str("8")));
+        assert_eq!(sm.get_kw("description"), Some(&Value::str("Small")));
+        assert!(set_tokens(sets, "beta").get(&Value::str("junk")).is_none());
+
+        let red = token_payload(sets, "alpha", "colors.red");
+        assert_eq!(red.get_kw("type"), Some(&Value::kw("color")));
+        assert_eq!(red.get_kw("value"), Some(&Value::str("#ff0000")));
+    }
+
+    #[test]
+    fn imports_themes_and_active_selections() {
+        let theme_id = "2b0c5a7e-0d24-4f45-9d51-3f0f1f8a1111";
+        let document = json!({
+            "$themes": [
+                {
+                    "id": theme_id,
+                    "name": "dark",
+                    "group": "modes",
+                    "description": "Night",
+                    "isSource": true,
+                    "selectedTokenSets": {"core": "enabled", "missing": "enabled"}
+                },
+                {
+                    "id": "4d0f7e6b-4a1c-4c6c-8d58-6f9b1c2d3e4f",
+                    "name": "light",
+                    "group": "modes",
+                    "selectedTokenSets": {"core": "enabled"}
+                }
+            ],
+            "$metadata": {
+                "tokenSetOrder": ["core"],
+                "activeThemes": ["modes/dark"],
+                "activeSets": ["core"]
+            },
+            "core": {"colors": {"red": {"$value": "#000", "$type": "color"}}}
+        });
+
+        let library = import_dtcg(&document).expect("import");
+        let (_, themes, active) = imported_parts(&library);
+        let Some(Value::OrderedMap(modes)) = themes.get(&Value::str("modes")) else {
+            panic!("expected modes group")
+        };
+        let Some(Value::Tagged { tag, rep }) = modes.get(&Value::str("dark")) else {
+            panic!("expected dark theme")
+        };
+        assert_eq!(tag, "penpot/token-theme/v1");
+        let Value::List(items) = &**rep else {
+            panic!("expected theme list")
+        };
+        let Value::Map(dark) = &items[0] else {
+            panic!("expected theme payload")
+        };
+        assert_eq!(dark.get_kw("external-id"), Some(&Value::str(theme_id)));
+        assert_eq!(dark.get_kw("description"), Some(&Value::str("Night")));
+        assert_eq!(dark.get_kw("is-source"), Some(&Value::Bool(true)));
+        let Some(Value::Set(sets)) = dark.get_kw("sets") else {
+            panic!("expected theme sets")
+        };
+        assert_eq!(sets.len(), 1);
+        assert!(sets.contains(&Value::str("core")));
+
+        assert!(active.contains(&Value::str("/__PENPOT__HIDDEN__TOKEN__THEME__")));
+        assert!(active.contains(&Value::str("modes/dark")));
+        assert!(!active.contains(&Value::str("modes/light")));
+
+        let Some(Value::OrderedMap(hidden_group)) = themes.get(&Value::str("")) else {
+            panic!("expected hidden theme group")
+        };
+        let Some(Value::Tagged { rep, .. }) = hidden_group.get(&Value::str(HIDDEN_THEME_NAME))
+        else {
+            panic!("expected hidden theme")
+        };
+        let Value::List(items) = &**rep else {
+            panic!("expected hidden theme list")
+        };
+        let Value::Map(hidden) = &items[0] else {
+            panic!("expected hidden theme payload")
+        };
+        let Some(Value::Set(sets)) = hidden.get_kw("sets") else {
+            panic!("expected hidden theme sets")
+        };
+        assert!(sets.contains(&Value::str("core")));
+    }
+
+    #[test]
+    fn inherits_group_types_and_converts_composites() {
+        let document = json!({
+            "$themes": [],
+            "$metadata": {"tokenSetOrder": ["core"]},
+            "core": {
+                "type": {
+                    "$type": "typography",
+                    "body": {
+                        "$value": {
+                            "fontFamilies": "Roboto, Inter",
+                            "fontSizes": "16",
+                            "lineHeights": "1.2"
+                        },
+                        "$description": "Body"
+                    }
+                },
+                "family": {
+                    "$type": "fontFamilies",
+                    "sans": {"$value": "Inter, sans-serif"}
+                },
+                "elevation": {
+                    "$type": "shadow",
+                    "card": {
+                        "$value": [{
+                            "offsetX": 0,
+                            "offsetY": 2,
+                            "blur": 4,
+                            "spread": 0,
+                            "color": "#00000033",
+                            "inset": true
+                        }]
+                    }
+                }
+            }
+        });
+
+        let library = import_dtcg(&document).expect("import");
+        let (sets, _, _) = imported_parts(&library);
+
+        let body = token_payload(sets, "core", "type.body");
+        assert_eq!(body.get_kw("type"), Some(&Value::kw("typography")));
+        let Some(Value::Map(value)) = body.get_kw("value") else {
+            panic!("expected typography value")
+        };
+        assert_eq!(
+            value.get_kw("font-family"),
+            Some(&Value::vector([Value::str("Roboto"), Value::str("Inter")]))
+        );
+        assert_eq!(value.get_kw("font-size"), Some(&Value::str("16")));
+        assert_eq!(value.get_kw("line-height"), Some(&Value::str("1.2")));
+
+        let sans = token_payload(sets, "core", "family.sans");
+        assert_eq!(sans.get_kw("type"), Some(&Value::kw("font-family")));
+        assert_eq!(
+            sans.get_kw("value"),
+            Some(&Value::vector([
+                Value::str("Inter"),
+                Value::str("sans-serif")
+            ]))
+        );
+
+        let card = token_payload(sets, "core", "elevation.card");
+        assert_eq!(card.get_kw("type"), Some(&Value::kw("shadow")));
+        let Some(Value::List(shadows)) = card.get_kw("value") else {
+            panic!("expected shadow list")
+        };
+        let Value::Map(shadow) = &shadows[0] else {
+            panic!("expected shadow entry")
+        };
+        assert_eq!(shadow.get_kw("offset-y"), Some(&Value::Integer(2)));
+        assert_eq!(shadow.get_kw("blur"), Some(&Value::Integer(4)));
+        assert_eq!(shadow.get_kw("inset"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn rejects_empty_and_non_object_documents() {
+        assert_eq!(import_dtcg(&json!([])), Err(DtcgError::NotAnObject));
+        assert_eq!(import_dtcg(&json!({})), Err(DtcgError::NoTokens));
+        assert_eq!(
+            import_dtcg(&json!({"$themes": [], "$metadata": {}})),
+            Err(DtcgError::NoTokens)
+        );
+    }
+
+    #[test]
+    fn round_trips_exported_documents() {
+        let mut typography = TransitMap::new();
+        typography.insert(
+            Value::kw("font-family"),
+            Value::vector([Value::str("Inter"), Value::str("sans-serif")]),
+        );
+        typography.insert(Value::kw("font-size"), Value::str("16"));
+
+        let tokens = library(
+            vec![token_set(
+                "core",
+                vec![
+                    (
+                        "colors.red",
+                        token(
+                            "colors.red",
+                            "color",
+                            Value::str("#ff0000"),
+                            Some("Brand red"),
+                        ),
+                    ),
+                    (
+                        "type.body",
+                        token(
+                            "type.body",
+                            "typography",
+                            Value::Map(typography),
+                            Some("Body"),
+                        ),
+                    ),
+                ],
+            )],
+            vec![theme("dark", "modes", "id-1", &["core"])],
+            &["modes/dark"],
+        );
+
+        let document = export_dtcg(&tokens).expect("export").expect("document");
+        let imported = import_dtcg(&document).expect("import");
+        let again = export_dtcg(&imported).expect("export").expect("document");
+        assert_eq!(again, document);
     }
 }

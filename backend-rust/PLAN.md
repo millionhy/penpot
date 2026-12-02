@@ -2121,6 +2121,16 @@ typography 与 shadow 复合值改成 DTCG 键，主题输出 selectedTokenSets�
 改写 `tokens.json`，空的 tagged 库不再被误判而丢失。binfile 103 条、
 fmt 与 clippy 通过。已知偏差：导入方向留 M234。
 
+M234 补 DTCG tokens 导入：`binfile::dtcg::import_dtcg` 把多集文档
+还原成 `penpot/tokens-lib/v1.4` tagged 值——按 `tokenSetOrder` 建
+集合树，继承组上的 `$type`，丢弃未知类型 token，typography/shadow/
+font-family 转回内部键，主题与 `activeSets`/`activeThemes` 恢复到
+sets/themes/active-themes 三元组。`assemble_file` 用
+`import_tokens` 解析 `tokens.json`，`file.data` 直接写 tagged 值，
+DTCG 键不再做 kebab-case 改写。binfile 108 条、rpc `binfile` 19 条、
+fmt 与 clippy 通过。已知偏差：`tokens-status` 名称未转 id、
+`$extensions` 与引用解析未移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

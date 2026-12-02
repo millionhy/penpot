@@ -997,6 +997,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   selectedTokenSets、tokenSetOrder、activeThemes 与 activeSets。
   `export_entries` 用该文档写 `tokens.json`，空的 tagged 库不再丢失。
   binfile 103 条、fmt 与 clippy 通过。已知偏差：导入方向留 M234。
+- M234 已有：DTCG tokens 导入。`binfile::dtcg::import_dtcg` 把多集
+  DTCG 还原成 `penpot/tokens-lib/v1.4`：集合按 `tokenSetOrder` 建树、
+  组 `$type` 向下继承、未知类型丢弃，typography/shadow/font-family
+  转回内部键，主题与 activeSets/activeThemes 一并恢复。
+  `assemble_file` 的 `import_tokens` 解析 `tokens.json`，`file.data`
+  写 tagged 值；DTCG 键保持原大小写。binfile 108 条、rpc `binfile`
+  19 条、fmt 与 clippy 通过。已知偏差：`tokens-status` 未转 id、
+  `$extensions` 与引用解析未移植。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

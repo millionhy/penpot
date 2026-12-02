@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.328 为 M233（DTCG tokens 导出）；§7.327 为 M232（文本与路径 schema）；§7.326 为 M231（absorb-library）；§7.325 为 M230（merge-libraries 导出） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M233 已提交 |
+| 最新记录 | §7.329 为 M234（DTCG tokens 导入）；§7.328 为 M233（DTCG tokens 导出）；§7.327 为 M232（文本与路径 schema）；§7.326 为 M231（absorb-library） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M234 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -321,6 +321,9 @@
 | 阶段 B（M229） | **M229 ✅（2026-12-02）**：图形标量字段 schema。`check_shape_fields` 校验七个布尔、六个 keyword、透明度/圆角/描边宽度数字与 `:blur` 的类型和值。`file_schema` 12 条、rpc 全量 325 条、pg 库 68 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.324。已知偏差：文本内容树与路径段未移植 |
 | 阶段 B（M230） | **M230 ✅（2026-12-02）**：`export-binfile` 的 `merge-libraries`。`binfile::merge::absorb_assets` 吸收使用中的库组件、颜色与字体排版，组件主实例放到 `Main components` 页且保持原 id，实例与资源引用改指本文件；命令递归读取全部库，单文件包不写 relations。binfile 97 条、rpc `binfile` 19 条、rpc 全量 325 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.325。已知偏差：组件网格用 frame 边界、boolean 内容不移动、DTCG tokens 未导出 |
 | 阶段 B（M231） | **M231 ✅（2026-12-02）**：`absorb-library`。`pg::library::absorb_library` 按创建顺序锁住共享库的存活消费方，解码并 realize 指针页后吸收组件、颜色与字体排版，按 `file-data-backend` 写回；消费方 `revn + 1`、刷新 `modified_at` 并清 `has_media_trimmed`。关闭共享、软删共享文件与 `delete-object` 都会先吸收，后者在 savepoint 内执行且失败只警告。pg 库 70 条、rpc `files` 151 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.326。已知偏差：吸收前不跑文件迁移、指针页写回内联数据、无 live PG 实跑 |
+| 阶段 B（M232） | **M232 ✅（2026-12-02）**：文本与路径 schema。`check_text` 校验 root → paragraph-set → paragraph → 文本叶四层，`check_position_data` 校验几何、fills、rtl 与文本属性，`check_path` 要求 packed path data。`file_schema` 14 条、rpc 全量 327 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.327。已知偏差：各图形专属字段未逐项移植 |
+| 阶段 B（M233） | **M233 ✅（2026-12-02）**：DTCG tokens 导出。`binfile::dtcg::export_dtcg` 把 `penpot/tokens-lib` 展平成多集 DTCG，token 转 `$value`/`$type`/`$description`，typography/shadow 改名，主题与 metadata 带 selectedTokenSets、tokenSetOrder、activeThemes 与 activeSets；`export_entries` 改写 `tokens.json`，空 tagged 库不再丢失。binfile 103 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.328。已知偏差：导入方向留 M234 |
+| 阶段 B（M234） | **M234 ✅（2026-12-02）**：DTCG tokens 导入。`binfile::dtcg::import_dtcg` 按 `tokenSetOrder` 建集合树，继承组 `$type`、丢弃未知类型，typography/shadow/font-family 转回内部键，主题与 activeSets/activeThemes 恢复为 `penpot/tokens-lib/v1.4`。`assemble_file` 的 `import_tokens` 解析 `tokens.json` 并写 tagged 值，DTCG 键保持大小写。binfile 108 条、rpc `binfile` 19 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.329。已知偏差：`tokens-status` 未转 id、`$extensions` 与引用解析未移植 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

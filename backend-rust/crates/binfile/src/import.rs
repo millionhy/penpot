@@ -116,6 +116,11 @@ pub enum ImportError {
         path: String,
         error: DocumentError,
     },
+    /// The DTCG token document failed to decode.
+    Dtcg {
+        path: String,
+        error: crate::dtcg::DtcgError,
+    },
     /// The metadata size does not match the binary entry.
     ObjectSizeMismatch {
         id: Uuid,
@@ -150,6 +155,9 @@ impl std::fmt::Display for ImportError {
                 write!(formatter, "invalid field {field} in {path}")
             }
             Self::Document { path, error } => write!(formatter, "invalid document {path}: {error}"),
+            Self::Dtcg { path, error } => {
+                write!(formatter, "invalid token document {path}: {error}")
+            }
             Self::ObjectSizeMismatch {
                 id,
                 declared,
