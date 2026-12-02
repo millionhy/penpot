@@ -2283,6 +2283,14 @@ M255 补 token set 路径一致性：`check_token_set_map` 带 `prefix` 递归�
 `G-core -> S-colors`。rpc lib 359 条通过，fmt 与 clippy 通过。
 已知偏差：完整 malli `schema:data` 仍未逐项移植。
 
+M256 补 page 数值范围：新增 `safe_number`（有限且在有符号 32 位
+范围内）与 `check_safe_number`。page `:index` 必须是整数，
+`:pixel-grid-opacity`、guide `:position`、default-grids 的
+`:size`/`:margin`/`:item-length`/`:gutter` 与 grid-color `:opacity`
+必须是安全数值，下限检查保留。新增
+`page_numbers_keep_integer_and_safe_ranges`，rpc lib 360 条通过，
+fmt 与 clippy 通过。已知偏差：shape 数值字段仍只校验类型。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

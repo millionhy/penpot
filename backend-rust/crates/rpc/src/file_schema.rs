@@ -491,6 +491,11 @@ fn check_point_at(label: &str, value: &Value, errors: &mut Vec<String>) {
 
 /// `ctp/schema:page`: the page fields that live outside `:objects`.
 fn check_page_fields(id: Uuid, page: &Map, errors: &mut Vec<String>) {
+    if let Some(value) = page.get_kw("index") {
+        if !matches!(value, Value::Integer(_)) {
+            errors.push(format!("page {id} :index is not an integer"));
+        }
+    }
     for key in ["background", "pixel-grid-color"] {
         if let Some(value) = page.get_kw(key) {
             match value.as_str() {
@@ -500,8 +505,10 @@ fn check_page_fields(id: Uuid, page: &Map, errors: &mut Vec<String>) {
         }
     }
     if let Some(value) = page.get_kw("pixel-grid-opacity") {
-        if !(matches!(value, Value::Integer(_)) || value.as_f64().is_some()) {
-            errors.push(format!("page {id} :pixel-grid-opacity is not a number"));
+        if !safe_number(value) {
+            errors.push(format!(
+                "page {id} :pixel-grid-opacity is not a safe number"
+            ));
         }
     }
     if let Some(value) = page.get_kw("background-token") {
@@ -580,8 +587,10 @@ fn check_page_guides(id: Uuid, value: Option<&Value>, errors: &mut Vec<String>) 
             _ => errors.push(format!("page {id} :guides entry :axis is not x or y")),
         }
         match guide.get_kw("position") {
-            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-            Some(_) => errors.push(format!("page {id} :guides entry :position is not a number")),
+            Some(value) if safe_number(value) => {}
+            Some(_) => errors.push(format!(
+                "page {id} :guides entry :position is not a safe number"
+            )),
             None => errors.push(format!("page {id} :guides entry has no :position")),
         }
         if let Some(frame) = guide.get_kw("frame-id") {
@@ -656,12 +665,14 @@ fn check_default_grids(id: Uuid, value: Option<&Value>, errors: &mut Vec<String>
             None => errors.push(format!("{label} has no :color")),
         }
         if key == "square" {
+            check_safe_number(&label, params, "size", errors);
             check_min(&label, params, "size", 0.01, errors);
         } else {
             check_one_of(&label, params, "type", &GRID_ALIGNMENTS, errors);
+            check_safe_number(&label, params, "size", errors);
             check_min(&label, params, "size", 1.0, errors);
             for key in ["margin", "item-length", "gutter"] {
-                check_optional_number(&label, params, key, errors);
+                check_safe_number(&label, params, key, errors);
             }
         }
     }
@@ -1011,6 +1022,25 @@ fn check_non_negative(label: &str, map: &transit::Map, key: &str, errors: &mut V
     }
 }
 
+/// `::sm/safe-number`: a finite number in the signed 32-bit range.
+fn safe_number(value: &Value) -> bool {
+    const MAX_SAFE_NUMBER: u64 = 2_147_483_647;
+    match value {
+        Value::Integer(number) => number.unsigned_abs() <= MAX_SAFE_NUMBER,
+        other => other
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && number.abs() <= 2_147_483_647.0),
+    }
+}
+
+fn check_safe_number(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !safe_number(value) {
+            errors.push(format!("{label} :{key} is not a safe number"));
+        }
+    }
+}
+
 fn check_unit(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
     if let Some(value) = map.get_kw(key) {
         if !unit_number(value) {
@@ -1242,7 +1272,7 @@ fn check_grid_color(label: &str, value: &Value, errors: &mut Vec<String>) {
         return;
     };
     check_hex(label, color, "color", errors);
-    check_number(label, color, "opacity", errors);
+    check_safe_number(label, color, "opacity", errors);
     if color.get_kw("color").is_none() {
         errors.push(format!("{label} has no :color"));
     }
@@ -4557,13 +4587,70 @@ mod tests {
         for needle in [
             ":background is not a hex color",
             ":background-token is not a token name",
-            ":pixel-grid-opacity is not a number",
+            ":pixel-grid-opacity is not a safe number",
             ":flows entry has no string :name",
             ":axis is not x or y",
-            ":position is not a number",
+            ":position is not a safe number",
             ":color is not a hex color",
             ":comment-thread-positions entry has no uuid :frame-id",
             "plugin-data",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn page_numbers_keep_integer_and_safe_ranges() {
+        let page = Uuid::from_u128(1);
+        let guide = Uuid::from_u128(0x42);
+
+        let bad = page_with_attrs(vec![
+            ("index", Value::Double(1.5)),
+            ("pixel-grid-opacity", Value::Double(3_000_000_000.0)),
+            (
+                "guides",
+                Value::map([(
+                    Value::Uuid(guide),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(guide)),
+                        (Value::kw("axis"), Value::kw("y")),
+                        (Value::kw("position"), Value::Double(-3_000_000_000.0)),
+                    ]),
+                )]),
+            ),
+            (
+                "default-grids",
+                Value::map([(
+                    Value::kw("square"),
+                    Value::map([
+                        (
+                            Value::kw("color"),
+                            Value::map([
+                                (Value::kw("color"), Value::str("#ffffff")),
+                                (Value::kw("opacity"), Value::Double(3_000_000_000.0)),
+                            ]),
+                        ),
+                        (Value::kw("size"), Value::Double(3_000_000_000.0)),
+                    ]),
+                )]),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(Value::Uuid(page), bad)]),
+        );
+        let errors = validate_file_data(&data);
+        for needle in [
+            ":index is not an integer",
+            ":pixel-grid-opacity is not a safe number",
+            ":guides entry :position is not a safe number",
+            ":default-grids :square :size is not a safe number",
+            ":default-grids :square :color :opacity is not a safe number",
         ] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
@@ -4713,7 +4800,7 @@ mod tests {
             ":default-grids :square :color has no :opacity",
             ":default-grids :column :type has unknown value :bogus",
             ":default-grids :column :size is below 1",
-            ":default-grids :column :gutter is not a number",
+            ":default-grids :column :gutter is not a safe number",
         ] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
