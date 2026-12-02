@@ -902,6 +902,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   可从库文件取参照图形；`legacy-47` 保持参考实现的克隆兼容写法。
   `file_migrations` 106 条、pg 单测 59 条、rpc 全量、fmt 与 clippy
   通过。已知偏差：`legacy-47` 只看本文件、库无弱引用缓存。
+- M219 已有：`file-gc` 清理已删组件。`prune_deleted_components` 找出
+  `:deleted true` 的组件，当前文件与「把本文件当库」的活文件都按
+  `component-id`/`component-file` 判引用；未被引用的从 `components`
+  删除并保留 map 变体，`db`/`legacy-db` 写回重编码的 blob。含
+  pointer 页或消费方不可读时跳过。`file_gc` 15 条、pg 库 65 条、
+  fmt 与 clippy 通过。已知偏差：`storage` 后端未回写、pointer 页
+  尚未 realize。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

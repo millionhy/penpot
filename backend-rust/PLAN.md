@@ -2009,6 +2009,14 @@ M218 把其余迁移接到库解析：`0009` 的文本比对、`0019` 的近邻�
 `0020`/`0022` 的组件 id 同步都改走 `find_ref_shape_in`，`legacy-47`
 保持参考实现的克隆兼容写法。`file_migrations` 106 条、pg 单测 59 条、
 rpc 全量、fmt 与 clippy 通过。已知偏差：`legacy-47` 只看本文件。
+M219 补 `file-gc` 的已删组件清理：`prune_deleted_components` 收集
+`:deleted true` 组件，先查当前文件的页面与组件对象，再按
+`sql:get-files-for-library` 解码把本文件当库的活文件，按
+`component-id`/`component-file` 判定引用；未被引用的从 `components`
+删除并保留 map 变体，`db`/`legacy-db` 后端写回重编码的 blob。含
+pointer 页或消费方不可读时跳过，避免误删。`file_gc` 15 条、pg 库
+65 条、fmt 与 clippy 通过。已知偏差：`storage` 后端未回写；
+pointer 页的 realize 下一步补。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

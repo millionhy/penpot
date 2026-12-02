@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.313 为 M218（其余迁移外部库引用）；§7.312 为 M217（迁移外部库引用）；§7.311 为 M216（外部库组件解析）；§7.310 为 M215（组件上下文校验） |
+| 最新记录 | §7.314 为 M219（file-gc 已删组件清理）；§7.313 为 M218（其余迁移外部库引用）；§7.312 为 M217（迁移外部库引用）；§7.311 为 M216（外部库组件解析） |
 | HEAD（快照时） | 以 `git log -1` 为准；M0–M215 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
@@ -298,6 +298,14 @@
 | 阶段 B（M212–M213） | **M212–M213 ✅（2026-12-02）**：文件迁移收口。`0010` 沿实例头与同文件组件引用链解析 swap-slot，失败时删除；`0009` 只处理带 `shape-ref` 的文本复制件，按文本、属性和结构差异补 touched。`file_migrations` 102 条通过，rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.308。已实现 86/86 条迁移；已知偏差：`0010` 的外部库引用仍按未解析处理 |
 | 阶段 B（M214） | **M214 ✅（2026-12-02）**：`update-file` 引用完整性校验。新增 `rpc::file_validation`，按变更批次检查受影响页面与组件的几何、父子链、frame、swap-slot、文本 touched、组件 objects 与自引用；命令接 `file-validation`/`soft-file-validation` 与 `skip-validate`，并补文件版本上限检查。`file_validation` 18 条、rpc 全量、pg 单测、fmt 与 clippy 通过；记录见 `rewrite.md` §7.309。已知偏差：实例上下文、组件引用解析、外部库与 schema 校验未接 |
 | 阶段 B（M215） | **M215 ✅（2026-12-02）**：组件上下文校验。按 `main-top`/`copy-nested` 等上下文检查根与嵌套规则，解析同文件活组件页与已删组件 objects 的 `shape-ref`，补 ref 头部、component-id/file、缺失 swap-slot、变体容器/变体组件与 main-inside-main。`file_validation` 27 条、rpc 单测、pg 单测、fmt 与 clippy 通过；记录见 `rewrite.md` §7.310。已知偏差：外部库引用按不可判定跳过，`file-schema-validation` 与通用审计中间件未接 |
+
+| 阶段 B（M216） | **M216 ✅（2026-12-02）**：外部库组件解析。`file_validation` 新增 `Libraries` 与 `validate_affected_with_libraries`，组件、参照图形与 `shape-in-reference` 按 `component-file` 在当前文件或库文件中解析；`pg` 的 `update-file` 用递归 CTE 读直接与间接库并逐行解码。`file_validation` 30 条、pg `file_update` 10 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.311。已知偏差：库无弱引用缓存、`update-file` 无 live PG 用例 |
+
+| 阶段 B（M217） | **M217 ✅（2026-12-02）**：迁移外部库引用。`migrate_file_with_libraries` 把解码后的 `Libraries` 交给迁移分派，`find_ref_shape_in` 按 `component-file` 解析当前文件或库中的参照图形，`0010` 的 swap-slot 链整条带库递归；`pg` 的 `update-file` 同时把库交给迁移与校验。`file_migrations` 104 条、pg 单测 59 条、rpc 303 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.312。已知偏差：`0009`/`0019`/`0020`/`0022`/`legacy-47` 仍只看本文件 |
+
+| 阶段 B（M218） | **M218 ✅（2026-12-02）**：其余迁移外部库引用。`0009` 的文本比对、`0019` 的近邻交换槽、`0020`/`0022` 的组件 id 同步都改走 `find_ref_shape_in`，`legacy-47` 保持参考实现的克隆兼容写法。`file_migrations` 106 条、pg 单测 59 条、rpc 全量、fmt 与 clippy 通过；记录见 `rewrite.md` §7.313。已知偏差：`legacy-47` 只看本文件、库无弱引用缓存 |
+
+| 阶段 B（M219） | **M219 ✅（2026-12-02）**：`file-gc` 清理已删组件。`prune_deleted_components` 找出 `:deleted true` 的组件，当前文件与把本文件当库的活文件都按 `component-id`/`component-file` 判引用；未被引用的从 `components` 删除并保留 map 变体，`db`/`legacy-db` 写回重编码的 blob。含 pointer 页或消费方不可读时跳过。`file_gc` 15 条、pg 库 65 条、fmt 与 clippy 通过；记录见 `rewrite.md` §7.314。已知偏差：`storage` 后端未回写、pointer 页尚未 realize |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

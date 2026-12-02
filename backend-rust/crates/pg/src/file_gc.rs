@@ -115,6 +115,27 @@ const SQL_MARK_FILE_TRIMMED: &str = "UPDATE file \
             modified_at = to_timestamp($2::bigint::double precision / 1000.0) \
       WHERE id = $1";
 
+/// `sql:get-files-for-library`: files that link this file as a library.
+const SQL_LIBRARY_CONSUMERS: &str = "SELECT f.id, \
+        COALESCE(fd.backend, 'legacy-db') AS backend, \
+        CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
+             THEN f.data ELSE fd.data END AS data, \
+        fd.metadata->>'storage-ref-id' AS storage_ref_id \
+   FROM file AS f \
+   LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id) \
+   JOIN file_library_rel AS fl ON (fl.file_id = f.id) \
+  WHERE fl.library_file_id = $1 \
+    AND f.deleted_at IS NULL \
+  ORDER BY f.modified_at ASC";
+
+/// Write the pruned data back to the legacy `file.data` column.
+const SQL_WRITE_LEGACY_DATA: &str = "UPDATE file SET data = $2 WHERE id = $1";
+
+/// Write the pruned data back to the `db`-backed `file_data` row.
+const SQL_WRITE_FILE_DATA: &str = "UPDATE file_data \
+        SET data = $2, modified_at = now() \
+      WHERE file_id = $1 AND id = $1";
+
 /// Locks one live file and returns its revision and stored data.
 const SQL_LOCK_FILE: &str = "SELECT f.id, \
         COALESCE(f.revn, 0)::bigint AS revn, \
@@ -222,9 +243,15 @@ impl FileGcTasks for PgFileGc {
                 .map_err(|error| ServiceError::new(error.to_string()))?;
             return Ok(false);
         };
-        let data = fdata::decode(&data, &fdata::Limits::default()).map_err(|error| {
+        let mut data = fdata::decode(&data, &fdata::Limits::default()).map_err(|error| {
             ServiceError::new(format!("file data could not be decoded: {error}"))
         })?;
+
+        if backend != "storage"
+            && prune_deleted_components(&mut tx, self.blobs.as_ref(), file_id, &mut data).await?
+        {
+            persist_file_data(&mut tx, file_id, &backend, &data).await?;
+        }
 
         let mut used_media = collect_used_media(&data);
         if !collect_snapshot_media(self.blobs.as_ref(), &mut tx, file_id, &mut used_media).await? {
@@ -308,6 +335,216 @@ async fn mark_unused_rows(
         .await
         .map_err(|error| ServiceError::new(error.to_string()))?;
     Ok(())
+}
+
+/// `clean-deleted-components!`: drop deleted components that no file uses.
+///
+/// A component counts as used when any shape in this file or in a file that
+/// links this one as a library points at it. Returns whether the data
+/// changed and must be written back.
+async fn prune_deleted_components(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    blobs: Option<&Arc<dyn FileDataBlobReader>>,
+    file_id: Uuid,
+    data: &mut Value,
+) -> Result<bool, ServiceError> {
+    let deleted = collect_deleted_component_ids(data);
+    if deleted.is_empty() {
+        return Ok(false);
+    }
+    // Clojure reads this file with `:realize? true`. A pointer page hides its
+    // shapes, so pruning now could delete a component that is still in use.
+    if has_unresolved_pointers(data) {
+        return Ok(false);
+    }
+    let mut used: BTreeSet<Uuid> = deleted
+        .iter()
+        .copied()
+        .filter(|id| component_used_in(data, file_id, *id))
+        .collect();
+    for row in sqlx::query(SQL_LIBRARY_CONSUMERS)
+        .bind(file_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?
+    {
+        let consumer: Uuid = row
+            .try_get("id")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        if consumer == file_id {
+            continue;
+        }
+        let backend: String = row
+            .try_get("backend")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let raw: Option<Vec<u8>> = row
+            .try_get("data")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let storage_ref: Option<String> = row
+            .try_get("storage_ref_id")
+            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let Some(raw) = load_file_data(blobs, consumer, &backend, raw, storage_ref).await? else {
+            // An unreadable consumer keeps every candidate alive.
+            return Ok(false);
+        };
+        let consumer_data = fdata::decode(&raw, &fdata::Limits::default()).map_err(|error| {
+            ServiceError::new(format!("consumer file data could not be decoded: {error}"))
+        })?;
+        if has_unresolved_pointers(&consumer_data) {
+            return Ok(false);
+        }
+        for id in &deleted {
+            if component_used_in(&consumer_data, file_id, *id) {
+                used.insert(*id);
+            }
+        }
+    }
+    let unused: BTreeSet<Uuid> = deleted.difference(&used).copied().collect();
+    if unused.is_empty() {
+        return Ok(false);
+    }
+    Ok(remove_components(data, &unused))
+}
+
+/// Encode and write the pruned data back to its original backend column.
+async fn persist_file_data(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    file_id: Uuid,
+    backend: &str,
+    data: &Value,
+) -> Result<(), ServiceError> {
+    let encoded = fdata::encode(data, &fdata::Limits::default())
+        .map_err(|error| ServiceError::new(format!("file data could not be encoded: {error}")))?;
+    let sql = if backend == "legacy-db" {
+        SQL_WRITE_LEGACY_DATA
+    } else {
+        SQL_WRITE_FILE_DATA
+    };
+    sqlx::query(sql)
+        .bind(file_id)
+        .bind(encoded)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| ServiceError::new(error.to_string()))?;
+    Ok(())
+}
+
+/// True when a top-level value or a `pages-index` page is still a pointer.
+///
+/// Callers must realize these before they inspect shapes; otherwise a page
+/// that points at a fragment looks empty.
+#[must_use]
+pub fn has_unresolved_pointers(data: &Value) -> bool {
+    let Some(map) = data.as_map() else {
+        return false;
+    };
+    if map
+        .values()
+        .any(|value| matches!(value, Value::Pointer { .. }))
+    {
+        return true;
+    }
+    map.get_kw("pages-index")
+        .and_then(Value::as_map)
+        .is_some_and(|pages| {
+            pages
+                .values()
+                .any(|page| matches!(page, Value::Pointer { .. }))
+        })
+}
+
+/// Ids of components marked `:deleted true`.
+#[must_use]
+pub fn collect_deleted_component_ids(data: &Value) -> BTreeSet<Uuid> {
+    let mut ids = BTreeSet::new();
+    let Some(components) = data.get_kw("components").and_then(Value::as_map) else {
+        return ids;
+    };
+    for (key, component) in components.iter() {
+        let Some(id) = key.as_uuid() else {
+            continue;
+        };
+        if matches!(component.get_kw("deleted"), Some(Value::Bool(true))) {
+            ids.insert(id);
+        }
+    }
+    ids
+}
+
+/// `ctf/used-in?` for components: any shape in the pages or in the component
+/// bodies points at `component_id` of `library_id`.
+#[must_use]
+pub fn component_used_in(data: &Value, library_id: Uuid, component_id: Uuid) -> bool {
+    let containers = ["pages-index", "components"].into_iter().filter_map(|key| {
+        data.get_kw(key).and_then(Value::as_map).map(|map| {
+            map.iter()
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    for container in containers {
+        for entry in container {
+            let Some(objects) = entry.get_kw("objects").and_then(Value::as_map) else {
+                continue;
+            };
+            if objects.iter().any(|(_, shape)| {
+                shape.get_kw("component-id").and_then(Value::as_uuid) == Some(component_id)
+                    && shape.get_kw("component-file").and_then(Value::as_uuid) == Some(library_id)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `ctkl/delete-component`: remove the entries from the components map.
+pub fn remove_components(data: &mut Value, ids: &BTreeSet<Uuid>) -> bool {
+    let Some(current) = data.get_kw("components").cloned() else {
+        return false;
+    };
+    let Some((filtered, removed)) = filter_component_map(&current, ids) else {
+        return false;
+    };
+    if !removed {
+        return false;
+    }
+    match data {
+        Value::Map(map) | Value::OrderedMap(map) | Value::ObjectsMap(map) => {
+            map.insert(Value::kw("components"), filtered);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Rebuild the components map without `ids`, keeping its variant.
+fn filter_component_map(value: &Value, ids: &BTreeSet<Uuid>) -> Option<(Value, bool)> {
+    let keep = |key: &Value| !key.as_uuid().is_some_and(|id| ids.contains(&id));
+    let rebuild = |map: &transit::Map| {
+        let mut out = transit::Map::new();
+        for (key, value) in map.iter() {
+            if keep(key) {
+                out.insert(key.clone(), value.clone());
+            }
+        }
+        out
+    };
+    match value {
+        Value::Map(map) => {
+            let out = rebuild(map);
+            Some((Value::Map(out.clone()), out.len() != map.len()))
+        }
+        Value::OrderedMap(map) => {
+            let out = rebuild(map);
+            Some((Value::OrderedMap(out.clone()), out.len() != map.len()))
+        }
+        Value::ObjectsMap(map) => {
+            let out = rebuild(map);
+            Some((Value::ObjectsMap(out.clone()), out.len() != map.len()))
+        }
+        _ => None,
+    }
 }
 
 /// Extend `used` with the media referenced by every snapshot of the file.
@@ -441,6 +678,8 @@ pub fn collect_frame_object_ids(data: &Value, file_id: Uuid) -> Vec<String> {
 mod tests {
     use std::sync::Mutex;
 
+    use transit::Map;
+
     use super::*;
 
     fn media(id: u128) -> Value {
@@ -555,6 +794,132 @@ mod tests {
     fn a_file_without_pointers_holds_no_fragments() {
         assert!(collect_used_pointer_ids(&file_data()).is_empty());
         assert!(collect_used_pointer_ids(&Value::Integer(1)).is_empty());
+    }
+
+    #[test]
+    fn only_deleted_true_components_are_collected() {
+        let deleted = Uuid::from_u128(1);
+        let live = Uuid::from_u128(2);
+        let data = Value::map([(
+            Value::kw("components"),
+            Value::map([
+                (
+                    Value::Uuid(deleted),
+                    Value::map([(Value::kw("deleted"), Value::Bool(true))]),
+                ),
+                (
+                    Value::Uuid(live),
+                    Value::map([(Value::kw("deleted"), Value::Bool(false))]),
+                ),
+                (Value::Uuid(Uuid::from_u128(3)), Value::map([])),
+            ]),
+        )]);
+        assert_eq!(
+            collect_deleted_component_ids(&data),
+            BTreeSet::from([deleted])
+        );
+    }
+
+    #[test]
+    fn a_component_is_used_by_matching_id_and_file() {
+        let library = Uuid::from_u128(10);
+        let component = Uuid::from_u128(20);
+        let data = Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(Uuid::from_u128(30)),
+                Value::map([(
+                    Value::kw("objects"),
+                    Value::map([(
+                        Value::Uuid(Uuid::from_u128(40)),
+                        Value::map([
+                            (Value::kw("component-id"), Value::Uuid(component)),
+                            (Value::kw("component-file"), Value::Uuid(library)),
+                        ]),
+                    )]),
+                )]),
+            )]),
+        )]);
+        assert!(component_used_in(&data, library, component));
+    }
+
+    #[test]
+    fn a_component_from_another_library_is_not_used() {
+        let library = Uuid::from_u128(10);
+        let component = Uuid::from_u128(20);
+        let data = Value::map([(
+            Value::kw("components"),
+            Value::map([(
+                Value::Uuid(Uuid::from_u128(50)),
+                Value::map([(
+                    Value::kw("objects"),
+                    Value::map([(
+                        Value::Uuid(Uuid::from_u128(40)),
+                        Value::map([
+                            (Value::kw("component-id"), Value::Uuid(component)),
+                            (
+                                Value::kw("component-file"),
+                                Value::Uuid(Uuid::from_u128(99)),
+                            ),
+                        ]),
+                    )]),
+                )]),
+            )]),
+        )]);
+        assert!(!component_used_in(&data, library, component));
+    }
+
+    #[test]
+    fn remove_components_keeps_the_map_variant() {
+        let gone = Uuid::from_u128(1);
+        let kept = Uuid::from_u128(2);
+        let mut ordered = Map::new();
+        ordered.insert(Value::Uuid(gone), Value::map([]));
+        ordered.insert(Value::Uuid(kept), Value::map([]));
+        let objects = ordered.clone();
+        let mut outer = Map::new();
+        outer.insert(Value::kw("components"), Value::OrderedMap(ordered.clone()));
+        let mut data = Value::Map(outer.clone());
+        assert!(remove_components(&mut data, &BTreeSet::from([gone])));
+        assert!(matches!(
+            data.get_kw("components"),
+            Some(Value::OrderedMap(_))
+        ));
+
+        outer.insert(Value::kw("components"), Value::ObjectsMap(objects.clone()));
+        let mut data = Value::Map(outer);
+        assert!(remove_components(&mut data, &BTreeSet::from([gone])));
+        let components = data.get_kw("components").expect("components");
+        assert!(matches!(components, Value::ObjectsMap(_)));
+        let ids: Vec<Uuid> = components
+            .as_map()
+            .expect("map")
+            .keys()
+            .filter_map(Value::as_uuid)
+            .collect();
+        assert_eq!(ids, vec![kept]);
+    }
+
+    #[test]
+    fn remove_components_reports_no_change_when_nothing_matches() {
+        let mut data = Value::map([(
+            Value::kw("components"),
+            Value::map([(Value::Uuid(Uuid::from_u128(1)), Value::map([]))]),
+        )]);
+        assert!(!remove_components(
+            &mut data,
+            &BTreeSet::from([Uuid::from_u128(9)])
+        ));
+    }
+
+    #[test]
+    fn pointer_pages_are_detected_as_unresolved() {
+        let data = Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(Value::Uuid(Uuid::from_u128(1)), pointer(11))]),
+        )]);
+        assert!(has_unresolved_pointers(&data));
+        assert!(!has_unresolved_pointers(&file_data()));
     }
 
     fn pointer(id: u128) -> Value {
