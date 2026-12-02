@@ -99,6 +99,7 @@ pub struct MattermostRateLimitReporter {
     tenant: String,
     host: String,
     public_uri: String,
+    version: String,
 }
 
 impl MattermostRateLimitReporter {
@@ -108,6 +109,7 @@ impl MattermostRateLimitReporter {
         tenant: impl Into<String>,
         host: impl Into<String>,
         public_uri: impl Into<String>,
+        version: impl Into<String>,
     ) -> Self {
         Self {
             transport: Arc::new(ReqwestTransport::new(SsrfPolicy::unrestricted())),
@@ -115,6 +117,7 @@ impl MattermostRateLimitReporter {
             tenant: tenant.into(),
             host: host.into(),
             public_uri: public_uri.into(),
+            version: version.into(),
         }
     }
 }
@@ -123,7 +126,13 @@ impl RateLimitReporter for MattermostRateLimitReporter {
     fn report(&self, event: RateLimitEvent) {
         let transport = Arc::clone(&self.transport);
         let webhook = self.webhook.clone();
-        let text = mattermost_text(&event, &self.host, &self.tenant, &self.public_uri);
+        let text = mattermost_text(
+            &event,
+            &self.host,
+            &self.tenant,
+            &self.public_uri,
+            &self.version,
+        );
         tokio::spawn(async move {
             let request = HttpRequest {
                 method: "POST".to_owned(),
@@ -176,19 +185,44 @@ fn report_json(
 fn samples_string(samples: &[LimitSample]) -> String {
     let rows = samples
         .iter()
-        .map(|sample| {
-            format!(
-                "{{:rlimit/allowed {}, :rlimit/name :{}, :rlimit/remaining {}, \
-                 :rlimit/reset {}, :rlimit/strategy :{}}}",
-                sample.allowed,
-                sample.name,
-                sample.remaining,
-                sample.reset_epoch_secs,
-                strategy_name(sample.strategy),
-            )
-        })
+        .map(|sample| sample_map(sample, None, false))
         .collect::<Vec<_>>();
     format!("[{}]", rows.join(" "))
+}
+
+/// The sample rows the mattermost `info` block prints.
+///
+/// `rlimit-event->report` keeps `::rlimit/method` in the rows it pprints
+/// to mattermost, while the stored report drops it. The rows also carry
+/// the internal limit config in Clojure; Rust keeps only the fields the
+/// limiter tracks.
+fn mattermost_samples(event: &RateLimitEvent) -> String {
+    event
+        .results
+        .iter()
+        .map(|sample| sample_map(sample, Some(&event.method), true))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One `(into (sorted-map) result)` map, with keys in sorted order.
+fn sample_map(sample: &LimitSample, method: Option<&str>, pretty: bool) -> String {
+    let mut fields = vec![format!(":rlimit/allowed {}", sample.allowed)];
+    if let Some(method) = method {
+        fields.push(format!(":rlimit/method :{method}"));
+    }
+    fields.push(format!(":rlimit/name :{}", sample.name));
+    fields.push(format!(":rlimit/remaining {}", sample.remaining));
+    fields.push(format!(":rlimit/reset {}", sample.reset_epoch_secs));
+    fields.push(format!(
+        ":rlimit/strategy :{}",
+        strategy_name(sample.strategy)
+    ));
+    if pretty {
+        format!("{{\n {}}}", fields.join(",\n "))
+    } else {
+        format!("{{{}}}", fields.join(", "))
+    }
 }
 
 fn strategy_name(strategy: Strategy) -> &'static str {
@@ -198,14 +232,46 @@ fn strategy_name(strategy: Strategy) -> &'static str {
     }
 }
 
-fn mattermost_text(event: &RateLimitEvent, host: &str, tenant: &str, public_uri: &str) -> String {
+/// `d/escape-markdown`: prefix Markdown special characters with a
+/// backslash.
+fn escape_markdown(value: &str) -> String {
+    const SPECIAL: &str = "*_~`[]()>#+=-|{}.!@\\";
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if SPECIAL.contains(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// `app.loggers.mattermost/send-mattermost-notification!` for an rlimit
+/// report.
+///
+/// The rlimit report has no `:href` or `:frontend-version`, so neither
+/// line appears; the `info` block is fenced like the Clojure template.
+fn mattermost_text(
+    event: &RateLimitEvent,
+    host: &str,
+    tenant: &str,
+    public_uri: &str,
+    version: &str,
+) -> String {
     let base = public_uri.trim_end_matches('/');
     let mut text = format!(
-        "#notification | rlimit reject of {} for {}\n{base}/dbg/error/{}\n\
-         - host: #{host}\n- tenant: #{tenant}\n- origin: #rlimit\n\
-         - href: `{base}`\n\nRejected by:\n------------",
-        event.method, event.uid, event.id
+        "#notification | {}\n{base}/dbg/error/{} \n\
+         - host: #{host}\n- tenant: #{tenant}\n- origin: #rlimit\n",
+        escape_markdown(&format!(
+            "rlimit reject of {} for {}",
+            event.method, event.uid
+        )),
+        event.id
     );
+    if !version.is_empty() {
+        let _ = writeln!(text, "- backend-version: `{version}`");
+    }
+    text.push_str("\n```\nRejected by:\n------------");
     if let Some(sample) = event.results.iter().find(|sample| !sample.allowed) {
         let _ = write!(
             text,
@@ -217,8 +283,8 @@ fn mattermost_text(event: &RateLimitEvent, host: &str, tenant: &str, public_uri:
     }
     let _ = write!(
         text,
-        "\n\nResults & Config:\n-----------------\n{}",
-        samples_string(&event.results)
+        "\n\nResults & Config:\n-----------------\n{}\n```",
+        mattermost_samples(event)
     );
     text
 }
@@ -271,7 +337,7 @@ mod tests {
     fn mattermost_text_names_the_rejected_limit() {
         let event = RateLimitEvent {
             id: Uuid::nil(),
-            method: "main.get-file".to_owned(),
+            method: "get-file".to_owned(),
             uid: "10.0.0.1".to_owned(),
             tenant: "team".to_owned(),
             results: vec![LimitSample {
@@ -282,11 +348,46 @@ mod tests {
                 reset_epoch_secs: 1_700_000_000,
             }],
         };
-        let text = mattermost_text(&event, "penpot.local", "team", "https://penpot.test/");
-        assert!(text.starts_with("#notification | rlimit reject of main.get-file for 10.0.0.1"));
-        assert!(text.contains("https://penpot.test/dbg/error/"));
+        let text = mattermost_text(
+            &event,
+            "penpot.local",
+            "team",
+            "https://penpot.test/",
+            "1.2.3",
+        );
+        assert!(
+            text.starts_with("#notification | rlimit reject of get\\-file for 10\\.0\\.0\\.1\n")
+        );
+        assert!(text.contains("/dbg/error/00000000-0000-0000-0000-000000000000 \n"));
         assert!(text.contains("- host: #penpot.local"));
+        assert!(text.contains("- tenant: #team"));
+        assert!(text.contains("- origin: #rlimit"));
+        assert!(text.contains("- backend-version: `1.2.3`"));
+        assert!(!text.contains("- href:"));
+        assert!(text.contains("```\nRejected by:\n------------"));
+        assert!(text.contains("Method:         get-file"));
         assert!(text.contains("Limit Name:     get-file"));
+        assert!(text.contains(":rlimit/method :get-file"));
         assert!(text.contains(":rlimit/strategy :window"));
+        assert!(text.ends_with("```"));
+    }
+
+    #[test]
+    fn mattermost_text_skips_a_blank_backend_version() {
+        let event = RateLimitEvent {
+            id: Uuid::nil(),
+            method: "get-file".to_owned(),
+            uid: "10.0.0.1".to_owned(),
+            tenant: "team".to_owned(),
+            results: vec![LimitSample {
+                name: "get-file".to_owned(),
+                strategy: Strategy::Window,
+                allowed: false,
+                remaining: 0,
+                reset_epoch_secs: 1_700_000_000,
+            }],
+        };
+        let text = mattermost_text(&event, "penpot.local", "team", "https://penpot.test", "");
+        assert!(!text.contains("- backend-version:"));
     }
 }

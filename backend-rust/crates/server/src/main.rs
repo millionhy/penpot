@@ -518,6 +518,7 @@ async fn load_rate_limiter(
             config.tenant().to_owned(),
             config.host().to_owned(),
             config.public_uri().to_owned(),
+            version.clone(),
         )));
     }
     let limiter = Arc::new(

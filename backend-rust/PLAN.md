@@ -2551,6 +2551,12 @@ M308 对齐 rlimit 事件与落库报告：`RateLimitEvent.method` 改用命令�
 context 按 sorted-map 顺序补 `:backend/host`。rpc rlimit 22 条、server
 24 条 + 2 条 ignored 通过；已知偏差：context/value 仍是单行手写布局。
 
+M309 对齐 rlimit 的 mattermost 排版：hint 按 `d/escape-markdown` 转义，
+正文给出 URL、host/tenant/origin 与 `backend-version`，去掉 rlimit 报告
+没有的 href 行；info 进 ``` 围栏，结果行按 sorted-map 键序并带
+`:rlimit/method`。server 25 条 + 2 条 ignored 通过；已知偏差：一行一键
+近似 pprint，行内缺 limit 的内部配置字段。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
