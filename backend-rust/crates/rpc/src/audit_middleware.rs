@@ -3,8 +3,9 @@
 //! Clojure wraps every command that is not marked `::audit/skip` and
 //! submits an event after the handler returns. This slice builds the same
 //! base event (`action` type, backend source, sanitized params) and stores
-//! it through [`AuditStore`]. Webhook fan-out and telemetry filtering stay
-//! with their own modules.
+//! it through [`AuditStore`]. When telemetry is enabled it also appends a
+//! stripped copy tagged `telemetry:backend`. Webhook fan-out stays in its
+//! own module.
 
 use std::sync::Arc;
 
@@ -25,10 +26,21 @@ const RESERVED_PROPS: [&str; 5] = [
     "client-secret",
 ];
 
+const SAFE_CONTEXT_KEYS: [&str; 4] = [
+    "version",
+    "initiator",
+    "client-version",
+    "client-user-agent",
+];
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// Appends the audit row for one successful command.
 pub struct AuditRecorder {
     store: Arc<dyn AuditStore>,
     clock: Clock,
+    audit: bool,
+    telemetry: bool,
 }
 
 impl AuditRecorder {
@@ -37,6 +49,8 @@ impl AuditRecorder {
         Self {
             store,
             clock: Arc::new(system_now_ms),
+            audit: true,
+            telemetry: false,
         }
     }
 
@@ -47,12 +61,36 @@ impl AuditRecorder {
         self
     }
 
+    /// Toggle the full `audit-log` row.
+    #[must_use]
+    pub fn with_audit(mut self, enabled: bool) -> Self {
+        self.audit = enabled;
+        self
+    }
+
+    /// Toggle the stripped `telemetry:backend` copy.
+    #[must_use]
+    pub fn with_telemetry(mut self, enabled: bool) -> Self {
+        self.telemetry = enabled;
+        self
+    }
+
     /// # Errors
     ///
     /// Returns the store error; the router logs it and keeps the response.
     pub async fn record(&self, ctx: &CommandContext) -> Result<(), Cause> {
-        let row = build_row((self.clock)(), ctx);
-        self.store.insert(vec![row]).await
+        let now_ms = (self.clock)();
+        let mut rows = Vec::with_capacity(2);
+        if self.audit {
+            rows.push(build_row(now_ms, ctx));
+        }
+        if self.telemetry {
+            rows.push(build_telemetry_row(now_ms, ctx));
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.store.insert(rows).await
     }
 }
 
@@ -110,14 +148,128 @@ pub fn clean_props(params: &Value) -> Value {
     Value::Map(out)
 }
 
+/// The `telemetry:backend` copy: safe props only, day precision, no ip.
+#[must_use]
+pub fn build_telemetry_row(now_ms: i64, ctx: &CommandContext) -> AuditRow {
+    let base = build_row(now_ms, ctx);
+    AuditRow {
+        id: Uuid::new_v4(),
+        name: base.name,
+        source: "telemetry:backend".to_owned(),
+        kind: base.kind,
+        tracked_at_ms: truncate_day(base.tracked_at_ms),
+        created_at_ms: truncate_day(base.created_at_ms),
+        profile_id: base.profile_id,
+        ip_addr: "0.0.0.0".to_owned(),
+        props: telemetry_props(&base.props),
+        context: telemetry_context(&base.context),
+    }
+}
+
+fn telemetry_props(props: &Value) -> Value {
+    let mut out = Map::new();
+    let Some(map) = props.as_map() else {
+        return Value::Map(out);
+    };
+    for (key, value) in map.iter() {
+        let Value::Keyword(name) = key else {
+            continue;
+        };
+        if name.contains('/') {
+            continue;
+        }
+        if matches!(
+            value,
+            Value::Uuid(_)
+                | Value::Bool(_)
+                | Value::Integer(_)
+                | Value::Double(_)
+                | Value::Special(_)
+                | Value::BigInteger(_)
+                | Value::BigDecimal(_)
+        ) {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Map(out)
+}
+
+fn telemetry_context(context: &Value) -> Value {
+    let mut out = Map::new();
+    let Some(map) = context.as_map() else {
+        return Value::Map(out);
+    };
+    for (key, value) in map.iter() {
+        if let Value::Keyword(name) = key {
+            if SAFE_CONTEXT_KEYS.contains(&name.as_str()) {
+                out.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Value::Map(out)
+}
+
+fn truncate_day(value: i64) -> i64 {
+    value.div_euclid(DAY_MS) * DAY_MS
+}
+
 fn context_map(ctx: &CommandContext) -> Value {
-    Value::map([(Value::kw("request-id"), Value::Uuid(ctx.request_id))])
+    let mut out = Map::new();
+    out.insert(Value::kw("request-id"), Value::Uuid(ctx.request_id));
+    let initiator = ctx.identity.auth_key_id.as_deref().unwrap_or("app");
+    out.insert(Value::kw("initiator"), Value::str(initiator));
+    if let Some(version) = header_text(ctx, "x-frontend-version", 100) {
+        out.insert(Value::kw("client-version"), Value::str(version));
+    }
+    if let Some(agent) = header_text(ctx, "user-agent", 500) {
+        out.insert(Value::kw("client-user-agent"), Value::str(agent));
+    }
+    if let Some(session) = external_session(ctx) {
+        out.insert(Value::kw("external-session-id"), Value::str(session));
+    }
+    Value::Map(out)
+}
+
+fn header_text(ctx: &CommandContext, name: &str, max: usize) -> Option<String> {
+    let value = ctx.headers.get(name)?.to_str().ok()?.trim();
+    if value.is_empty() || value == "null" {
+        return None;
+    }
+    Some(value.chars().take(max).collect())
+}
+
+fn external_session(ctx: &CommandContext) -> Option<String> {
+    let value = ctx
+        .headers
+        .get("x-external-session-id")?
+        .to_str()
+        .ok()?
+        .trim();
+    if value.is_empty() || value == "null" || value.chars().count() > 256 {
+        return None;
+    }
+    Some(value.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::context::Identity;
+
+    #[derive(Default)]
+    struct RecordingStore {
+        rows: Mutex<Vec<AuditRow>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AuditStore for RecordingStore {
+        async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+            self.rows.lock().expect("lock").extend(rows);
+            Ok(())
+        }
+    }
 
     fn context(params: Value) -> CommandContext {
         CommandContext {
@@ -179,5 +331,67 @@ mod tests {
         let row = build_row(0, &ctx);
         assert_eq!(row.profile_id, Uuid::nil());
         assert_eq!(row.ip_addr, "0.0.0.0");
+    }
+
+    #[test]
+    fn context_reads_the_visible_client_headers() {
+        let mut ctx = context(Value::map([]));
+        ctx.headers.insert(
+            "x-frontend-version",
+            axum::http::HeaderValue::from_static("1.2.3"),
+        );
+        ctx.headers.insert(
+            "user-agent",
+            axum::http::HeaderValue::from_static("penpot-test"),
+        );
+        let row = build_row(0, &ctx);
+        assert_eq!(
+            row.context.get_kw("client-version").and_then(Value::as_str),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            row.context
+                .get_kw("client-user-agent")
+                .and_then(Value::as_str),
+            Some("penpot-test")
+        );
+        assert_eq!(
+            row.context.get_kw("initiator").and_then(Value::as_str),
+            Some("app")
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_adds_a_stripped_backend_copy() {
+        let store = Arc::new(RecordingStore::default());
+        let recorder = AuditRecorder::new(Arc::clone(&store) as Arc<dyn AuditStore>)
+            .with_clock(Arc::new(|| 1_700_000_100_123))
+            .with_telemetry(true);
+        let params = Value::map([
+            (Value::kw("file-id"), Value::Uuid(Uuid::from_u128(1))),
+            (Value::kw("name"), Value::str("visible")),
+            (Value::kw("revn"), Value::Integer(7)),
+        ]);
+        let mut ctx = context(params);
+        ctx.headers.insert(
+            "x-frontend-version",
+            axum::http::HeaderValue::from_static("1.2.3"),
+        );
+        recorder.record(&ctx).await.expect("record");
+        let rows = store.rows.lock().expect("lock");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].source, "backend");
+        let row = &rows[1];
+        assert_eq!(row.source, "telemetry:backend");
+        assert_eq!(row.ip_addr, "0.0.0.0");
+        assert_eq!(row.created_at_ms % DAY_MS, 0);
+        assert_eq!(row.tracked_at_ms % DAY_MS, 0);
+        let props = row.props.as_map().expect("props");
+        assert!(props.get(&Value::kw("file-id")).is_some());
+        assert!(props.get(&Value::kw("revn")).is_some());
+        assert!(props.get(&Value::kw("name")).is_none());
+        let context = row.context.as_map().expect("context");
+        assert!(context.get(&Value::kw("client-version")).is_some());
+        assert!(context.get(&Value::kw("request-id")).is_none());
     }
 }

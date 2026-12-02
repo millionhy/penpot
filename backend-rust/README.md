@@ -951,6 +951,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   容器 `:type` 限定 `:page`/`:component`。`file_schema` 9 条、rpc
   全量 320 条、pg 库 68 条、fmt 与 clippy 通过。已知偏差：图形与
   token 库的完整 malli 结构未移植。
+- M226 已有：审计 telemetry 分支。telemetry 开启时 `AuditRecorder`
+  额外写 `telemetry:backend` 行（时间截到天、仅安全 props/context、
+  ip 归零），基础 context 增加 `initiator`、`client-version`、
+  `client-user-agent` 与 `external-session-id`；`server` 在
+  `audit-log` 或 `telemetry` 任一开启时注册。`audit_middleware`
+  6 条、rpc 全量 322 条、fmt 与 clippy 通过。已知偏差：审计 webhook
+  入队未接。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

@@ -2064,6 +2064,13 @@ M225 补资产与 options 的 schema 校验：`validate_file_data` 新增
 `tokens-source` 的 UUID 检查；容器 `:type` 限定 `:page`/`:component`。
 `file_schema` 9 条、rpc 全量 320 条、pg 库 68 条、fmt 与 clippy
 通过。已知偏差：图形与 token 库的完整 malli 结构未移植。
+M226 补审计 telemetry 分支：`AuditRecorder` 增加 `audit`/`telemetry`
+开关，telemetry 开启时额外写一行 `telemetry:backend`，时间截到天、
+props 只留 UUID/布尔/数字、context 只留安全键；基础 context 增加
+`initiator`、`client-version`、`client-user-agent` 与
+`external-session-id`。`server` 在任一 flag 开启时注册中间件。
+`audit_middleware` 6 条、rpc 全量 322 条、fmt 与 clippy 通过。
+已知偏差：审计 webhook 入队未接。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
