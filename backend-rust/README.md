@@ -1120,6 +1120,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   guide `position`、default-grids 的 `size`/`margin`/`item-length`/
   `gutter` 与 grid-color `opacity` 必须是安全数值（有符号 32 位以内）。
   rpc lib 360 条通过。
+- M257 已有：shape 数值范围与 blur。几何、rotation、proportion、
+  opacity、渐变几何、stroke 与 shadow 数值按安全数值校验，r1–r4、
+  stroke-width 与 blur 值额外要求非负；shape `blur` 必须是带 UUID
+  `id`、`layer-blur` 类型、非负值和布尔 `hidden` 的 map。rpc lib 361
+  条通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

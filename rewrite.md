@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M256 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.308，文件迁移 86/86，update-file 引用完整性校验见 7.309–7.310，外部库组件解析见 7.311，迁移外部库引用见 7.312–7.313，file-gc 已删组件清理见 7.314，file-gc 指针页 realize 见 7.315，通用审计中间件见 7.316，file-gc clean-file 见 7.317，文件 schema 校验见 7.318，file-gc storage 写回见 7.319，资产与 options schema 见 7.320，审计 telemetry 分支见 7.321，图形字段 schema 见 7.322，审计 webhook 分支见 7.323，图形标量字段见 7.324，合并库导出见 7.325，库吸收见 7.326，文本与路径 schema 见 7.327，DTCG tokens 导出见 7.328，DTCG tokens 导入见 7.329，填充/描边/阴影 schema 见 7.330，网格/导出/交互 schema 见 7.331，布局属性 schema 见 7.332，图形专属属性 schema 见 7.333，图形枚举与可空字段见 7.334，svg 溯源与 viewer 标记见 7.335，interaction 必填字段见 7.336，shape 基础字段必填见 7.337，plugin-data 与 overlay 坐标见 7.338，tokens-lib/tokens-status 外层结构见 7.339，token-set 与 token 叶子见 7.340，token-theme 树见 7.341，page 字段见 7.342，container 公共字段见 7.343，default-grids 见 7.344，shape 引用与 touched 见 7.345，tokens-status 名称解析见 7.346，token 有序 map 与重复 id 见 7.347，component 容器字段见 7.348，token 主题路径一致性见 7.349，token set 路径一致性见 7.350，page 数值范围见 7.351），M8 仍不交付；189 条 RPC 命令名均已注册，41 类文件变更均已分派，主要余项是完整 malli schema 对齐与 live 验证，按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M257 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.308，文件迁移 86/86，update-file 引用完整性校验见 7.309–7.310，外部库组件解析见 7.311，迁移外部库引用见 7.312–7.313，file-gc 已删组件清理见 7.314，file-gc 指针页 realize 见 7.315，通用审计中间件见 7.316，file-gc clean-file 见 7.317，文件 schema 校验见 7.318，file-gc storage 写回见 7.319，资产与 options schema 见 7.320，审计 telemetry 分支见 7.321，图形字段 schema 见 7.322，审计 webhook 分支见 7.323，图形标量字段见 7.324，合并库导出见 7.325，库吸收见 7.326，文本与路径 schema 见 7.327，DTCG tokens 导出见 7.328，DTCG tokens 导入见 7.329，填充/描边/阴影 schema 见 7.330，网格/导出/交互 schema 见 7.331，布局属性 schema 见 7.332，图形专属属性 schema 见 7.333，图形枚举与可空字段见 7.334，svg 溯源与 viewer 标记见 7.335，interaction 必填字段见 7.336，shape 基础字段必填见 7.337，plugin-data 与 overlay 坐标见 7.338，tokens-lib/tokens-status 外层结构见 7.339，token-set 与 token 叶子见 7.340，token-theme 树见 7.341，page 字段见 7.342，container 公共字段见 7.343，default-grids 见 7.344，shape 引用与 touched 见 7.345，tokens-status 名称解析见 7.346，token 有序 map 与重复 id 见 7.347，component 容器字段见 7.348，token 主题路径一致性见 7.349，token set 路径一致性见 7.350，page 数值范围见 7.351，shape 数值范围与 blur 见 7.352），M8 仍不交付；189 条 RPC 命令名均已注册，41 类文件变更均已分派，主要余项是完整 malli schema 对齐与 live 验证，按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6027,6 +6027,24 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
   `-D warnings`）通过。
 - 已知偏差：未在 JVM 上做字节级互读验证；`bigdec`/`cmap`/`quoted`/
   `with-meta`/`path-data` 暂不编码。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
+### 7.352 本轮（2026-12-02，第三百五十一批：backend-rust M257 shape 数值范围与 blur）
+
+- 目标：把 shape、描边、阴影、渐变与 blur 的数值字段对齐
+  `::sm/safe-number` 与 `::sm/non-negative-safe-number`。
+- 实现：新增 `non_negative_safe_number` 与 `check_non_negative_safe`。
+  几何 x/y/width/height、rotation、proportion、opacity、渐变几何、
+  stroke-opacity/dash/gap、shadow 的 offset/spread 改为安全数值；
+  r1–r4、stroke-width 与四边、shadow/blur 的 blur 值改为非负安全
+  数值。`check_blur` 补齐 `schema:blur`：必须有 UUID `:id`、
+  `:type` 为 `layer-blur`、非负安全 `:value` 与布尔 `:hidden`。
+- 测试：新增 `shape_numbers_keep_safe_ranges`；既有断言改用新文案。
+  rpc lib 361 条；fmt 与 clippy（all targets，`-D warnings`）通过。
+- 已知偏差：text 专属数值字段（字号/字重等）未做范围检查；完整
+  malli `schema:data` 未逐项移植。
 - 提交：本批提交（见 `git log -1`）。
 
 ---

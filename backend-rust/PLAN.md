@@ -2291,6 +2291,14 @@ M256 补 page 数值范围：新增 `safe_number`（有限且在有符号 32 位
 `page_numbers_keep_integer_and_safe_ranges`，rpc lib 360 条通过，
 fmt 与 clippy 通过。已知偏差：shape 数值字段仍只校验类型。
 
+M257 补 shape 数值范围与 blur：新增 `non_negative_safe_number` 与
+`check_non_negative_safe`。几何、rotation、proportion、opacity、
+渐变几何、stroke-opacity/dash/gap、shadow offset/spread 改为安全数值；
+r1–r4、stroke-width 与四边、shadow/blur 的 blur 值改为非负安全数值。
+`check_blur` 补齐 `schema:blur` 的 id/type/value/hidden 四项。新增
+`shape_numbers_keep_safe_ranges`，rpc lib 361 条通过，fmt 与 clippy
+通过。已知偏差：text 专属数值字段未做范围检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -202,15 +202,15 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
     for key in ["x", "y", "width", "height"] {
         match shape.get_kw(key) {
             Some(value) if value.is_nil() && nilable_geometry => {}
-            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-            Some(_) => errors.push(format!("shape {id} :{key} is not a number")),
+            Some(value) if safe_number(value) => {}
+            Some(_) => errors.push(format!("shape {id} :{key} is not a safe number")),
             None => errors.push(format!("shape {id} has no :{key}")),
         }
     }
     match shape.get_kw("rotation") {
         Some(value) if value.is_nil() => {}
-        Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
-        Some(_) => errors.push(format!("shape {id} :rotation is not a number")),
+        Some(value) if safe_number(value) => {}
+        Some(_) => errors.push(format!("shape {id} :rotation is not a safe number")),
         None => {}
     }
     match shape.get_kw("name") {
@@ -330,12 +330,9 @@ fn check_shape_scalars(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>)
         &ITEM_ALIGN_SELF,
         errors,
     );
-    for key in ["opacity", "r1", "r2", "r3", "r4", "stroke-width"] {
-        if let Some(value) = shape.get_kw(key) {
-            if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
-                errors.push(format!("shape {id} :{key} is not a number"));
-            }
-        }
+    check_safe_number(&label, shape, "opacity", errors);
+    for key in ["r1", "r2", "r3", "r4", "stroke-width"] {
+        check_non_negative_safe(&label, shape, key, errors);
     }
     if let Some(blur) = shape.get_kw("blur") {
         check_blur(id, blur, errors);
@@ -693,22 +690,21 @@ fn check_matrix(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String
     }
 }
 
-/// `:blur` is a map with an optional keyword type and numeric value.
+/// `schema:blur`: an id, the `layer-blur` type, a non-negative value and a
+/// hidden flag.
 fn check_blur(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
+    let label = format!("shape {shape} :blur");
     let Some(map) = value.as_map() else {
-        errors.push(format!("shape {shape} :blur is not a map"));
+        errors.push(format!("{label} is not a map"));
         return;
     };
-    if let Some(kind) = map.get_kw("type") {
-        if kind.as_keyword().is_none() {
-            errors.push(format!("shape {shape} :blur :type is not a keyword"));
-        }
+    match map.get_kw("id").and_then(Value::as_uuid) {
+        Some(_) => {}
+        None => errors.push(format!("{label} has no uuid :id")),
     }
-    if let Some(amount) = map.get_kw("value") {
-        if !matches!(amount, Value::Integer(_)) && amount.as_f64().is_none() {
-            errors.push(format!("shape {shape} :blur :value is not a number"));
-        }
-    }
+    check_one_of(&label, map, "type", &["layer-blur"], errors);
+    check_non_negative_safe(&label, map, "value", errors);
+    check_bool(&label, map, "hidden", errors);
 }
 
 #[derive(Clone, Copy)]
@@ -825,19 +821,19 @@ fn check_stroke(label: &str, stroke: &transit::Map, errors: &mut Vec<String>) {
     check_closed(label, stroke, &STROKE_KEYS, errors);
     check_uuid(label, stroke, "stroke-color-ref-file", errors);
     check_uuid(label, stroke, "stroke-color-ref-id", errors);
-    check_number(label, stroke, "stroke-opacity", errors);
+    check_safe_number(label, stroke, "stroke-opacity", errors);
     check_one_of(label, stroke, "stroke-style", &STROKE_STYLES, errors);
-    check_non_negative(label, stroke, "stroke-width", errors);
+    check_non_negative_safe(label, stroke, "stroke-width", errors);
     for key in [
         "stroke-width-top",
         "stroke-width-right",
         "stroke-width-bottom",
         "stroke-width-left",
     ] {
-        check_non_negative(label, stroke, key, errors);
+        check_non_negative_safe(label, stroke, key, errors);
     }
-    check_number(label, stroke, "stroke-dash", errors);
-    check_number(label, stroke, "stroke-gap", errors);
+    check_safe_number(label, stroke, "stroke-dash", errors);
+    check_safe_number(label, stroke, "stroke-gap", errors);
     check_one_of(
         label,
         stroke,
@@ -872,7 +868,7 @@ fn check_gradient(label: &str, value: &Value, errors: &mut Vec<String>) {
     check_closed(label, gradient, &GRADIENT_KEYS, errors);
     check_one_of(label, gradient, "type", &GRADIENT_TYPES, errors);
     for key in ["start-x", "start-y", "end-x", "end-y", "width"] {
-        check_number(label, gradient, key, errors);
+        check_safe_number(label, gradient, key, errors);
     }
     match gradient.get_kw("stops").and_then(Value::items) {
         Some(items) if !items.is_empty() => {
@@ -953,9 +949,9 @@ fn check_shadow(label: &str, shadow: &transit::Map, errors: &mut Vec<String>) {
     }
     check_one_of(label, shadow, "style", &SHADOW_STYLES, errors);
     for key in ["offset-x", "offset-y", "spread"] {
-        check_number(label, shadow, key, errors);
+        check_safe_number(label, shadow, key, errors);
     }
-    check_non_negative(label, shadow, "blur", errors);
+    check_non_negative_safe(label, shadow, "blur", errors);
     check_bool(label, shadow, "hidden", errors);
     match shadow.get_kw("color") {
         Some(color) => check_shadow_color(&format!("{label} :color"), color, errors),
@@ -1037,6 +1033,23 @@ fn check_safe_number(label: &str, map: &transit::Map, key: &str, errors: &mut Ve
     if let Some(value) = map.get_kw(key) {
         if !safe_number(value) {
             errors.push(format!("{label} :{key} is not a safe number"));
+        }
+    }
+}
+
+/// `::sm/non-negative-safe-number`: a safe number at or above zero.
+fn non_negative_safe_number(value: &Value) -> bool {
+    let non_negative = match value {
+        Value::Integer(number) => *number >= 0,
+        other => other.as_f64().is_some_and(|number| number >= 0.0),
+    };
+    non_negative && safe_number(value)
+}
+
+fn check_non_negative_safe(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if let Some(value) = map.get_kw(key) {
+        if !non_negative_safe_number(value) {
+            errors.push(format!("{label} :{key} is not a non-negative safe number"));
         }
     }
 }
@@ -1192,7 +1205,7 @@ fn check_shape_generic(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>)
             }
         }
     }
-    check_number(&label, shape, "proportion", errors);
+    check_safe_number(&label, shape, "proportion", errors);
     check_one_of(&label, shape, "grow-type", &GROW_TYPES, errors);
     check_item_list(&label, shape, "grids", Item::Grid, errors);
     check_item_list(&label, shape, "exports", Item::Export, errors);
@@ -1395,7 +1408,7 @@ fn check_background_blur(label: &str, value: &Value, errors: &mut Vec<String>) {
         None => errors.push(format!("{label} has no uuid :id")),
     }
     check_one_of(label, blur, "type", &["background-blur"], errors);
-    check_non_negative(label, blur, "value", errors);
+    check_non_negative_safe(label, blur, "value", errors);
     check_bool(label, blur, "hidden", errors);
 }
 
@@ -2944,7 +2957,7 @@ mod tests {
             .any(|error| error.contains(":blend-mode is not a keyword")));
         assert!(errors
             .iter()
-            .any(|error| error.contains(":opacity is not a number")));
+            .any(|error| error.contains(":opacity is not a safe number")));
         assert!(errors.iter().any(|error| error.contains(":blur :type")));
         assert!(errors.iter().any(|error| error.contains(":blur :value")));
     }
@@ -3152,7 +3165,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":stroke-width is not a non-negative number")),
+                .any(|error| error.contains(":stroke-width is not a non-negative safe number")),
             "{dump}"
         );
         assert!(
@@ -3203,7 +3216,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":blur is not a non-negative number")),
+                .any(|error| error.contains(":blur is not a non-negative safe number")),
             "{dump}"
         );
         assert!(
@@ -3442,7 +3455,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":proportion is not a number")),
+                .any(|error| error.contains(":proportion is not a safe number")),
             "{dump}"
         );
     }
@@ -3757,6 +3770,61 @@ mod tests {
     }
 
     #[test]
+    fn shape_numbers_keep_safe_ranges() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("x"), Value::Double(3_000_000_000.0)),
+            (Value::kw("rotation"), Value::Double(-3_000_000_000.0)),
+            (Value::kw("opacity"), Value::Double(3_000_000_000.0)),
+            (Value::kw("r1"), Value::Double(3_000_000_000.0)),
+            (Value::kw("stroke-width"), Value::Double(3_000_000_000.0)),
+            (
+                Value::kw("strokes"),
+                Value::vector([Value::map([
+                    (Value::kw("stroke-color"), Value::str("#000000")),
+                    (Value::kw("stroke-opacity"), Value::Double(3_000_000_000.0)),
+                ])]),
+            ),
+            (
+                Value::kw("shadow"),
+                Value::vector([Value::map([
+                    (Value::kw("style"), Value::kw("drop-shadow")),
+                    (Value::kw("offset-x"), Value::Double(3_000_000_000.0)),
+                    (Value::kw("offset-y"), Value::Double(0.0)),
+                    (Value::kw("blur"), Value::Double(1.0)),
+                    (Value::kw("spread"), Value::Double(0.0)),
+                    (Value::kw("hidden"), Value::Bool(false)),
+                    (
+                        Value::kw("color"),
+                        Value::map([
+                            (Value::kw("color"), Value::str("#000000")),
+                            (Value::kw("opacity"), Value::Double(1.0)),
+                        ]),
+                    ),
+                ])]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        for needle in [
+            ":x is not a safe number",
+            ":rotation is not a safe number",
+            ":opacity is not a safe number",
+            ":r1 is not a non-negative safe number",
+            ":stroke-width is not a non-negative safe number",
+            ":stroke-opacity is not a safe number",
+            ":offset-x is not a safe number",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {dump}"
+            );
+        }
+    }
+
+    #[test]
     fn nilable_shape_flags_are_accepted() {
         let shape = Uuid::from_u128(2);
         let data = file_with_shape(Value::map([
@@ -3935,7 +4003,7 @@ mod tests {
             ":transform :a is not a number",
             ":transform has no :b",
             ":parent-id is not a uuid",
-            ":x is not a number",
+            ":x is not a safe number",
         ] {
             assert!(
                 errors.iter().any(|error| error.contains(fragment)),
