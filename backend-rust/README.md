@@ -1163,6 +1163,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   数值。rpc lib 368 条通过。
 - M272 已有：网格轨道数值。`layout-grid-rows` 每项的 `:value` 按非负
   安全数值校验，nil 仍表示未设置。rpc lib 369 条通过。
+- M273 已有：用量配额引擎。`rpc::quotes` 覆盖 15 个目标，按
+  profile/team/project/file 取 `usage_quote` 最大值，缺行回退配置值，
+  `soft-quotes` 只告警；`pg::PgQuoteStore` 复述四组限额语句与各目标
+  计数 SQL。rpc lib 374 条通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

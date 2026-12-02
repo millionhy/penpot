@@ -58,6 +58,7 @@ pub mod file_validation;
 pub mod media;
 pub mod notify;
 pub mod params;
+pub mod quotes;
 mod registry;
 pub mod response;
 mod router;
@@ -74,6 +75,10 @@ pub use climit::{
 pub use context::{AuthType, CommandContext, Identity, Module};
 pub use notify::{NoopNotifier, Notifier};
 pub use params::{ParamKind, ParamSchema, ParamSpec, ValidationError};
+pub use quotes::{
+    QuoteCheck, QuoteChecker, QuoteRequest, QuoteScope, QuoteStore, QuoteTarget,
+    DEFAULT_MEDIA_STORAGE_BYTES, UNLIMITED,
+};
 pub use registry::{AuthPolicy, Command, Handler, HandlerFuture, Registry};
 pub use response::{CommandBody, CommandResult, SseEvent};
 pub use router::{

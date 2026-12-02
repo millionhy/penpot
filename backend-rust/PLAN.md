@@ -2383,6 +2383,14 @@ M272 补网格轨道数值：`check_grid_tracks` 的 `:value` 改走
 正整数、正小数与 nil 通过，以及 `2_147_483_648` 与 `-1` 被拒。
 rpc lib 369 条通过，fmt 与 clippy 通过。
 
+M273 补用量配额引擎：新增 `rpc::quotes`，覆盖 `app.rpc.quotes` 的
+15 个目标与 profile/team/project/file 四种 scope；限额取
+`usage_quote` 匹配行的最大值，缺行回退配置值，`soft-quotes` 只告警，
+超限回 `:restriction/:max-quote-reached`。`pg::PgQuoteStore` 复述
+四组取限额语句与各目标计数 SQL。rpc 5 条、pg 2 条测试；rpc lib
+374 条通过，fmt 与 clippy 通过。已知偏差：尚未接入命令，管理员的
+超限邮件未发送。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
