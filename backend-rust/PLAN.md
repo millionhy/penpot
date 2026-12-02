@@ -2905,6 +2905,11 @@ M356 把同一读路径接到 `get-team-shared-files`：`cached_library_summary`
 `load_realized_file_data` 删除。rpc files 新增 1 条、团队共享文件 5
 条与全量 169 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
 
+M357 让 `get-page` 对齐 `bfc/get-file :read-only? true`：旧文件迁移后
+再取页，不写回；`check-file-features` 改用迁移后的 features。rpc files
+新增 1 条、`get-page` 5 条与全量 170 条通过；fmt 与 clippy 通过。已知
+偏差：分享链接 fragment 范围检查未迁移，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

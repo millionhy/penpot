@@ -6825,8 +6825,9 @@ async fn get_page_returns_the_first_page_without_shape_thumbnails() {
         post("/api/main/methods/get-page", Some(&cookie), page_params([])),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let http_status = response.status();
     let page_value = body(response).await;
+    assert_eq!(http_status, StatusCode::OK, "{page_value:?}");
     assert_eq!(
         page_value.get_kw("name").and_then(Value::as_str),
         Some("Page-1")
@@ -6840,6 +6841,43 @@ async fn get_page_returns_the_first_page_without_shape_thumbnails() {
     assert_eq!(
         shape_value.get_kw("id").and_then(Value::as_uuid),
         Some(shape)
+    );
+}
+
+#[tokio::test]
+async fn get_page_migrates_an_outdated_file_without_persisting() {
+    let page = Uuid::from_u128(220);
+    let mut files = Files::editor();
+    let mut bundle = bundle_with_pages(
+        &[page],
+        Value::map([(Value::Uuid(page), page_with_objects(page, Value::map([])))]),
+    );
+    bundle.version = Some(10);
+    bundle.migrations = Vec::new();
+    bundle.team_features = vec![
+        "components/v2".to_owned(),
+        "fdata/path-data".to_owned(),
+        "fdata/shape-data-type".to_owned(),
+    ];
+    files.bundle = Some(bundle);
+    let calls = files.calls.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post("/api/main/methods/get-page", Some(&cookie), page_params([])),
+    )
+    .await;
+    let http_status = response.status();
+    let page_value = body(response).await;
+    assert_eq!(http_status, StatusCode::OK, "{page_value:?}");
+    assert_eq!(
+        page_value.get_kw("name").and_then(Value::as_str),
+        Some("Page-1")
+    );
+    assert!(
+        calls.lock().expect("calls").is_empty(),
+        "a read-only page must not persist its migration"
     );
 }
 

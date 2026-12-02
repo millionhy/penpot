@@ -2297,14 +2297,21 @@ fn get_page(
         };
         let team_features = config::team_enabled_from(&enabled_features, &row.team_features);
         check_client_features(&team_features, ctx.param("features"))?;
-        check_file_features(&team_features, &row.features)?;
-        let data = decode_file_blob(
-            row.backend,
-            row.data.as_deref(),
-            row.storage_ref_id.as_deref(),
+        // Clojure calls `bfc/get-file` with `:read-only? true`, so the page
+        // comes from migrated data but the migration never writes back.
+        let ReadFileData {
+            data,
+            features: file_features,
+            ..
+        } = read_file_data(
+            store.as_ref(),
             blob_store.as_deref(),
+            &row,
+            file_id,
+            ctx.param("features"),
         )
         .await?;
+        check_file_features(&team_features, &file_features)?;
         let Some(data) = data.as_map() else {
             return Err(corrupt_file_data());
         };
