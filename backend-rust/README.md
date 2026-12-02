@@ -1046,6 +1046,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   map，旧文件的普通 map 形态照旧接受。`file_schema` 29 条、rpc 全量
   342 条、fmt 与 clippy 通过。已知偏差：`plugin-data` 未校验，图形
   基础字段仍按存在才校验。
+- M241 已有：interaction 必填字段。interaction 必须有 `action-type`
+  与 `event-type`，`open-url` 必须有字符串 `url`；animation 必须有
+  `animation-type` 与 `easing`，slide 还要求 `way`/`direction`/
+  `offset-effect`，push 要求 `direction`。`file_schema` 30 条、rpc
+  全量 343 条、fmt 与 clippy 通过。已知偏差：`plugin-data` 未校验，
+  `overlay-position` 未按 point record 校验。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

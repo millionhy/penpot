@@ -967,6 +967,8 @@ fn check_interaction(label: &str, value: &Value, errors: &mut Vec<String>) {
         errors.push(format!("{label} is not a map"));
         return;
     };
+    require_key(label, interaction, "action-type", errors);
+    require_key(label, interaction, "event-type", errors);
     check_one_of(label, interaction, "action-type", &ACTION_TYPES, errors);
     check_one_of(label, interaction, "event-type", &EVENT_TYPES, errors);
     check_uuid(label, interaction, "destination", errors);
@@ -999,6 +1001,13 @@ fn check_interaction(label: &str, value: &Value, errors: &mut Vec<String>) {
             errors.push(format!("{label} :url is not a string"));
         }
     }
+    if interaction
+        .get_kw("action-type")
+        .and_then(Value::as_keyword)
+        == Some("open-url")
+    {
+        require_key(label, interaction, "url", errors);
+    }
     if let Some(animation) = interaction.get_kw("animation") {
         check_animation(&format!("{label} :animation"), animation, errors);
     }
@@ -1009,7 +1018,9 @@ fn check_animation(label: &str, value: &Value, errors: &mut Vec<String>) {
         errors.push(format!("{label} is not a map"));
         return;
     };
+    require_key(label, animation, "animation-type", errors);
     check_one_of(label, animation, "animation-type", &ANIMATION_TYPES, errors);
+    require_key(label, animation, "easing", errors);
     check_one_of(label, animation, "easing", &EASING_TYPES, errors);
     check_one_of(label, animation, "way", &WAY_TYPES, errors);
     check_one_of(label, animation, "direction", &DIRECTION_TYPES, errors);
@@ -1019,6 +1030,24 @@ fn check_animation(label: &str, value: &Value, errors: &mut Vec<String>) {
         None => errors.push(format!("{label} has no :duration")),
     }
     check_bool(label, animation, "offset-effect", errors);
+    match animation
+        .get_kw("animation-type")
+        .and_then(Value::as_keyword)
+    {
+        Some("slide") => {
+            for key in ["way", "direction", "offset-effect"] {
+                require_key(label, animation, key, errors);
+            }
+        }
+        Some("push") => require_key(label, animation, "direction", errors),
+        _ => {}
+    }
+}
+
+fn require_key(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    if map.get_kw(key).is_none() {
+        errors.push(format!("{label} has no :{key}"));
+    }
 }
 
 /// `schema:background-blur`: a fixed type with a non-negative value.
@@ -2905,5 +2934,59 @@ mod tests {
                 .any(|error| error.contains(":svg-transform is not a map")),
             "{dump}"
         );
+    }
+
+    #[test]
+    fn interactions_require_action_and_animation_parts() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("interactions"),
+                Value::vector([
+                    Value::map([(Value::kw("action-type"), Value::kw("open-url"))]),
+                    Value::map([
+                        (Value::kw("action-type"), Value::kw("navigate")),
+                        (Value::kw("event-type"), Value::kw("click")),
+                        (
+                            Value::kw("animation"),
+                            Value::map([
+                                (Value::kw("animation-type"), Value::kw("slide")),
+                                (Value::kw("duration"), Value::Integer(300)),
+                            ]),
+                        ),
+                    ]),
+                    Value::map([
+                        (Value::kw("action-type"), Value::kw("navigate")),
+                        (Value::kw("event-type"), Value::kw("click")),
+                        (
+                            Value::kw("animation"),
+                            Value::map([
+                                (Value::kw("animation-type"), Value::kw("push")),
+                                (Value::kw("duration"), Value::Integer(300)),
+                                (Value::kw("easing"), Value::kw("linear")),
+                            ]),
+                        ),
+                    ]),
+                ]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        for fragment in [
+            ":interactions[0] has no :event-type",
+            ":interactions[0] has no :url",
+            ":interactions[1] :animation has no :easing",
+            ":interactions[1] :animation has no :way",
+            ":interactions[1] :animation has no :direction",
+            ":interactions[1] :animation has no :offset-effect",
+            ":interactions[2] :animation has no :direction",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(fragment)),
+                "{dump}"
+            );
+        }
     }
 }
