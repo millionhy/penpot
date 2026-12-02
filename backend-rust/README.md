@@ -1138,6 +1138,9 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M262 已有：shadow/export/blur 口径。三者不再拒绝多余键；shadow 要求
   style/offset-x/offset-y/blur/spread/hidden/color 齐全，background-blur
   要求 value 与 hidden。
+- M263 已有：token-set tokens 有序 map。`check_token_set` 要求
+  `:tokens` 是 ordered map，普通 map 直接报错；既有夹具改用 ordered
+  map，并新增拒绝断言。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

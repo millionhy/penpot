@@ -2329,6 +2329,12 @@ export 与 background-blur 同样取消多余键拒绝，后者补要求 value �
 hidden。删除 `SHADOW_KEYS`。rpc lib 362 条通过，fmt 与 clippy 通过。
 已知偏差：完整 malli `schema:data` 未逐项移植。
 
+M263 补 token-set tokens 有序 map：`check_token_set` 在检查 token
+内容前先要求 `:tokens` 是 ordered map，普通 map 直接报错并停止下钻。
+既有两处 token 夹具改用 ordered map，新增普通 map 被拒绝的断言。
+rpc lib 362 条通过，fmt 与 clippy 通过。已知偏差：`schema:token` 的
+`:value` 仍只查键存在，未逐项校验值形状。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

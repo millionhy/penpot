@@ -2323,6 +2323,10 @@ fn check_token_set(map: &Map, path: &str, errors: &mut Vec<String>) {
     check_optional_string(map, "description", path, errors);
     check_optional_instant(map, "modified-at", path, errors);
     if let Some(tokens) = map.get_kw("tokens") {
+        if !matches!(tokens, Value::OrderedMap(_)) {
+            errors.push(format!("{path} :tokens is not an ordered map"));
+            return;
+        }
         let Some(tokens) = tokens.as_map() else {
             errors.push(format!("{path} :tokens is not a map"));
             return;
@@ -4304,7 +4308,7 @@ mod tests {
             (Value::kw("name"), Value::str("core/colors")),
             (
                 Value::kw("tokens"),
-                Value::map([(Value::str("color.primary"), token)]),
+                Value::ordered_map([(Value::str("color.primary"), token.clone())]),
             ),
         ]);
         let mut data = valid_file();
@@ -4312,6 +4316,24 @@ mod tests {
         let errors = validate_file_data(&data);
         assert!(
             !errors.iter().any(|error| error.contains("tokens-lib")),
+            "{errors:?}"
+        );
+
+        let plain_tokens = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x24))),
+            (Value::kw("name"), Value::str("core/plain")),
+            (
+                Value::kw("tokens"),
+                Value::map([(Value::str("color.primary"), token)]),
+            ),
+        ]);
+        let mut data = valid_file();
+        set_key(&mut data, "tokens-lib", library(plain_tokens));
+        let errors = validate_file_data(&data);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":tokens is not an ordered map")),
             "{errors:?}"
         );
 
@@ -4331,7 +4353,7 @@ mod tests {
             (Value::kw("name"), Value::str(" core / colors ")),
             (
                 Value::kw("tokens"),
-                Value::map([
+                Value::ordered_map([
                     (Value::str("bad name"), bad_name),
                     (Value::str("color.secondary"), bad_token),
                 ]),

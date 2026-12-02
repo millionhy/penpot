@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.357 为 M262（shadow/export/blur 口径）；§7.356 为 M261（网格/导出/动画数值）；§7.355 为 M260（几何原语数值范围）；§7.354 为 M259（库颜色附加字段） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M262 已提交 |
+| 最新记录 | §7.358 为 M263（token-set tokens 有序 map）；§7.357 为 M262（shadow/export/blur 口径）；§7.356 为 M261（网格/导出/动画数值）；§7.355 为 M260（几何原语数值范围） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M263 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -352,6 +352,7 @@
 | 阶段 B（M260） | **M260 ✅（2026-12-02）**：几何原语数值范围。rect 的 x/y/width/height 与 x1/y1/x2/y2、point 的 x/y、matrix 的 a–f、rect/circle 的 rx/ry 都按安全数值校验，rect 缺角点也报错。rpc lib 362 条通过；记录见 `rewrite.md` §7.355。已知偏差：完整 malli `schema:data` 未逐项移植 |
 | 阶段 B（M261） | **M261 ✅（2026-12-02）**：网格/导出/动画数值。shape grid 的 size 与可选间距、export 的 scale（必须为正）、animation 的 duration（安全整数）都按 malli 口径校验。rpc lib 362 条通过；记录见 `rewrite.md` §7.356。已知偏差：完整 malli `schema:data` 未逐项移植 |
 | 阶段 B（M262） | **M262 ✅（2026-12-02）**：shadow/export/blur 口径。三者不再拒绝多余键；shadow 要求 style/offset-x/offset-y/blur/spread/hidden/color 齐全，background-blur 要求 value 与 hidden。rpc lib 362 条通过；记录见 `rewrite.md` §7.357。已知偏差：完整 malli `schema:data` 未逐项移植 |
+| 阶段 B（M263） | **M263 ✅（2026-12-02）**：token-set tokens 有序 map。`check_token_set` 要求 `:tokens` 是 ordered map，普通 map 直接报错；两处夹具改用 ordered map 并新增拒绝断言。rpc lib 362 条通过；记录见 `rewrite.md` §7.358。已知偏差：`schema:token` 的 `:value` 仍只查键存在 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
