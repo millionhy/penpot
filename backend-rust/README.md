@@ -1154,6 +1154,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M268 已有：frame variant 字段。`variant-id` 必须是 uuid，
   `variant-name`/`variant-error` 必须是字符串，
   `is-variant-container` 必须是布尔。
+- M269 已有：库颜色闭集。每个库颜色只允许 id/name/path/opacity/
+  modified-at/plugin-data 与一种颜色来源，未知键报错。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

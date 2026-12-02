@@ -2015,6 +2015,22 @@ fn check_colors(colors: Option<&Value>, errors: &mut Vec<String>) {
             check_image(&format!("color {id} :image"), image, errors);
         }
         let label = format!("color {id}");
+        check_closed(
+            &label,
+            color,
+            &[
+                "id",
+                "name",
+                "path",
+                "opacity",
+                "modified-at",
+                "plugin-data",
+                "color",
+                "gradient",
+                "image",
+            ],
+            errors,
+        );
         check_optional_instant(color, "modified-at", &label, errors);
         check_plugin_data(
             &format!("{label} :plugin-data"),
@@ -2724,6 +2740,7 @@ mod tests {
                 (Value::kw("opacity"), Value::Double(2.0)),
                 (Value::kw("modified-at"), Value::str("yesterday")),
                 (Value::kw("plugin-data"), Value::str("nope")),
+                (Value::kw("unexpected"), Value::str("x")),
             ]),
         )]);
         set_key(&mut data, "colors", colors);
@@ -2738,6 +2755,9 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.contains("plugin-data is not a map")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("has unknown key :unexpected")));
     }
 
     #[test]

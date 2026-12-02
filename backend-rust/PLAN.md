@@ -2361,6 +2361,10 @@ M268 补 frame variant 字段：frame 分支新增 `variant-id` 的 uuid、
 的布尔检查。新增一条用例覆盖四种错误。rpc lib 366 条通过，fmt 与
 clippy 通过。
 
+M269 补库颜色闭集：`check_colors` 对每个库颜色调用 `check_closed`，
+只允许 id/name/path/opacity/modified-at/plugin-data 与三种颜色来源。
+颜色用例增加未知键断言。rpc lib 366 条通过，fmt 与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
