@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::auth::Clock;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -93,6 +94,13 @@ pub struct ThreadRef {
     pub file_id: Uuid,
     pub owner_id: Uuid,
     pub page_id: Uuid,
+}
+
+/// The team and project a file belongs to, used by file-scoped quotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileScope {
+    pub team_id: Uuid,
+    pub project_id: Uuid,
 }
 
 /// The identity and file of one comment, before a permission check.
@@ -175,6 +183,9 @@ pub trait CommentStore: Send + Sync {
 
     async fn comment_ref(&self, comment_id: Uuid) -> Result<Option<CommentRef>, Cause>;
 
+    /// The live file's team and project, or `None` when either is gone.
+    async fn file_scope(&self, file_id: Uuid) -> Result<Option<FileScope>, Cause>;
+
     async fn comment_users(
         &self,
         file_id: Uuid,
@@ -245,6 +256,7 @@ pub trait CommentStore: Send + Sync {
 pub struct CommentCommands {
     pub store: Arc<dyn CommentStore>,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
 }
 
 impl CommentCommands {
@@ -253,7 +265,15 @@ impl CommentCommands {
         Self {
             store,
             clock: Arc::new(system_now_ms),
+            quotes: None,
         }
+    }
+
+    /// Wire `comment-threads-per-file` and `comments-per-file` checks.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
+        self
     }
 
     #[must_use]
@@ -484,6 +504,7 @@ impl CommentCommands {
     fn create_thread(&self, ctx: CommandContext) -> HandlerFuture {
         let store = Arc::clone(&self.store);
         let now = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         Box::pin(async move {
             let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
             let file_id = required_uuid(&ctx, "file-id")?;
@@ -493,6 +514,17 @@ impl CommentCommands {
             let content = required_content(&ctx)?;
             let mentions = mentions(&ctx);
             check_comment_permissions(store.as_ref(), profile_id, file_id).await?;
+            check_file_quotes(
+                store.as_ref(),
+                quotes.as_ref(),
+                profile_id,
+                file_id,
+                &[
+                    QuoteTarget::CommentThreadsPerFile,
+                    QuoteTarget::CommentsPerFile,
+                ],
+            )
+            .await?;
 
             let thread = store
                 .create_thread(NewThread {
@@ -548,6 +580,7 @@ impl CommentCommands {
     fn create_comment(&self, ctx: CommandContext) -> HandlerFuture {
         let store = Arc::clone(&self.store);
         let now = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         Box::pin(async move {
             let profile_id = ctx.profile_id().ok_or_else(authentication_required)?;
             let thread_id = required_uuid(&ctx, "thread-id")?;
@@ -555,6 +588,14 @@ impl CommentCommands {
             let mentions = mentions(&ctx);
             let thread = store.thread_ref(thread_id).await?.ok_or_else(not_found)?;
             check_comment_permissions(store.as_ref(), profile_id, thread.file_id).await?;
+            check_file_quotes(
+                store.as_ref(),
+                quotes.as_ref(),
+                profile_id,
+                thread.file_id,
+                &[QuoteTarget::CommentsPerFile],
+            )
+            .await?;
 
             let comment = store
                 .create_comment(NewComment {
@@ -678,6 +719,29 @@ async fn check_comment_permissions(
         Some(_) => Ok(()),
         None => Err(not_found()),
     }
+}
+
+/// Run the file-scoped quotas `create-comment-thread` and `create-comment`
+/// check, in the order the Clojure commands list them.
+async fn check_file_quotes(
+    store: &dyn CommentStore,
+    quotes: Option<&Arc<QuoteChecker>>,
+    profile_id: Uuid,
+    file_id: Uuid,
+    targets: &[QuoteTarget],
+) -> Result<(), Cause> {
+    let Some(quotes) = quotes else {
+        return Ok(());
+    };
+    let scope = store.file_scope(file_id).await?.ok_or_else(not_found)?;
+    let request = QuoteRequest::new(profile_id)
+        .with_team(scope.team_id)
+        .with_project(scope.project_id)
+        .with_file(file_id);
+    for target in targets {
+        quotes.check(*target, &request).await?;
+    }
+    Ok(())
 }
 
 fn required_uuid(ctx: &CommandContext, name: &str) -> Result<Uuid, Cause> {

@@ -2420,6 +2420,12 @@ M277 补字体配额：`FontCommands` 接 `font-variants-per-team`，
 23 条通过；fmt 与 clippy 通过。已知偏差：组织初始化未接，剩余 8 个
 配额目标未接线。
 
+M278 补评论配额：`CommentStore` 新增 `file_scope`（team/project），
+`CommentCommands` 接 `comment-threads-per-file` 与 `comments-per-file`；
+建线程先查线程数再查评论数，建回复只查评论数。评论集成新增两条拒绝
+用例（双配额、回复配额），13 条通过；fmt 与 clippy 通过。已知偏差：
+`pg::file_scope` 未跑 live PG，组织初始化未接，剩余 6 个配额目标未接线。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

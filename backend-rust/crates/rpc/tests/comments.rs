@@ -1,5 +1,6 @@
 //! Comment commands through the real router (M34).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -11,10 +12,11 @@ use rpc::commands::auth::{
 };
 use rpc::commands::comments::{
     CommentCommands, CommentRef, CommentRow, CommentStore, CommentThreadRow, CommentUserRow,
-    NewComment, NewThread, ThreadRef,
+    FileScope, NewComment, NewThread, ThreadRef,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::errors::Cause;
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
@@ -35,6 +37,8 @@ const THREAD: Uuid = Uuid::from_u128(6);
 const COMMENT: Uuid = Uuid::from_u128(7);
 const MENTION: Uuid = Uuid::from_u128(8);
 const OTHER_THREAD: Uuid = Uuid::from_u128(9);
+const TEAM: Uuid = Uuid::from_u128(10);
+const PROJECT: Uuid = Uuid::from_u128(11);
 
 struct Profiles;
 
@@ -211,6 +215,13 @@ impl CommentStore for Store {
             thread_id: THREAD,
             owner_id: PROFILE,
             file_id: FILE,
+        }))
+    }
+
+    async fn file_scope(&self, file_id: Uuid) -> Result<Option<FileScope>, Cause> {
+        Ok((file_id == FILE).then_some(FileScope {
+            team_id: TEAM,
+            project_id: PROJECT,
         }))
     }
 
@@ -462,6 +473,10 @@ fn comment_row() -> CommentRow {
 }
 
 fn app(store: Arc<Store>) -> Router {
+    app_with_quotes(store, None)
+}
+
+fn app_with_quotes(store: Arc<Store>, quotes: Option<Arc<QuoteChecker>>) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -476,6 +491,7 @@ fn app(store: Arc<Store>) -> Router {
     .register(&mut registry);
     CommentCommands::new(store)
         .with_clock(Arc::new(|| NOW))
+        .with_quotes(quotes)
         .register(&mut registry);
 
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
@@ -716,6 +732,117 @@ async fn create_comment_thread_forwards_the_position_and_mentions() {
             now_ms: NOW,
         }]
     );
+}
+
+#[derive(Default)]
+struct QuotaRows {
+    limits: BTreeMap<QuoteTarget, i64>,
+    usage: BTreeMap<QuoteTarget, i64>,
+    seen: Mutex<Vec<(QuoteTarget, QuoteRequest)>>,
+}
+
+#[async_trait::async_trait]
+impl QuoteStore for QuotaRows {
+    async fn limit(
+        &self,
+        target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.limits.get(&target).copied())
+    }
+
+    async fn usage(&self, target: QuoteTarget, request: &QuoteRequest) -> Result<i64, Cause> {
+        self.seen.lock().expect("seen").push((target, *request));
+        Ok(self.usage.get(&target).copied().unwrap_or(0))
+    }
+}
+
+fn thread_request() -> Value {
+    Value::map([
+        (Value::kw("file-id"), Value::Uuid(FILE)),
+        (
+            Value::kw("position"),
+            Value::map([
+                (Value::kw("x"), Value::Double(10.0)),
+                (Value::kw("y"), Value::Integer(20)),
+            ]),
+        ),
+        (Value::kw("content"), Value::str("Hello")),
+        (Value::kw("page-id"), Value::Uuid(PAGE)),
+        (Value::kw("frame-id"), Value::Uuid(FRAME)),
+    ])
+}
+
+#[tokio::test]
+async fn create_comment_thread_checks_both_file_quotes() {
+    let store = Arc::new(Store::member());
+    let quotes = Arc::new(QuotaRows {
+        limits: BTreeMap::from([
+            (QuoteTarget::CommentThreadsPerFile, 10),
+            (QuoteTarget::CommentsPerFile, 5),
+        ]),
+        usage: BTreeMap::from([(QuoteTarget::CommentsPerFile, 5)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(
+        Arc::clone(&store),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-comment-thread",
+            Some(&cookie),
+            thread_request(),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("comments-per-file")
+    );
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_comment_rejects_when_the_comment_quote_is_reached() {
+    let store = Arc::new(Store::member());
+    let quotes = Arc::new(QuotaRows {
+        limits: BTreeMap::from([(QuoteTarget::CommentsPerFile, 3)]),
+        usage: BTreeMap::from([(QuoteTarget::CommentsPerFile, 3)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(
+        Arc::clone(&store),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-comment",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("thread-id"), Value::Uuid(THREAD)),
+                (Value::kw("content"), Value::str("Reply")),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("comments-per-file")
+    );
+    assert!(store.calls().is_empty());
 }
 
 #[tokio::test]

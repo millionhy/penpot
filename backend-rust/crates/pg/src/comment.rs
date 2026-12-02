@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::comments::{
-    CommentRef, CommentRow, CommentStore, CommentThreadRow, CommentUserRow, NewComment, NewThread,
-    ThreadRef,
+    CommentRef, CommentRow, CommentStore, CommentThreadRow, CommentUserRow, FileScope, NewComment,
+    NewThread, ThreadRef,
 };
 use rpc::commands::projects::RoleFlags;
 use sqlx::Row;
@@ -19,6 +19,14 @@ use transit::Value;
 use uuid::Uuid;
 
 use crate::files::SQL_FILE_PERMISSIONS;
+
+/// The team and project of a live file.
+const SQL_FILE_SCOPE: &str = "SELECT p.team_id, f.project_id \
+   FROM file AS f \
+  INNER JOIN project AS p ON (p.id = f.project_id) \
+  WHERE f.id = $1 \
+    AND f.deleted_at IS NULL \
+    AND p.deleted_at IS NULL";
 
 /// `get-comment-threads-sql` for one file, with the `page_name`/`frame_id`
 /// columns the comment module returns.
@@ -253,6 +261,21 @@ impl CommentStore for PgCommentStore {
                 thread_id: row.try_get("thread_id").map_err(db::map_sqlx)?,
                 owner_id: row.try_get("owner_id").map_err(db::map_sqlx)?,
                 file_id: row.try_get("file_id").map_err(db::map_sqlx)?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn file_scope(&self, file_id: Uuid) -> Result<Option<FileScope>, Cause> {
+        let row = sqlx::query(SQL_FILE_SCOPE)
+            .bind(file_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        row.map(|row| {
+            Ok(FileScope {
+                team_id: row.try_get("team_id").map_err(db::map_sqlx)?,
+                project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
             })
         })
         .transpose()

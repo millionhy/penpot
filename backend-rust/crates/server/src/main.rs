@@ -286,7 +286,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     register_profile_commands(&mut registry, &database, &config, profile_media, &cookie);
     register_email_change_commands(&mut registry, &database, &config, token.clone());
     register_access_token_commands(&mut registry, &database, token.clone(), quotes.clone());
-    register_comment_commands(&mut registry, &database);
+    register_comment_commands(&mut registry, &database, quotes.clone());
     register_audit_commands(&mut registry, &database, &config);
     register_error_report_commands(&mut registry, &database);
     register_demo_commands(&mut registry, &database, &config);
@@ -729,8 +729,14 @@ fn register_email_change_commands(
     .register(registry);
 }
 
-fn register_comment_commands(registry: &mut Registry, database: &Database) {
-    CommentCommands::new(Arc::new(PgCommentStore::new(database.clone()))).register(registry);
+fn register_comment_commands(
+    registry: &mut Registry,
+    database: &Database,
+    quotes: Option<Arc<QuoteChecker>>,
+) {
+    CommentCommands::new(Arc::new(PgCommentStore::new(database.clone())))
+        .with_quotes(quotes)
+        .register(registry);
 }
 
 fn register_audit_commands(registry: &mut Registry, database: &Database, config: &Config) {
