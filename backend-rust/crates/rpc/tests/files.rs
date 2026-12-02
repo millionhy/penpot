@@ -39,6 +39,7 @@ use rpc::commands::update_file::UpdateFileCommands;
 use rpc::errors::Cause;
 use rpc::file_update::{FileUpdateInput, FileUpdateResult, FileUpdateStore, ValidationMode};
 use rpc::notify::{NoopNotifier, Notifier};
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::webhook_events::WebhookEvents;
 use rpc::{
     build_router, AppState, AuthOptions, ClimitLimit, Registry, SessionRecord, SessionStore,
@@ -332,6 +333,8 @@ struct Files {
     snapshot_bundle: Option<SnapshotBundleRow>,
     snapshot_counts: SnapshotCounts,
     snapshot_quota: Option<(i64, i64)>,
+    /// Quote checker for `create-file-snapshot`, when the test wires one.
+    snapshot_quotes: Option<Arc<QuoteChecker>>,
     trash_rows: Vec<DeletedFileRow>,
     deleted_candidates: Vec<Uuid>,
     restored: Vec<Uuid>,
@@ -647,6 +650,7 @@ impl Files {
             snapshot_bundle: None,
             snapshot_counts: SnapshotCounts::default(),
             snapshot_quota: None,
+            snapshot_quotes: None,
             trash_rows: Vec::new(),
             deleted_candidates: Vec::new(),
             restored: Vec::new(),
@@ -1821,6 +1825,7 @@ fn app_full_with_audit(
     .register(&mut registry);
     let projects: Arc<dyn ProjectStore> = Arc::new(projects);
     let snapshot_quota = files.snapshot_quota;
+    let snapshot_quotes = files.snapshot_quotes.clone();
     let store = Arc::new(files);
     let file_store: Arc<dyn FileStore> = store.clone();
     let create_store: Arc<dyn FileCreateStore> = store.clone();
@@ -1885,6 +1890,9 @@ fn app_full_with_audit(
     .with_clock(Arc::new(|| NOW));
     if let Some((per_file, per_team)) = snapshot_quota {
         snapshots = snapshots.with_snapshot_quota(per_file, per_team);
+    }
+    if let Some(quotes) = snapshot_quotes {
+        snapshots = snapshots.with_quotes(Some(quotes));
     }
     let mut snapshots = snapshots.with_notifier(notifier);
     if let Some(blobs) = blobs {
@@ -7931,6 +7939,94 @@ async fn create_file_snapshot_stops_at_the_file_quota() {
     );
     assert_eq!(error.get_kw("quote").and_then(Value::as_i64), Some(3));
     assert_eq!(error.get_kw("count").and_then(Value::as_i64), Some(3));
+    assert!(files.calls().is_empty());
+}
+
+#[derive(Default)]
+struct SnapshotQuotes {
+    limits: BTreeMap<QuoteTarget, i64>,
+    usage: BTreeMap<QuoteTarget, i64>,
+}
+
+#[async_trait::async_trait]
+impl QuoteStore for SnapshotQuotes {
+    async fn limit(
+        &self,
+        target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.limits.get(&target).copied())
+    }
+
+    async fn usage(&self, target: QuoteTarget, _request: &QuoteRequest) -> Result<i64, Cause> {
+        Ok(self.usage.get(&target).copied().unwrap_or(0))
+    }
+}
+
+#[tokio::test]
+async fn create_file_snapshot_uses_the_quote_engine_per_file() {
+    let mut files = Files::editor();
+    files.snapshot_quotes = Some(Arc::new(QuoteChecker::new(Arc::new(SnapshotQuotes {
+        limits: BTreeMap::from([(QuoteTarget::SnapshotsPerFile, 2)]),
+        usage: BTreeMap::from([(QuoteTarget::SnapshotsPerFile, 2)]),
+    }))));
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([]))),
+    ));
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-snapshot",
+            Some(&cookie),
+            create_snapshot_params(Some("Over")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body(response).await;
+    assert_eq!(code(&error), Some("max-quote-reached"));
+    assert_eq!(
+        error.get_kw("target").and_then(Value::as_str),
+        Some("snapshots-per-file")
+    );
+    assert!(files.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_file_snapshot_uses_the_quote_engine_per_team() {
+    let mut files = Files::editor();
+    files.snapshot_quotes = Some(Arc::new(QuoteChecker::new(Arc::new(SnapshotQuotes {
+        limits: BTreeMap::from([
+            (QuoteTarget::SnapshotsPerFile, 100),
+            (QuoteTarget::SnapshotsPerTeam, 4),
+        ]),
+        usage: BTreeMap::from([(QuoteTarget::SnapshotsPerTeam, 4)]),
+    }))));
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([]))),
+    ));
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-file-snapshot",
+            Some(&cookie),
+            create_snapshot_params(Some("Over")),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body(response).await;
+    assert_eq!(code(&error), Some("max-quote-reached"));
+    assert_eq!(
+        error.get_kw("target").and_then(Value::as_str),
+        Some("snapshots-per-team")
+    );
     assert!(files.calls().is_empty());
 }
 

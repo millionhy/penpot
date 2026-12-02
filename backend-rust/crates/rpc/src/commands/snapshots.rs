@@ -25,6 +25,7 @@ use crate::climit::command_limits;
 use crate::context::CommandContext;
 use crate::notify::{self, NoopNotifier, Notifier};
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -187,6 +188,7 @@ pub struct SnapshotCommands {
     /// `quotes-snapshots-per-team`; `Integer/MAX_VALUE` when unset.
     pub max_snapshots_per_team: i64,
     notifier: Arc<dyn Notifier>,
+    quotes: Option<Arc<QuoteChecker>>,
 }
 
 impl SnapshotCommands {
@@ -201,6 +203,7 @@ impl SnapshotCommands {
             max_snapshots_per_file: i64::from(i32::MAX),
             max_snapshots_per_team: i64::from(i32::MAX),
             notifier: Arc::new(NoopNotifier),
+            quotes: None,
         }
     }
 
@@ -224,6 +227,14 @@ impl SnapshotCommands {
     pub fn with_snapshot_quota(mut self, per_file: i64, per_team: i64) -> Self {
         self.max_snapshots_per_file = per_file;
         self.max_snapshots_per_team = per_team;
+        self
+    }
+
+    /// Wire `snapshots-per-file` and `snapshots-per-team` through the quote
+    /// engine; without a checker the fixed config caps still apply.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
         self
     }
 
@@ -332,6 +343,7 @@ impl SnapshotCommands {
         let blob_store = self.blob_store.clone();
         let max_per_file = self.max_snapshots_per_file;
         let max_per_team = self.max_snapshots_per_team;
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-file-snapshot", move |ctx| {
                 create_file_snapshot(
@@ -340,6 +352,7 @@ impl SnapshotCommands {
                     Arc::clone(&clock),
                     max_per_file,
                     max_per_team,
+                    quotes.clone(),
                     ctx,
                 )
             })
@@ -647,6 +660,7 @@ fn create_file_snapshot(
     clock: Clock,
     max_per_file: i64,
     max_per_team: i64,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -661,20 +675,33 @@ fn create_file_snapshot(
         let Some(row) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
-        let counts = store.snapshot_counts(file_id, row.team_id).await?;
-        if counts.per_file >= max_per_file {
-            return Err(quota_reached(
-                "snapshots-per-file",
-                max_per_file,
-                counts.per_file,
-            ));
-        }
-        if counts.per_team >= max_per_team {
-            return Err(quota_reached(
-                "snapshots-per-team",
-                max_per_team,
-                counts.per_team,
-            ));
+        if let Some(quotes) = quotes {
+            let request = QuoteRequest::new(profile_id)
+                .with_team(row.team_id)
+                .with_project(row.project_id)
+                .with_file(file_id);
+            quotes
+                .check(QuoteTarget::SnapshotsPerFile, &request)
+                .await?;
+            quotes
+                .check(QuoteTarget::SnapshotsPerTeam, &request)
+                .await?;
+        } else {
+            let counts = store.snapshot_counts(file_id, row.team_id).await?;
+            if counts.per_file >= max_per_file {
+                return Err(quota_reached(
+                    "snapshots-per-file",
+                    max_per_file,
+                    counts.per_file,
+                ));
+            }
+            if counts.per_team >= max_per_team {
+                return Err(quota_reached(
+                    "snapshots-per-team",
+                    max_per_team,
+                    counts.per_team,
+                ));
+            }
         }
         let data = decode_realized_file(store.as_ref(), blob_store.as_deref(), &row).await?;
         let encoded = encode_file_data(&data)?;

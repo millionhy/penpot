@@ -1247,6 +1247,7 @@ fn register_file_commands(
         notifier,
         config,
         deletion_delay,
+        quotes.clone(),
     );
     let font_store: Arc<dyn FontStore> = Arc::new(PgFontStore::new(database.clone()));
     FontCommands::new(font_store, deletion_delay)
@@ -1271,6 +1272,7 @@ fn register_snapshot_commands(
     notifier: Arc<dyn rpc::notify::Notifier>,
     config: &Config,
     deletion_delay: std::time::Duration,
+    quotes: Option<Arc<QuoteChecker>>,
 ) {
     let snapshot_store: Arc<dyn SnapshotStore> = store;
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
@@ -1284,6 +1286,7 @@ fn register_snapshot_commands(
                 .i64("quotes-snapshots-per-team")
                 .unwrap_or(i64::from(i32::MAX)),
         )
+        .with_quotes(quotes)
         .register(registry);
 }
 

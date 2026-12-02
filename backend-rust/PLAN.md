@@ -2426,6 +2426,12 @@ M278 补评论配额：`CommentStore` 新增 `file_scope`（team/project），
 用例（双配额、回复配额），13 条通过；fmt 与 clippy 通过。已知偏差：
 `pg::file_scope` 未跑 live PG，组织初始化未接，剩余 6 个配额目标未接线。
 
+M279 补快照配额：`SnapshotCommands` 接 `snapshots-per-file` 与
+`snapshots-per-team`，`create-file-snapshot` 先 file 后 team 检查；
+无 checker 时保留原来的 `snapshot_counts` 固定上限回退。文件集成新增
+两条（file/team 目标拒绝），153 条通过；fmt 与 clippy 通过。已知偏差：
+`quotes` flag 关闭时仍用固定配置，剩余 4 个配额目标未接线。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
