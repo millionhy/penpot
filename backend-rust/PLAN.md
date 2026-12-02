@@ -2779,6 +2779,16 @@ binfile 20 条、rpc lib 347 条、rpc files 161 条、pg lib 76 条通过；
 fmt 与 clippy 通过。已知偏差：未跑 live PG，分片清理仍由
 objects-gc 处理。
 
+M342 让 import-binfile 解析外部库：binfile 拆出共享 relink 与
+resolution 模块，stored_file 接收完整 ID 索引并重映射 pages-index、
+components、media、colors、tokens-source；BinfileImportStore 新增
+shared_files_by_slug 与 file_can_edit，PG 按团队 slug 查共享文件并
+校验编辑权限。run_import 对唯一可编辑候选自动链接，把外部库旧 ID
+并入 file_ids，追加 file-library-rel，end 事件输出真实 resolution。
+rpc binfile 24 条、binfile 116 条、rpc lib 347 条、rpc files 161 条、
+pg lib 76 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG，
+link-later 只回 pending 候选，clone-template 忽略 resolution。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

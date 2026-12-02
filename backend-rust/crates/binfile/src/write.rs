@@ -59,12 +59,6 @@ pub fn plan_write(
             .get(&file_plan.id)
             .copied()
             .ok_or(ImportError::MissingFileId(file_plan.id))?;
-        // `lookup-index` returns nil for an unmapped source, and the
-        // conditional assoc then drops the field.
-        let tokens_source = file
-            .document
-            .tokens_source
-            .and_then(|source| file_ids.get(&source).copied());
 
         files.push(FileWritePlan {
             file: stored_file(
@@ -72,7 +66,7 @@ pub fn plan_write(
                 file_plan,
                 &plan.manifest,
                 id,
-                tokens_source,
+                file_ids,
                 timestamp_ms,
                 overwrite,
             ),

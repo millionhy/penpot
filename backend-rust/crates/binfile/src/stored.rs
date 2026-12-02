@@ -10,8 +10,10 @@
 //!   `ignore-sync-until` five seconds ahead unless the import overwrites
 //! - the file name comes from the manifest entry, not the document
 //!
-//! Deferred: migrations, feature union with the runtime set, and the
-//! objects-map/pointer-map transforms applied before encoding.
+//! Deferred: migrations and the objects-map/pointer-map transforms applied
+//! before encoding.
+
+use std::collections::BTreeMap;
 
 use transit::Value;
 use uuid::Uuid;
@@ -19,6 +21,7 @@ use uuid::Uuid;
 use crate::assemble::{file_data, ImportedFile};
 use crate::import::FilePlan;
 use crate::manifest::Manifest;
+use crate::relink::{relink_colors, relink_media, relink_refs};
 use crate::typed::value_from_json;
 
 /// How far ahead `ignore-sync-until` sits after an import.
@@ -46,15 +49,15 @@ pub struct StoredFile {
 
 /// Build the stored file from one assembled file.
 ///
-/// `id` is the new file id, `tokens_source` the remapped source file, and
-/// `timestamp_ms` the import time.
+/// `id` is the new file id, `index` maps every archived id to its target,
+/// and `timestamp_ms` is the import time.
 #[must_use]
 pub fn stored_file(
     file: &ImportedFile,
     plan: &FilePlan,
     manifest: &Manifest,
     id: Uuid,
-    tokens_source: Option<Uuid>,
+    index: &BTreeMap<Uuid, Uuid>,
     timestamp_ms: i64,
     overwrite: bool,
 ) -> StoredFile {
@@ -74,16 +77,19 @@ pub fn stored_file(
         features: file.document.features.clone(),
         generated_by: manifest.generated_by.clone(),
         referer: manifest.referer.clone(),
-        data: stored_file_data(file, id, tokens_source),
+        data: stored_file_data(file, id, index),
     }
 }
 
 /// `file.data` as `import-file` stores it: without nil slots, with the new
-/// file id, the decoded options and the remapped tokens source.
-fn stored_file_data(file: &ImportedFile, id: Uuid, tokens_source: Option<Uuid>) -> Value {
+/// file id, the decoded options and every reference remapped through
+/// `index`.
+fn stored_file_data(file: &ImportedFile, id: Uuid, index: &BTreeMap<Uuid, Uuid>) -> Value {
     let Value::Map(mut map) = file_data(file) else {
         unreachable!("file_data always returns a map")
     };
+
+    relink_file_data(&mut map, index);
 
     let nil_keys: Vec<Value> = map
         .iter()
@@ -98,10 +104,37 @@ fn stored_file_data(file: &ImportedFile, id: Uuid, tokens_source: Option<Uuid>) 
     if let Some(options) = &file.document.options {
         map.insert(Value::kw("options"), value_from_json(options));
     }
-    if let Some(tokens_source) = tokens_source {
+    if let Some(tokens_source) = file
+        .document
+        .tokens_source
+        .and_then(|source| index.get(&source).copied())
+    {
         map.insert(Value::kw("tokens-source"), Value::Uuid(tokens_source));
     }
     Value::Map(map)
+}
+
+/// `process-file`'s relink step: pages-index and components through
+/// `relink-refs`, media keys and ids, then color images.
+fn relink_file_data(map: &mut transit::Map, index: &BTreeMap<Uuid, Uuid>) {
+    for key in ["pages-index", "components"] {
+        let Some(Value::Map(entries)) = map.get_kw(key) else {
+            continue;
+        };
+        let entries = entries
+            .iter()
+            .map(|(key, value)| (key.clone(), relink_refs(value.clone(), index)))
+            .collect();
+        map.insert(Value::kw(key), Value::Map(entries));
+    }
+    if let Some(media) = map.get_kw("media").and_then(Value::as_map) {
+        let media = relink_media(media, index);
+        map.insert(Value::kw("media"), media);
+    }
+    if let Some(colors) = map.get_kw("colors").and_then(Value::as_map) {
+        let colors = relink_colors(colors, index);
+        map.insert(Value::kw("colors"), colors);
+    }
 }
 
 #[cfg(test)]
@@ -169,12 +202,13 @@ mod tests {
         let entries = sample();
         let plan = plan_import(&entries).expect("plan");
         let files = crate::assemble::assemble_import(&entries, &plan, 0).expect("assemble");
+        let index = [(uuid(TOKENS), uuid(NEW_TOKENS))].into_iter().collect();
         stored_file(
             &files[0],
             &plan.files[0],
             &plan.manifest,
             uuid(NEW_FILE),
-            Some(uuid(NEW_TOKENS)),
+            &index,
             1_700_000_000_000,
             overwrite,
         )

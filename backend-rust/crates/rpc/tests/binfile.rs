@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
-use binfile::{ExportFile, FileEntry};
+use binfile::{ExportFile, FileEntry, SharedLibraryFile};
 use http_body_util::BodyExt;
 use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
@@ -720,10 +720,30 @@ const IMPORT_PAGE: Uuid = Uuid::from_u128(81);
 const IMPORT_MEDIA: Uuid = Uuid::from_u128(82);
 const IMPORT_OBJECT: Uuid = Uuid::from_u128(900);
 const IMPORT_CHUNK: Uuid = Uuid::from_u128(901);
+const IMPORT_SHAPE: Uuid = Uuid::from_u128(83);
+const IMPORT_COMPONENT: Uuid = Uuid::from_u128(84);
+const EXTERNAL_LIBRARY: Uuid = Uuid::from_u128(70);
+const CANDIDATE_A: Uuid = Uuid::from_u128(71);
+const CANDIDATE_B: Uuid = Uuid::from_u128(72);
 
 #[derive(Default)]
 struct ImportStore {
     writes: Mutex<Vec<(binfile::ImportWritePlan, Uuid, Uuid, i64)>>,
+    shared: Mutex<BTreeMap<String, Vec<SharedLibraryFile>>>,
+    editable: Mutex<BTreeSet<Uuid>>,
+}
+
+impl ImportStore {
+    fn share(&self, slug: &str, files: Vec<SharedLibraryFile>) {
+        self.shared
+            .lock()
+            .expect("shared")
+            .insert(slug.to_owned(), files);
+    }
+
+    fn allow_edit(&self, file_id: Uuid) {
+        self.editable.lock().expect("editable").insert(file_id);
+    }
 }
 
 #[async_trait::async_trait]
@@ -733,6 +753,24 @@ impl BinfileImportStore for ImportStore {
             "design-tokens/v1".to_owned(),
             "tokens/numeric-input".to_owned(),
         ])
+    }
+
+    async fn shared_files_by_slug(
+        &self,
+        _team_id: Uuid,
+        slug: &str,
+    ) -> Result<Vec<SharedLibraryFile>, Cause> {
+        Ok(self
+            .shared
+            .lock()
+            .expect("shared")
+            .get(slug)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn file_can_edit(&self, _profile_id: Uuid, file_id: Uuid) -> Result<bool, Cause> {
+        Ok(self.editable.lock().expect("editable").contains(&file_id))
     }
 
     async fn write_import(
@@ -1115,6 +1153,74 @@ fn import_zip(feature: &str) -> Vec<u8> {
     stored_zip(&import_entries(feature, true))
 }
 
+fn library_import_zip() -> Vec<u8> {
+    let json = |value: serde_json::Value| serde_json::to_vec(&value).expect("json");
+    let mut entries = import_entries("design-tokens/v1", true);
+    entries[0].1 = json(serde_json::json!({
+        "version": 1,
+        "type": "penpot/export-files",
+        "generatedBy": "penpot/2.19.0",
+        "files": [{
+            "id": IMPORT_FILE.to_string(),
+            "name": "Imported",
+            "features": ["design-tokens/v1"]
+        }],
+        "relations": [],
+        "externalLibraries": [{
+            "id": EXTERNAL_LIBRARY.to_string(),
+            "name": "Icons Library",
+            "slug": "icons-library",
+            "usedBy": [IMPORT_FILE.to_string()]
+        }]
+    }));
+    entries.push((
+        format!("files/{IMPORT_FILE}/pages/{IMPORT_PAGE}/{IMPORT_SHAPE}.json"),
+        json(serde_json::json!({
+            "id": IMPORT_SHAPE.to_string(),
+            "type": "rect",
+            "pageId": IMPORT_PAGE.to_string(),
+            "fileId": IMPORT_FILE.to_string(),
+            "componentId": IMPORT_COMPONENT.to_string(),
+            "componentFile": EXTERNAL_LIBRARY.to_string(),
+            "x": 0,
+            "y": 0,
+            "width": 10,
+            "height": 10
+        })),
+    ));
+    stored_zip(&entries)
+}
+
+fn candidate(id: Uuid) -> SharedLibraryFile {
+    SharedLibraryFile {
+        id,
+        name: "Icons Library".to_owned(),
+        project_id: PROJECT,
+        project_name: "Drafts".to_owned(),
+    }
+}
+
+fn imported_shape(data: &Value) -> &transit::Map {
+    let Some(data) = data.as_map() else {
+        panic!("expected file data")
+    };
+    let Some(pages) = data.get_kw("pages-index").and_then(Value::as_map) else {
+        panic!("expected pages-index")
+    };
+    let page = pages
+        .iter()
+        .find_map(|(_, page)| page.as_map())
+        .expect("page");
+    let objects = page
+        .get_kw("objects")
+        .and_then(Value::as_map)
+        .expect("objects");
+    objects
+        .iter()
+        .find_map(|(_, shape)| shape.as_map())
+        .expect("shape")
+}
+
 fn multipart_body(fields: &[(&str, String)], file: Option<&[u8]>) -> Vec<u8> {
     const BOUNDARY: &str = "penpot-test-boundary";
     let mut body = Vec::new();
@@ -1217,6 +1323,129 @@ async fn import_binfile_writes_a_v3_archive() {
     assert_eq!(file.media[0].file_id, file.file.id);
     assert_eq!(file.media[0].media_id, IMPORT_OBJECT);
     assert!(payload.contains(&file.file.id.to_string()), "{payload}");
+}
+
+#[tokio::test]
+async fn import_binfile_auto_links_a_single_candidate() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    harness
+        .store
+        .share("icons-library", vec![candidate(CANDIDATE_A)]);
+    harness.store.allow_edit(CANDIDATE_A);
+    let cookie = login_cookie(&harness.router).await;
+    let zip = library_import_zip();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains("\"~:linked-to\""), "{payload}");
+    assert!(payload.contains(&CANDIDATE_A.to_string()), "{payload}");
+    assert!(!payload.contains("\"~:candidates\""), "{payload}");
+
+    let writes = harness.store.writes.lock().expect("writes");
+    assert_eq!(writes.len(), 1);
+    let plan = &writes[0].0;
+    let file = &plan.files[0];
+    assert_eq!(plan.relations, [(file.file.id, CANDIDATE_A)]);
+    let shape = imported_shape(&file.file.data);
+    assert_eq!(
+        shape.get_kw("component-file"),
+        Some(&Value::Uuid(CANDIDATE_A))
+    );
+    assert_eq!(shape.get_kw("file-id"), Some(&Value::Uuid(file.file.id)));
+    assert_eq!(
+        shape.get_kw("component-id"),
+        Some(&Value::Uuid(IMPORT_COMPONENT))
+    );
+}
+
+#[tokio::test]
+async fn import_binfile_returns_candidates_on_a_multi_match() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    harness.store.share(
+        "icons-library",
+        vec![candidate(CANDIDATE_A), candidate(CANDIDATE_B)],
+    );
+    harness.store.allow_edit(CANDIDATE_A);
+    let cookie = login_cookie(&harness.router).await;
+    let zip = library_import_zip();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains("\"~:candidates\""), "{payload}");
+    assert!(payload.contains(&CANDIDATE_A.to_string()), "{payload}");
+    assert!(payload.contains(&CANDIDATE_B.to_string()), "{payload}");
+    assert!(!payload.contains("\"~:linked-to\""), "{payload}");
+
+    let writes = harness.store.writes.lock().expect("writes");
+    let plan = &writes[0].0;
+    assert!(plan.relations.is_empty());
+    let shape = imported_shape(&plan.files[0].file.data);
+    assert_eq!(
+        shape.get_kw("component-file"),
+        Some(&Value::Uuid(EXTERNAL_LIBRARY))
+    );
+}
+
+#[tokio::test]
+async fn import_binfile_requires_edit_permission_to_auto_link() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    harness
+        .store
+        .share("icons-library", vec![candidate(CANDIDATE_A)]);
+    let cookie = login_cookie(&harness.router).await;
+    let zip = library_import_zip();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains("\"~:candidates\""), "{payload}");
+    assert!(!payload.contains("\"~:linked-to\""), "{payload}");
+
+    let writes = harness.store.writes.lock().expect("writes");
+    let plan = &writes[0].0;
+    assert!(plan.relations.is_empty());
+    let shape = imported_shape(&plan.files[0].file.data);
+    assert_eq!(
+        shape.get_kw("component-file"),
+        Some(&Value::Uuid(EXTERNAL_LIBRARY))
+    );
+}
+
+#[tokio::test]
+async fn import_binfile_keeps_the_resolution_empty_without_matches() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let zip = library_import_zip();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains("\"~:resolution\""), "{payload}");
+    assert!(!payload.contains("\"~:done\""), "{payload}");
+    assert!(!payload.contains("\"~:pending\""), "{payload}");
+
+    let writes = harness.store.writes.lock().expect("writes");
+    let plan = &writes[0].0;
+    assert!(plan.relations.is_empty());
+    let shape = imported_shape(&plan.files[0].file.data);
+    assert_eq!(
+        shape.get_kw("component-file"),
+        Some(&Value::Uuid(EXTERNAL_LIBRARY))
+    );
 }
 
 #[tokio::test]

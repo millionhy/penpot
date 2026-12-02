@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M331 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M342 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,16 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M342 已有：binfile 外部库解析。v3 `import-binfile` 读取 manifest 的
+  `externalLibraries`：`BinfileImportStore` 新增 `shared_files_by_slug`
+  与 `file_can_edit`，PG 按团队 slug 查共享文件并校验编辑权限；唯一且
+  可编辑的候选自动写入 `file-library-rel`，外部库旧 ID 并入文件映射，
+  因此 `component-file` 指向目标库；`end` 事件回真实 `resolution`
+  （每文件 `done`/`pending`）。`crates/binfile` 同时拆出共享
+  `relink` 与 `resolution` 模块，`stored_file` 接收完整 ID 索引。
+  rpc binfile 24 条、binfile 116 条、rpc lib 347 条、rpc files 161 条、
+  pg lib 76 条通过。已知偏差：未跑 live PG，`link-later` 只回候选，
+  `clone-template` 忽略 `resolution`。
 - M341 已有：binfile 上传会话消费。`FileStore` 新增
   `consume_upload_session`，PG 用 `UPDATE upload_session SET
   deleted_at = now()` 原子消费；`import-binfile` 在分片读完并拼接

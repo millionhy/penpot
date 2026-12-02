@@ -57,6 +57,7 @@ use async_trait::async_trait;
 use axum::http::header;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use binfile::{relink_colors, relink_media, relink_refs};
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest};
 use errors::Cause;
@@ -3764,107 +3765,6 @@ fn copy_file_data(data: Value, file_id: Uuid, index: &BTreeMap<Uuid, Uuid>) -> V
         }
     }
     data
-}
-
-fn lookup(index: &BTreeMap<Uuid, Uuid>, id: Uuid) -> Uuid {
-    index.get(&id).copied().unwrap_or(id)
-}
-
-/// `cfh/relink-refs`: only the known reference slots are remapped.
-fn relink_refs(value: Value, index: &BTreeMap<Uuid, Uuid>) -> Value {
-    match value {
-        Value::Map(mut map) => {
-            if map.get_kw("type").and_then(Value::as_keyword) == Some("image") {
-                if let Some(metadata) = map.get_kw("metadata").and_then(Value::as_map) {
-                    let metadata = relink_map_id(metadata, index);
-                    map.insert(Value::kw("metadata"), Value::Map(metadata));
-                }
-            }
-            for key in ["fill-image", "stroke-image"] {
-                if let Some(image) = map.get_kw(key).and_then(Value::as_map) {
-                    let image = relink_map_id(image, index);
-                    map.insert(Value::kw(key), Value::Map(image));
-                }
-            }
-            for key in [
-                "fill-color-ref-file",
-                "stroke-color-ref-file",
-                "typography-ref-file",
-                "component-file",
-                "file-id",
-            ] {
-                if let Some(id) = map.get_kw(key).and_then(Value::as_uuid) {
-                    map.insert(Value::kw(key), Value::Uuid(lookup(index, id)));
-                }
-            }
-            let entries = map
-                .into_entries()
-                .into_iter()
-                .map(|(key, value)| (key, relink_refs(value, index)))
-                .collect();
-            Value::Map(entries)
-        }
-        Value::List(items) => Value::List(
-            items
-                .into_iter()
-                .map(|item| relink_refs(item, index))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| relink_refs(item, index))
-                .collect(),
-        ),
-        other => other,
-    }
-}
-
-fn relink_map_id(map: &Map, index: &BTreeMap<Uuid, Uuid>) -> Map {
-    let mut map = map.clone();
-    if let Some(id) = map.get_kw("id").and_then(Value::as_uuid) {
-        map.insert(Value::kw("id"), Value::Uuid(lookup(index, id)));
-    }
-    map
-}
-
-/// `bfc/relink-media`: rewrite the keys and the `:id` field of every media
-/// entry.
-fn relink_media(media: &Map, index: &BTreeMap<Uuid, Uuid>) -> Value {
-    let mut result = Map::new();
-    for (key, entry) in media.iter() {
-        let Some(id) = key.as_uuid() else {
-            continue;
-        };
-        let id = lookup(index, id);
-        let entry = match entry {
-            Value::Map(entry) => {
-                let mut entry = entry.clone();
-                entry.insert(Value::kw("id"), Value::Uuid(id));
-                Value::Map(entry)
-            }
-            other => other.clone(),
-        };
-        result.insert(Value::Uuid(id), entry);
-    }
-    Value::Map(result)
-}
-
-fn relink_colors(colors: &Map, index: &BTreeMap<Uuid, Uuid>) -> Value {
-    let mut result = colors.clone();
-    for (key, value) in colors.iter() {
-        if let Some(image) = value.get_kw("image").and_then(Value::as_map) {
-            if image.get_kw("id").and_then(Value::as_uuid).is_some() {
-                let mut color = value.clone();
-                let image = relink_map_id(image, index);
-                if let Value::Map(color_map) = &mut color {
-                    color_map.insert(Value::kw("image"), Value::Map(image));
-                }
-                result.insert(key.clone(), color);
-            }
-        }
-    }
-    Value::Map(result)
 }
 
 fn deleted_file_map(row: &DeletedFileRow) -> Value {

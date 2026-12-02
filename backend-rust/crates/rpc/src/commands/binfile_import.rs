@@ -159,7 +159,7 @@ fn import_binfile(
             None if bytes.starts_with(b"PK\x03\x04") => 3,
             None => 1,
         };
-        let (write, plan) = run_import(
+        let (write, plan, resolution) = run_import(
             store.as_ref(),
             projects.as_ref(),
             storage.as_ref(),
@@ -173,14 +173,18 @@ fn import_binfile(
         )
         .await?;
 
-        Ok(CommandResult::sse(import_events(&write, &plan)))
+        Ok(CommandResult::sse(import_events(
+            &write,
+            &plan,
+            &resolution,
+        )))
     })
 }
 
 /// The archive pipeline both `import-binfile` and `clone-template` run:
 /// parse, check features, upload objects, merge team features and write the
-/// rows in one transaction. Returns the write plan and the parsed plan so the
-/// caller can build its progress stream.
+/// rows in one transaction. Returns the write plan, the parsed plan and the
+/// external library resolution so the caller can build its progress stream.
 #[allow(clippy::too_many_arguments, reason = "one pipeline with its stores")]
 pub(crate) async fn run_import(
     store: &dyn BinfileImportStore,
@@ -193,7 +197,14 @@ pub(crate) async fn run_import(
     profile_id: Uuid,
     project_id: Uuid,
     timestamp_ms: i64,
-) -> Result<(binfile::ImportWritePlan, binfile::ImportPlan), Cause> {
+) -> Result<
+    (
+        binfile::ImportWritePlan,
+        binfile::ImportPlan,
+        binfile::Resolution,
+    ),
+    Cause,
+> {
     if version != 3 {
         return Err(cause(
             "validation",
@@ -211,7 +222,7 @@ pub(crate) async fn run_import(
         binfile::plan_import(&entries).map_err(|error| invalid_binfile(&error.to_string()))?;
     check_supported_features(&plan)?;
 
-    let file_ids: BTreeMap<Uuid, Uuid> = plan
+    let mut file_ids: BTreeMap<Uuid, Uuid> = plan
         .manifest
         .files
         .iter()
@@ -243,9 +254,34 @@ pub(crate) async fn run_import(
         object_ids.insert(object.id, id);
     }
 
+    let (matches, decisions) = resolve_external_libraries(
+        store,
+        team_id,
+        profile_id,
+        &plan.manifest.external_libraries,
+    )
+    .await?;
+    for (old_library, target) in &decisions {
+        file_ids.insert(*old_library, *target);
+    }
+    let files_info: BTreeMap<Uuid, String> = plan
+        .manifest
+        .files
+        .iter()
+        .filter_map(|file| file_ids.get(&file.id).map(|id| (*id, file.name.clone())))
+        .collect();
+    let resolution = binfile::build_resolution(
+        &plan.manifest.external_libraries,
+        &file_ids,
+        &files_info,
+        &matches,
+        &decisions,
+    );
+
     let mut write =
         binfile::plan_write(&entries, &plan, &file_ids, &object_ids, timestamp_ms, false)
             .map_err(|error| invalid_binfile(&error.to_string()))?;
+    append_library_relations(&mut write, &plan, &file_ids, &decisions);
     let team_features = store.team_features(team_id).await?;
     let base_features = config::team_enabled_from(enabled_features, &team_features);
     for file in &mut write.files {
@@ -257,7 +293,63 @@ pub(crate) async fn run_import(
     store
         .write_import(&write, profile_id, project_id, timestamp_ms)
         .await?;
-    Ok((write, plan))
+    Ok((write, plan, resolution))
+}
+
+/// `compute-link-decisions`: a single slug match the caller can edit is
+/// auto-linked. The candidates are kept for the `pending` answer even when
+/// the caller cannot edit (or when several files share the name).
+async fn resolve_external_libraries(
+    store: &dyn BinfileImportStore,
+    team_id: Uuid,
+    profile_id: Uuid,
+    libraries: &[binfile::ManifestLibrary],
+) -> Result<
+    (
+        BTreeMap<Uuid, Vec<binfile::SharedLibraryFile>>,
+        binfile::LinkDecisions,
+    ),
+    Cause,
+> {
+    let mut matches = BTreeMap::new();
+    let mut decisions = binfile::LinkDecisions::default();
+    for library in libraries {
+        if library.slug.is_empty() {
+            continue;
+        }
+        let candidates = store.shared_files_by_slug(team_id, &library.slug).await?;
+        if candidates.len() == 1 && store.file_can_edit(profile_id, candidates[0].id).await? {
+            decisions.insert(library.id, candidates[0].id);
+        }
+        matches.insert(library.id, candidates);
+    }
+    Ok((matches, decisions))
+}
+
+/// `resolve-and-link-libraries`'s write half: one `file-library-rel` row for
+/// each imported file that used an auto-linked library.
+fn append_library_relations(
+    write: &mut binfile::ImportWritePlan,
+    plan: &binfile::ImportPlan,
+    file_ids: &BTreeMap<Uuid, Uuid>,
+    decisions: &binfile::LinkDecisions,
+) {
+    let imported: BTreeSet<Uuid> = plan.manifest.files.iter().map(|file| file.id).collect();
+    for library in &plan.manifest.external_libraries {
+        let Some(target) = decisions.get(&library.id) else {
+            continue;
+        };
+        for used_by in &library.used_by {
+            if !imported.contains(used_by) {
+                continue;
+            }
+            if let Some(file_id) = file_ids.get(used_by) {
+                write.relations.push((*file_id, *target));
+            }
+        }
+    }
+    write.relations.sort_unstable();
+    write.relations.dedup();
 }
 
 /// Accept string or UUID-keyed map names. v3 ignores the value; the check
@@ -339,6 +431,7 @@ fn check_supported_features(plan: &binfile::ImportPlan) -> Result<(), Cause> {
 pub(crate) fn import_events(
     write: &binfile::ImportWritePlan,
     plan: &binfile::ImportPlan,
+    resolution: &binfile::Resolution,
 ) -> Vec<SseEvent> {
     let mut events = vec![
         progress_section("manifest"),
@@ -392,7 +485,7 @@ pub(crate) fn import_events(
                         .collect(),
                 ),
             ),
-            (Value::kw("resolution"), Value::Map(transit::Map::new())),
+            (Value::kw("resolution"), resolution.to_value()),
         ]),
     ));
     events

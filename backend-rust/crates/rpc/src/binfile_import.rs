@@ -4,7 +4,7 @@
 //! write contract without depending on the command module's other imports.
 
 use async_trait::async_trait;
-use binfile::ImportWritePlan;
+use binfile::{ImportWritePlan, SharedLibraryFile};
 use errors::Cause;
 use uuid::Uuid;
 
@@ -20,6 +20,17 @@ use crate::commands::files::{FileStore, UploadSessionChunks};
 pub trait BinfileImportStore: Send + Sync {
     /// The live team's `features` column; a missing team is a not-found.
     async fn team_features(&self, team_id: Uuid) -> Result<Vec<String>, Cause>;
+
+    /// `bfc/find-shared-files-by-slug`: live shared files in the team whose
+    /// slugified name equals `slug`. The project name is part of every row.
+    async fn shared_files_by_slug(
+        &self,
+        team_id: Uuid,
+        slug: &str,
+    ) -> Result<Vec<SharedLibraryFile>, Cause>;
+
+    /// `get-file-permissions`'s `:can-edit`; a missing row is `false`.
+    async fn file_can_edit(&self, profile_id: Uuid, file_id: Uuid) -> Result<bool, Cause>;
 
     /// Insert the files, their main `file_data` blobs, media rows, tagged
     /// thumbnails and library relations in one transaction, then touch the

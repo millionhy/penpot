@@ -11,7 +11,7 @@
 //! wrote. `comment_thread_seqn` is left to its default of 0.
 
 use async_trait::async_trait;
-use binfile::ImportWritePlan;
+use binfile::{ImportWritePlan, SharedLibraryFile};
 use db::Database;
 use errors::Cause;
 use rpc::commands::binfile::BinfileImportStore;
@@ -19,11 +19,22 @@ use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
 
+use crate::files::SQL_FILE_PERMISSIONS;
+
 /// `sql:get-team-features` of `create-file`.
 const SQL_TEAM_FEATURES: &str = "SELECT features \
    FROM team \
   WHERE id = $1 \
     AND deleted_at IS NULL";
+
+/// `sql:get-shared-files-for-team` with the project name joined in.
+const SQL_SHARED_FILES: &str = "SELECT f.id, f.name, f.project_id, p.name AS project_name \
+   FROM file AS f \
+   JOIN project AS p ON (p.id = f.project_id) \
+  WHERE p.team_id = $1 \
+    AND f.is_shared = true \
+    AND f.deleted_at IS NULL \
+    AND p.deleted_at IS NULL";
 
 const SQL_LOCK_PROJECT: &str = "SELECT id \
    FROM project \
@@ -108,6 +119,46 @@ impl BinfileImportStore for PgBinfileImportStore {
         };
         let features: Option<Vec<String>> = row.try_get("features").map_err(db::map_sqlx)?;
         Ok(features.unwrap_or_default())
+    }
+
+    async fn shared_files_by_slug(
+        &self,
+        team_id: Uuid,
+        slug: &str,
+    ) -> Result<Vec<SharedLibraryFile>, Cause> {
+        let rows = sqlx::query(SQL_SHARED_FILES)
+            .bind(team_id)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let mut files = Vec::new();
+        for row in rows {
+            let name: String = row.try_get("name").map_err(db::map_sqlx)?;
+            if binfile::slugify_name(&name) != slug {
+                continue;
+            }
+            files.push(SharedLibraryFile {
+                id: row.try_get("id").map_err(db::map_sqlx)?,
+                name,
+                project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
+                project_name: row.try_get("project_name").map_err(db::map_sqlx)?,
+            });
+        }
+        Ok(files)
+    }
+
+    async fn file_can_edit(&self, profile_id: Uuid, file_id: Uuid) -> Result<bool, Cause> {
+        let row = sqlx::query(SQL_FILE_PERMISSIONS)
+            .bind(file_id)
+            .bind(profile_id)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        let count: i64 = row.try_get("row_count").map_err(db::map_sqlx)?;
+        if count == 0 {
+            return Ok(false);
+        }
+        row.try_get("can_edit").map_err(db::map_sqlx)
     }
 
     async fn write_import(

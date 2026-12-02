@@ -171,7 +171,7 @@ fn clone_template(
             1
         };
         let timestamp_ms = clock();
-        let (write, plan) = run_import(
+        let (write, plan, resolution) = run_import(
             store.as_ref(),
             projects.as_ref(),
             storage.as_ref(),
@@ -206,7 +206,11 @@ fn clone_template(
             }
         }
 
-        Ok(CommandResult::sse(import_events(&write, &plan)))
+        Ok(CommandResult::sse(import_events(
+            &write,
+            &plan,
+            &resolution,
+        )))
     })
 }
 
