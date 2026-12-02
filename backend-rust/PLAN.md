@@ -2632,6 +2632,14 @@ name 及其 map/set 成员；来源检查 file-id 与可空 library-id。新增�
 23 个错误分支；changes 75 条、rpc lib 405 条通过；fmt 与 clippy 通过。
 已知偏差：tokens-lib 只查外形，尚未接 RPC 入口。
 
+M320 把 change schema 接进 update-file：新增 `changes::check_changes`，
+逐条汇总 `validate_change` 的错误并以 `validation/invalid-change` 返回
+`change N:` hint；pg 的 `build_data` 在 schema strict/soft flag 下先校验
+再应用，strict 拒绝、soft 记日志继续。token/set/theme attrs 兼容普通 map
+与 tagged 值，主题 id 兼容 uuid 字符串。changes 77 条、rpc lib 405 条、
+pg 75 条通过；fmt 与 clippy 通过。已知偏差：参考实现总是校验，当前仍由
+file-schema flag 控制。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

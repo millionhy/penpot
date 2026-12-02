@@ -199,6 +199,31 @@ pub fn validate_change(change: &Value) -> Vec<String> {
     errors
 }
 
+/// Verify a whole change batch, mirroring the reference `check-changes`.
+///
+/// Returns `validation/invalid-change` with an indexed hint on the first
+/// batch that holds any malformed change.
+///
+/// # Errors
+///
+/// Every message from [`validate_change`], joined for the offending change.
+pub fn check_changes(changes: &[Value]) -> Result<(), Cause> {
+    let mut problems = Vec::new();
+    for (index, change) in changes.iter().enumerate() {
+        for error in validate_change(change) {
+            problems.push(format!("change {index}: {error}"));
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(Cause::error(Value::map([
+        (kw("type"), kw("validation")),
+        (kw("code"), kw("invalid-change")),
+        (kw("hint"), Value::str(problems.join("; "))),
+    ])))
+}
+
 fn check_set_comment_thread_position(change: &Map, errors: &mut Vec<String>) {
     check_required_uuid(
         change,
@@ -746,7 +771,7 @@ fn check_set_token(change: &Map, errors: &mut Vec<String>) {
 }
 
 fn check_token_attrs(value: &Value, label: &str, errors: &mut Vec<String>) {
-    let Some(token) = value.as_map() else {
+    let Some(token) = tagged_map(value) else {
         errors.push(format!("{label} is not a map"));
         return;
     };
@@ -794,6 +819,19 @@ fn is_token_type(kind: &str) -> bool {
     )
 }
 
+/// Tokens, sets and themes reach changes as either plain maps or tagged
+/// `penpot/token*` values whose rep wraps the attribute map.
+fn tagged_map(value: &Value) -> Option<&Map> {
+    match value {
+        Value::Tagged { rep, .. } => match &**rep {
+            Value::List(items) | Value::Array(items) => items.first().and_then(Value::as_map),
+            Value::Map(map) | Value::OrderedMap(map) => Some(map),
+            _ => None,
+        },
+        other => other.as_map(),
+    }
+}
+
 fn check_set_token_set(change: &Map, errors: &mut Vec<String>) {
     check_required_uuid(change, "id", "set-token-set", errors);
     match change.get_kw("attrs") {
@@ -804,7 +842,7 @@ fn check_set_token_set(change: &Map, errors: &mut Vec<String>) {
 }
 
 fn check_token_set_attrs(value: &Value, label: &str, errors: &mut Vec<String>) {
-    let Some(token_set) = value.as_map() else {
+    let Some(token_set) = tagged_map(value) else {
         errors.push(format!("{label} is not a map"));
         return;
     };
@@ -837,11 +875,19 @@ fn check_set_token_theme(change: &Map, errors: &mut Vec<String>) {
 }
 
 fn check_token_theme_attrs(value: &Value, label: &str, errors: &mut Vec<String>) {
-    let Some(theme) = value.as_map() else {
+    let Some(theme) = tagged_map(value) else {
         errors.push(format!("{label} is not a map"));
         return;
     };
-    check_required_uuid(theme, "id", label, errors);
+    match theme.get_kw("id") {
+        Some(value) if value.as_uuid().is_some() => {}
+        Some(value)
+            if value
+                .as_str()
+                .is_some_and(|text| Uuid::parse_str(text).is_ok()) => {}
+        Some(_) => errors.push(format!("{label} :id is not a uuid")),
+        None => errors.push(format!("{label} has no :id")),
+    }
     check_required_string(theme, "name", label, errors);
     check_optional_string(theme, "group", label, errors);
     check_optional_string(theme, "description", label, errors);
@@ -5683,6 +5729,49 @@ mod tests {
                 "expected {expected:?} in {errors:?}"
             );
         }
+    }
+
+    #[test]
+    fn check_changes_reports_indexed_schema_errors() {
+        let good = Value::map([(kw("type"), kw("del-page")), (kw("id"), Value::Uuid(P2))]);
+        assert!(check_changes(std::slice::from_ref(&good)).is_ok());
+
+        let bad = Value::map([(kw("type"), kw("mov-page")), (kw("id"), Value::Uuid(P1))]);
+        let cause = check_changes(&[good, bad]).expect_err("malformed change");
+        let text = format!("{cause:?}");
+        assert!(
+            text.contains("change 1: mov-page has no :index"),
+            "unexpected hint: {text}"
+        );
+    }
+
+    #[test]
+    fn validate_change_unwraps_tagged_tokens_in_sets() {
+        let token = Value::tagged(
+            "penpot/token/v1",
+            Value::List(vec![Value::map([
+                (kw("id"), Value::Uuid(THREAD)),
+                (kw("name"), Value::str("color.primary")),
+                (kw("type"), kw("color")),
+                (kw("value"), Value::str("#3366ff")),
+            ])]),
+        );
+        let change = Value::map([
+            (kw("type"), kw("set-token-set")),
+            (kw("id"), Value::Uuid(P1)),
+            (
+                kw("attrs"),
+                Value::map([
+                    (kw("id"), Value::Uuid(P1)),
+                    (kw("name"), Value::str("Core")),
+                    (
+                        kw("tokens"),
+                        Value::map([(Value::str("color.primary"), token)]),
+                    ),
+                ]),
+            ),
+        ]);
+        assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
     }
 
     #[test]

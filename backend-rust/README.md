@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M319 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M320 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M320 已有：change schema 接入 `update-file`。`changes::check_changes`
+  汇总逐条错误并返回 `change N:` hint；pg 在 schema strict/soft flag 下
+  先校验再应用。token attrs 兼容 tagged 值。changes 77 条、rpc lib 405
+  条、pg 75 条通过。已知偏差：参考实现总是校验，当前仍由 flag 控制。
 - M319 已有：token change schema。`changes::validate_change` 覆盖
   set-tokens-lib、token/集合/主题的 set、tokens-status、两类集合路径移动、
   rename-token-set-group、base-font-size 与 tokens-source；检查 token 名、
