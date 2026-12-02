@@ -1230,6 +1230,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M355 已有：文件摘要读时迁移。`get-file-summary` 改走
+  `read_file_data_for_analytics`，与统计共用迁移、写回与指针解析；
+  文件读关系仍在。rpc files 新增 2 条并全量 168 条通过；fmt 与
+  clippy 通过。已知偏差：`redis-cache` 摘要缓存与
+  `get-team-shared-files` 迁移未接，未跑 live PG。
 - M354 已有：文件统计读时迁移。`get-file-stats` 改走
   `read_file_data_for_analytics`，旧文件先按链接库迁移并把结果写回
   `file`/`file_data`/`file_migration`，当前文件按 `pmap` 口径解析指针

@@ -2188,8 +2188,11 @@ fn get_file_summary(
         let Some(row) = store.file_bundle(file_id).await? else {
             return Err(not_found());
         };
+        // `get-file-summary` counts against `bfc/get-file` output, so an
+        // outdated file migrates first and persists the result.
         let data =
-            load_realized_file_data(store.as_ref(), blob_store.as_deref(), file_id, &row).await?;
+            read_file_data_for_analytics(store.as_ref(), blob_store.as_deref(), &row, file_id)
+                .await?;
         let mut summary = summary::calc_library_summary(&data).ok_or_else(corrupt_file_data)?;
         summary.insert(Value::kw("name"), Value::str(row.name));
         Ok(CommandResult::ok(Value::Map(summary)))

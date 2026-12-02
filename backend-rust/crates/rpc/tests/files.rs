@@ -3770,6 +3770,99 @@ async fn get_file_summary_answers_the_library_sample() {
 }
 
 #[tokio::test]
+async fn get_file_summary_migrates_an_outdated_file_on_read() {
+    let mut files = Files::editor();
+    let page = Uuid::from_u128(0x50a9e);
+    let component = Uuid::from_u128(0x50a9d);
+    let data = Value::map([
+        (Value::kw("version"), Value::Integer(10)),
+        (
+            Value::kw("components"),
+            Value::map([(
+                Value::Uuid(component),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(component)),
+                    (Value::kw("name"), Value::str("Alpha")),
+                    (Value::kw("main-instance-page"), Value::Uuid(page)),
+                    (
+                        Value::kw("main-instance-id"),
+                        Value::Uuid(Uuid::from_u128(0x50a9c)),
+                    ),
+                ]),
+            )]),
+        ),
+        (Value::kw("pages"), Value::vector([Value::Uuid(page)])),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("objects"), Value::map([])),
+                ]),
+            )]),
+        ),
+    ]);
+    let mut row = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
+    row.version = Some(10);
+    row.migrations = Vec::new();
+    files.bundle = Some(row);
+    let calls = files.calls.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-summary",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    let http_status = response.status();
+    let summary = body(response).await;
+    assert_eq!(http_status, StatusCode::OK, "{summary:?}");
+    let components = summary
+        .get_kw("components")
+        .and_then(Value::as_map)
+        .expect("components");
+    assert_eq!(components.get_kw("count").and_then(Value::as_i64), Some(1));
+    let calls = calls.lock().expect("calls");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let Call::PersistReadMigration {
+        file_id,
+        version,
+        migrations,
+        ..
+    } = &calls[0]
+    else {
+        panic!("expected a read-migration write, got {:?}", calls[0]);
+    };
+    assert_eq!(*file_id, FILE_A);
+    assert_eq!(*version, i32::try_from(FILE_VERSION).expect("version fits"));
+    assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+}
+
+#[tokio::test]
+async fn get_file_summary_does_not_persist_a_current_file() {
+    let files = summary_files();
+    let calls = files.calls.clone();
+    let router = app(files, Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/get-file-summary",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(calls.lock().expect("calls").is_empty());
+}
+
+#[tokio::test]
 async fn get_file_summary_requires_a_session_and_hides_a_foreign_file() {
     let mut files = Files::editor();
     let router = app(files.clone(), Projects::same_team());

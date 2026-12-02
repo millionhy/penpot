@@ -2894,6 +2894,12 @@ M354 让 `get-file-stats` 对齐 `bfc/get-file`：抽出
 后再统计。rpc files 新增 2 条、全量 166 条通过；fmt 与 clippy 通过。
 已知偏差：storage 上传后回滚会留下待 GC 的孤儿对象，未跑 live PG。
 
+M355 让 `get-file-summary` 复用同一读路径：库摘要计算前旧文件先迁移
+并写回，当前文件按 `pmap` 口径解析指针；文件读关系保持不变。rpc files
+新增 2 条、全量 168 条通过；fmt 与 clippy 通过。已知偏差：
+`redis-cache` 摘要缓存与 `get-team-shared-files` 迁移未接，未跑 live
+PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
