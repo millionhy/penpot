@@ -2523,6 +2523,12 @@ M301 补 rlimit 内存后端回收：没有 Redis 时，`MemoryRateLimitBackend`
 扫描一次，丢弃已过期条目，未到期的窗口与仍在补令牌的桶保持原状。
 rlimit lib 19 条、rpc 全量 1090 条通过。
 
+M302 补 rlimit 桶补令牌时钟：`bucket.lua` 在每次放行时写 `timestamp`，
+即使这一轮没有攒够整令牌；Rust 只在整令牌入账时写，保留了分数余量，
+补令牌会比 Clojure 早。现在 `bucket_step` 在 `allowed` 分支更新 `last`，
+未放行时保持旧时间戳，让不足一个令牌的余量继续累积。rlimit lib 20 条、
+rpc 全量 1091 条通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -545,11 +545,14 @@ fn bucket_step(
     let gained = u64::try_from(gained).unwrap_or(u64::MAX);
     if gained > 0 {
         *tokens = tokens.saturating_add(gained).min(capacity);
-        *last = now;
     }
     let allowed = *tokens > 0;
     if allowed {
         *tokens -= 1;
+        // `bucket.lua` refreshes the timestamp on every allowed request, even
+        // when no whole token was gained, so the fractional remainder is
+        // dropped. Keeping the old timestamp would refill too early.
+        *last = now;
     }
     let remaining = *tokens;
     let refill_ms = interval_ms
@@ -1208,6 +1211,24 @@ mod tests {
         let later = now + Duration::from_secs(5);
         assert!(allowed(limiter.check_at("main", "x", "a", later).await));
         assert!(!allowed(limiter.check_at("main", "x", "a", later).await));
+    }
+
+    #[tokio::test]
+    async fn a_bucket_refreshes_its_refill_clock_on_each_allowed_request() {
+        // Capacity 2, one token per 10s.
+        let limiter = limiter("{:default [[:b :bucket \"2/1/10s\"]]}");
+        assert!(allowed(limiter.check_at("main", "x", "a", epoch(0)).await));
+        assert!(allowed(
+            limiter.check_at("main", "x", "a", epoch(1_000)).await
+        ));
+        // The second request moved the clock to t=1s, so t=10s is only 9s of
+        // refill; `bucket.lua` keeps that timestamp and still blocks.
+        assert!(!allowed(
+            limiter.check_at("main", "x", "a", epoch(10_000)).await
+        ));
+        assert!(allowed(
+            limiter.check_at("main", "x", "a", epoch(11_000)).await
+        ));
     }
 
     #[tokio::test]

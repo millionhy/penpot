@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M302 已有：rlimit 桶补令牌时钟。`bucket.lua` 在每次放行时都刷新
+  `timestamp`，即使没有攒够整令牌；`bucket_step` 改为在 `allowed` 分支
+  更新 `last`，未放行时保留旧时间戳，补令牌不再提前。rlimit lib 20 条、
+  rpc 全量 1091 条通过。
 - M301 已有：rlimit 内存后端回收。每条计数带 `expires_at_ms`：fixed
   window 取窗口结束，bucket 取补满到 `capacity` 的时刻；按注入时钟每
   60 秒扫描，丢弃过期条目，未到期的计数保持原状。rlimit lib 19 条、
