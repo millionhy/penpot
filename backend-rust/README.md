@@ -1013,6 +1013,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `file_schema` 18 条、rpc 全量 331 条、fmt 与 clippy 通过。
   已知偏差：`grids`/`exports`/`interactions`、布局属性与
   `applied-tokens` 未校验。
+- M236 已有：网格/导出/交互 schema。`check_grid` 校验三种网格、
+  display、颜色参数与 size 下限；`check_export` 校验类型、正数倍率
+  与后缀；`check_interaction` 校验 action/event 枚举、目标 UUID、
+  overlay 位置与动画；`check_background_blur` 校验固定类型与非负值；
+  `check_applied_tokens` 校验 keyword 键与 token 名称；组件/滚动布尔位、
+  `grow-type` 与 `proportion` 补类型校验。`file_schema` 21 条、rpc 全量
+  334 条、fmt 与 clippy 通过。已知偏差：`layout-*` 属性未校验，
+  interaction 未按 action-type 做闭集检查。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

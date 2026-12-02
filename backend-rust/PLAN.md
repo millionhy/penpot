@@ -2139,6 +2139,15 @@ M235 补填充/描边/阴影 schema：`check_fill`/`check_stroke` 校验闭集
 18 条、rpc 全量 331 条、fmt 与 clippy 通过。已知偏差：
 `grids`/`exports`/`interactions`、布局属性与 `applied-tokens` 未校验。
 
+M236 补网格/导出/交互 schema：`check_grid` 校验三种网格、display、
+颜色参数与 size 下限；`check_export` 校验类型、正数倍率与后缀；
+`check_interaction` 校验 action/event 枚举、目标 UUID、overlay 位置与
+动画；`check_background_blur` 校验固定类型与非负值；
+`check_applied_tokens` 校验 keyword 键与 token 名称；组件/滚动布尔位、
+`grow-type` 与 `proportion` 补类型校验。`file_schema` 21 条、rpc 全量
+334 条、fmt 与 clippy 通过。已知偏差：`layout-*` 布局属性未校验，
+interaction 未按 action-type 做闭集检查。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

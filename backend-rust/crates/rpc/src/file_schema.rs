@@ -215,6 +215,7 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
             None => errors.push(format!("shape {id} :points is not a collection")),
         }
     }
+    check_shape_generic(id, shape, errors);
     check_shape_scalars(id, shape, errors);
     check_shape_specific(id, shape, errors);
 }
@@ -672,6 +673,315 @@ fn check_one_kind(label: &str, map: &transit::Map, keys: &[&str], errors: &mut V
         let names: Vec<String> = keys.iter().map(|key| format!(":{key}")).collect();
         errors.push(format!("{label} needs exactly one of {}", names.join("/")));
     }
+}
+
+const GRID_TYPES: [&str; 3] = ["column", "row", "square"];
+const GRID_ALIGNMENTS: [&str; 4] = ["stretch", "left", "center", "right"];
+const EXPORT_TYPES: [&str; 5] = ["png", "jpeg", "webp", "svg", "pdf"];
+const EVENT_TYPES: [&str; 6] = [
+    "click",
+    "mouse-press",
+    "mouse-over",
+    "mouse-enter",
+    "mouse-leave",
+    "after-delay",
+];
+const ACTION_TYPES: [&str; 6] = [
+    "navigate",
+    "open-overlay",
+    "toggle-overlay",
+    "close-overlay",
+    "prev-screen",
+    "open-url",
+];
+const OVERLAY_POSITIONS: [&str; 8] = [
+    "manual",
+    "center",
+    "top-left",
+    "top-right",
+    "top-center",
+    "bottom-left",
+    "bottom-right",
+    "bottom-center",
+];
+const ANIMATION_TYPES: [&str; 3] = ["dissolve", "slide", "push"];
+const EASING_TYPES: [&str; 5] = ["linear", "ease", "ease-in", "ease-out", "ease-in-out"];
+const DIRECTION_TYPES: [&str; 4] = ["right", "left", "up", "down"];
+const WAY_TYPES: [&str; 2] = ["in", "out"];
+const GROW_TYPES: [&str; 3] = ["auto-width", "auto-height", "fixed"];
+
+/// The remaining generic shape attrs: booleans, grids, exports,
+/// interactions, background blur and applied tokens.
+fn check_shape_generic(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    let label = format!("shape {id}");
+    for key in [
+        "component-root",
+        "main-instance",
+        "remote-synced",
+        "collapsed",
+        "fixed-scroll",
+    ] {
+        check_bool(&label, shape, key, errors);
+    }
+    check_number(&label, shape, "proportion", errors);
+    check_one_of(&label, shape, "grow-type", &GROW_TYPES, errors);
+    check_item_list(&label, shape, "grids", Item::Grid, errors);
+    check_item_list(&label, shape, "exports", Item::Export, errors);
+    check_item_list(&label, shape, "interactions", Item::Interaction, errors);
+    if let Some(blur) = shape.get_kw("background-blur") {
+        check_background_blur(&format!("{label} :background-blur"), blur, errors);
+    }
+    if let Some(tokens) = shape.get_kw("applied-tokens") {
+        check_applied_tokens(&format!("{label} :applied-tokens"), tokens, errors);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Item {
+    Grid,
+    Export,
+    Interaction,
+}
+
+fn check_item_list(
+    label: &str,
+    shape: &transit::Map,
+    key: &str,
+    item: Item,
+    errors: &mut Vec<String>,
+) {
+    let Some(values) = shape.get_kw(key) else {
+        return;
+    };
+    let Some(items) = values.items() else {
+        errors.push(format!("{label} :{key} is not a collection"));
+        return;
+    };
+    for (index, value) in items.iter().enumerate() {
+        let label = format!("{label} :{key}[{index}]");
+        match item {
+            Item::Grid => check_grid(&label, value, errors),
+            Item::Export => check_export(&label, value, errors),
+            Item::Interaction => check_interaction(&label, value, errors),
+        }
+    }
+}
+
+/// `schema:grid`: a display flag plus column/row/square params.
+fn check_grid(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(grid) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_one_of(label, grid, "type", &GRID_TYPES, errors);
+    check_bool(label, grid, "display", errors);
+    let Some(params) = grid.get_kw("params").and_then(Value::as_map) else {
+        errors.push(format!("{label} has no map :params"));
+        return;
+    };
+    let params_label = format!("{label} :params");
+    match params.get_kw("color") {
+        Some(color) => check_grid_color(&format!("{params_label} :color"), color, errors),
+        None => errors.push(format!("{params_label} has no :color")),
+    }
+    let square = grid.get_kw("type").and_then(Value::as_keyword) == Some("square");
+    if square {
+        check_min(&params_label, params, "size", 0.01, errors);
+        return;
+    }
+    check_one_of(&params_label, params, "type", &GRID_ALIGNMENTS, errors);
+    check_min(&params_label, params, "size", 1.0, errors);
+    for key in ["margin", "item-length", "gutter"] {
+        check_optional_number(&params_label, params, key, errors);
+    }
+}
+
+fn check_grid_color(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(color) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_hex(label, color, "color", errors);
+    check_number(label, color, "opacity", errors);
+    if color.get_kw("color").is_none() {
+        errors.push(format!("{label} has no :color"));
+    }
+    if color.get_kw("opacity").is_none() {
+        errors.push(format!("{label} has no :opacity"));
+    }
+}
+
+/// `schema:export`: type, positive scale and suffix.
+fn check_export(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(export) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_closed(label, export, &["type", "scale", "suffix"], errors);
+    check_one_of(label, export, "type", &EXPORT_TYPES, errors);
+    match export.get_kw("scale") {
+        Some(scale) if positive_number(scale) => {}
+        Some(_) => errors.push(format!("{label} :scale is not a positive number")),
+        None => errors.push(format!("{label} has no :scale")),
+    }
+    if export.get_kw("suffix").and_then(Value::as_str).is_none() {
+        errors.push(format!("{label} has no string :suffix"));
+    }
+}
+
+/// `schema:interaction`: generic attrs, action/event enums and an
+/// optional animation.
+fn check_interaction(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(interaction) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_one_of(label, interaction, "action-type", &ACTION_TYPES, errors);
+    check_one_of(label, interaction, "event-type", &EVENT_TYPES, errors);
+    check_uuid(label, interaction, "destination", errors);
+    check_uuid(label, interaction, "position-relative-to", errors);
+    check_one_of(
+        label,
+        interaction,
+        "overlay-pos-type",
+        &OVERLAY_POSITIONS,
+        errors,
+    );
+    if let Some(position) = interaction.get_kw("overlay-position") {
+        let Some(position) = position.as_map() else {
+            errors.push(format!("{label} :overlay-position is not a map"));
+            return;
+        };
+        for key in ["x", "y"] {
+            check_number(&format!("{label} :overlay-position"), position, key, errors);
+        }
+    }
+    for key in [
+        "preserve-scroll",
+        "close-click-outside",
+        "background-overlay",
+    ] {
+        check_bool(label, interaction, key, errors);
+    }
+    if let Some(url) = interaction.get_kw("url") {
+        if url.as_str().is_none() {
+            errors.push(format!("{label} :url is not a string"));
+        }
+    }
+    if let Some(animation) = interaction.get_kw("animation") {
+        check_animation(&format!("{label} :animation"), animation, errors);
+    }
+}
+
+fn check_animation(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(animation) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_one_of(label, animation, "animation-type", &ANIMATION_TYPES, errors);
+    check_one_of(label, animation, "easing", &EASING_TYPES, errors);
+    check_one_of(label, animation, "way", &WAY_TYPES, errors);
+    check_one_of(label, animation, "direction", &DIRECTION_TYPES, errors);
+    match animation.get_kw("duration") {
+        Some(value) if value.as_i64().is_some() => {}
+        Some(_) => errors.push(format!("{label} :duration is not an integer")),
+        None => errors.push(format!("{label} has no :duration")),
+    }
+    check_bool(label, animation, "offset-effect", errors);
+}
+
+/// `schema:background-blur`: a fixed type with a non-negative value.
+fn check_background_blur(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(blur) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    check_closed(label, blur, &["id", "type", "value", "hidden"], errors);
+    match blur.get_kw("id").and_then(Value::as_uuid) {
+        Some(_) => {}
+        None => errors.push(format!("{label} has no uuid :id")),
+    }
+    check_one_of(label, blur, "type", &["background-blur"], errors);
+    check_non_negative(label, blur, "value", errors);
+    check_bool(label, blur, "hidden", errors);
+}
+
+/// `schema:applied-tokens`: keyword keys with token names or nil.
+fn check_applied_tokens(label: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(tokens) = value.as_map() else {
+        errors.push(format!("{label} is not a map"));
+        return;
+    };
+    for (key, token) in tokens.iter() {
+        let Some(name) = key.as_keyword() else {
+            errors.push(format!("{label} has a non-keyword key"));
+            continue;
+        };
+        if token.is_nil() {
+            continue;
+        }
+        match token.as_str() {
+            Some(token_name) if valid_token_name(token_name) => {}
+            Some(token_name) => errors.push(format!(
+                "{label} :{name} has invalid token name {token_name}"
+            )),
+            None => errors.push(format!("{label} :{name} is not a string")),
+        }
+    }
+}
+
+fn check_optional_number(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.is_nil() => {}
+        Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+        Some(_) => errors.push(format!("{label} :{key} is not a number")),
+        None => {}
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn check_min(label: &str, map: &transit::Map, key: &str, min: f64, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(value) if value.is_nil() => {}
+        Some(value) => {
+            let number = match value {
+                Value::Integer(number) => Some(*number as f64),
+                other => other.as_f64(),
+            };
+            if number.is_none_or(|number| number < min) {
+                errors.push(format!("{label} :{key} is below {min}"));
+            }
+        }
+        None => {}
+    }
+}
+
+fn positive_number(value: &Value) -> bool {
+    match value {
+        Value::Integer(number) => *number > 0,
+        other => other.as_f64().is_some_and(|number| number > 0.0),
+    }
+}
+
+fn valid_token_name(name: &str) -> bool {
+    let mut segments = name.split('.');
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    if !first
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric() || first == '_' || first == '-')
+    {
+        return false;
+    }
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|char| char.is_ascii_alphanumeric() || matches!(char, '_' | '-' | '$'))
+    };
+    valid_segment(first) && segments.all(valid_segment)
 }
 
 fn hex_color(value: &str) -> bool {
@@ -1736,6 +2046,180 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains(":image has no string :mtype")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn grids_exports_and_interactions_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (
+                Value::kw("grids"),
+                Value::vector([Value::map([
+                    (Value::kw("type"), Value::kw("square")),
+                    (Value::kw("display"), Value::Bool(true)),
+                    (
+                        Value::kw("params"),
+                        Value::map([
+                            (Value::kw("size"), Value::Double(0.001)),
+                            (
+                                Value::kw("color"),
+                                Value::map([
+                                    (Value::kw("color"), Value::str("red")),
+                                    (Value::kw("opacity"), Value::Double(0.4)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])]),
+            ),
+            (
+                Value::kw("exports"),
+                Value::vector([Value::map([
+                    (Value::kw("type"), Value::kw("svg")),
+                    (Value::kw("scale"), Value::Integer(0)),
+                    (Value::kw("suffix"), Value::Integer(3)),
+                ])]),
+            ),
+            (
+                Value::kw("interactions"),
+                Value::vector([Value::map([
+                    (Value::kw("action-type"), Value::str("navigate")),
+                    (Value::kw("event-type"), Value::kw("click")),
+                    (Value::kw("destination"), Value::str("nope")),
+                    (
+                        Value::kw("animation"),
+                        Value::map([
+                            (Value::kw("animation-type"), Value::kw("slide")),
+                            (Value::kw("duration"), Value::Double(1.5)),
+                            (Value::kw("easing"), Value::kw("warp")),
+                        ]),
+                    ),
+                ])]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":size is below 0.01")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":params :color :color is not a hex color")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":exports[0] :scale is not a positive number")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":interactions[0] :destination is not a uuid")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":animation :easing has unknown value :warp")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":animation :duration is not an integer")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn background_blur_and_applied_tokens_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (
+                Value::kw("background-blur"),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(Uuid::from_u128(20))),
+                    (Value::kw("type"), Value::kw("blur")),
+                    (Value::kw("value"), Value::Integer(-1)),
+                    (Value::kw("hidden"), Value::str("no")),
+                ]),
+            ),
+            (
+                Value::kw("applied-tokens"),
+                Value::map([
+                    (Value::kw("fill"), Value::str("color..red")),
+                    (Value::kw("stroke-color"), Value::Integer(3)),
+                ]),
+            ),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":background-blur :type has unknown value :blur")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":background-blur :value is not a non-negative")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":applied-tokens :fill has invalid token name")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":applied-tokens :stroke-color is not a string")),
+            "{dump}"
+        );
+    }
+
+    #[test]
+    fn generic_shape_flags_are_checked() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("component-root"), Value::str("yes")),
+            (Value::kw("grow-type"), Value::kw("grow")),
+            (Value::kw("proportion"), Value::str("half")),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":component-root is not a boolean")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":grow-type has unknown value :grow")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(":proportion is not a number")),
             "{dump}"
         );
     }
