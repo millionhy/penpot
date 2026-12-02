@@ -540,6 +540,19 @@ async fn build_data(
             );
         }
     }
+    if input.validation.schema_strict || input.validation.schema_soft {
+        let errors = rpc::file_schema::validate_file_data(&data);
+        if !errors.is_empty() {
+            if input.validation.schema_strict {
+                return Err(rpc::file_schema::schema_invalid(input.file_id, errors));
+            }
+            tracing::error!(
+                file_id = %input.file_id,
+                errors = errors.len(),
+                "update-file schema validation failed"
+            );
+        }
+    }
     Ok(BuiltData {
         snapshot,
         updated: data,

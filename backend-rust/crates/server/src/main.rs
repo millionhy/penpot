@@ -1063,6 +1063,10 @@ fn register_update_file_commands(
             config.flags().contains("file-validation"),
             config.flags().contains("soft-file-validation"),
         )
+        .with_file_schema_validation(
+            config.flags().contains("file-schema-validation"),
+            config.flags().contains("soft-file-schema-validation"),
+        )
         .with_notifier(notifier);
     if config.flags().contains("audit-log") {
         commands = commands.with_audit(Arc::new(PgAuditStore::new(database.clone())));

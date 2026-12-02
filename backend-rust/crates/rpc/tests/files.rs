@@ -1784,7 +1784,7 @@ fn app_full(
         updates,
         None,
         None,
-        (false, false),
+        (false, false, false, false),
     )
 }
 
@@ -1802,7 +1802,7 @@ fn app_full_with_audit(
     updates: Updates,
     audit: Option<Arc<dyn AuditStore>>,
     webhooks: Option<Arc<dyn WebhookEvents>>,
-    validation: (bool, bool),
+    validation: (bool, bool, bool, bool),
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -1860,6 +1860,7 @@ fn app_full_with_audit(
     let mut update_commands = UpdateFileCommands::new(file_store.clone(), Arc::new(updates))
         .with_enabled_features(enabled_features.clone())
         .with_file_validation(validation.0, validation.1)
+        .with_file_schema_validation(validation.2, validation.3)
         .with_notifier(Arc::clone(&notifier))
         .with_clock(Arc::new(|| NOW));
     if let Some(audit) = audit {
@@ -4081,7 +4082,7 @@ fn app_with_update_audit(
         updates,
         Some(audit),
         None,
-        (false, false),
+        (false, false, false, false),
     )
 }
 
@@ -4104,11 +4105,15 @@ fn app_with_update_webhooks(
         updates,
         None,
         Some(webhooks),
-        (false, false),
+        (false, false, false, false),
     )
 }
 
-fn app_with_update_validation(files: Files, updates: Updates, strict: bool, soft: bool) -> Router {
+fn app_with_update_validation(
+    files: Files,
+    updates: Updates,
+    validation: ValidationMode,
+) -> Router {
     app_full_with_audit(
         files,
         Projects::same_team(),
@@ -4122,7 +4127,12 @@ fn app_with_update_validation(files: Files, updates: Updates, strict: bool, soft
         updates,
         None,
         None,
-        (strict, soft),
+        (
+            validation.strict,
+            validation.soft,
+            validation.schema_strict,
+            validation.schema_soft,
+        ),
     )
 }
 
@@ -4313,7 +4323,16 @@ async fn update_file_rejects_a_newer_file_version() {
 async fn update_file_forwards_the_validation_flags() {
     let files = unshared_bundle();
     let updates = Updates::default();
-    let router = app_with_update_validation(files, updates.clone(), true, false);
+    let router = app_with_update_validation(
+        files,
+        updates.clone(),
+        ValidationMode {
+            strict: true,
+            soft: false,
+            schema_strict: false,
+            schema_soft: false,
+        },
+    );
     let cookie = login_cookie(&router).await;
     let response = send(
         &router,
@@ -4330,6 +4349,44 @@ async fn update_file_forwards_the_validation_flags() {
         ValidationMode {
             strict: true,
             soft: false,
+            schema_strict: false,
+            schema_soft: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn update_file_forwards_the_schema_validation_flags() {
+    let files = unshared_bundle();
+    let updates = Updates::default();
+    let router = app_with_update_validation(
+        files,
+        updates.clone(),
+        ValidationMode {
+            strict: false,
+            soft: false,
+            schema_strict: true,
+            schema_soft: true,
+        },
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-file",
+            Some(&cookie),
+            update_params(7, 3, Value::vector([change("mod-obj")])),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        updates.calls()[0].validation,
+        ValidationMode {
+            strict: false,
+            soft: false,
+            schema_strict: true,
+            schema_soft: true,
         }
     );
 }
@@ -4338,7 +4395,16 @@ async fn update_file_forwards_the_validation_flags() {
 async fn update_file_skip_validate_keeps_only_the_soft_pass() {
     let files = unshared_bundle();
     let updates = Updates::default();
-    let router = app_with_update_validation(files, updates.clone(), true, true);
+    let router = app_with_update_validation(
+        files,
+        updates.clone(),
+        ValidationMode {
+            strict: true,
+            soft: true,
+            schema_strict: false,
+            schema_soft: false,
+        },
+    );
     let cookie = login_cookie(&router).await;
     let params = Value::map([
         (Value::kw("id"), Value::Uuid(FILE_A)),
@@ -4359,6 +4425,8 @@ async fn update_file_skip_validate_keeps_only_the_soft_pass() {
         ValidationMode {
             strict: false,
             soft: true,
+            schema_strict: false,
+            schema_soft: false,
         }
     );
 }

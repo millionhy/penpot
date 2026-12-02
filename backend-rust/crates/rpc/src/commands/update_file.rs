@@ -67,6 +67,10 @@ const FILE_CHANGE_TYPES: [&str; 5] = [
 ];
 
 /// Registers `update-file`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one bool per reference flag, kept separate for clarity"
+)]
 pub struct UpdateFileCommands {
     pub store: Arc<dyn FileStore>,
     pub updates: Arc<dyn FileUpdateStore>,
@@ -77,6 +81,8 @@ pub struct UpdateFileCommands {
     clock: Clock,
     file_validation: bool,
     soft_file_validation: bool,
+    file_schema_validation: bool,
+    soft_file_schema_validation: bool,
 }
 
 impl UpdateFileCommands {
@@ -92,6 +98,8 @@ impl UpdateFileCommands {
             clock: Arc::new(system_now_ms),
             file_validation: false,
             soft_file_validation: false,
+            file_schema_validation: false,
+            soft_file_schema_validation: false,
         }
     }
 
@@ -137,6 +145,13 @@ impl UpdateFileCommands {
         self
     }
 
+    #[must_use]
+    pub fn with_file_schema_validation(mut self, strict: bool, soft: bool) -> Self {
+        self.file_schema_validation = strict;
+        self.soft_file_schema_validation = soft;
+        self
+    }
+
     pub fn register(&self, registry: &mut Registry) {
         let store = Arc::clone(&self.store);
         let updates = Arc::clone(&self.updates);
@@ -147,6 +162,8 @@ impl UpdateFileCommands {
         let clock = Arc::clone(&self.clock);
         let file_validation = self.file_validation;
         let soft_file_validation = self.soft_file_validation;
+        let file_schema_validation = self.file_schema_validation;
+        let soft_file_schema_validation = self.soft_file_schema_validation;
         registry.register(
             Command::new("update-file", move |ctx| {
                 update_file(
@@ -159,6 +176,8 @@ impl UpdateFileCommands {
                     Arc::clone(&clock),
                     file_validation,
                     soft_file_validation,
+                    file_schema_validation,
+                    soft_file_schema_validation,
                     ctx,
                 )
             })
@@ -184,6 +203,10 @@ impl UpdateFileCommands {
     clippy::too_many_lines,
     reason = "one command validates, writes, notifies and records the event"
 )]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "one bool per reference flag, kept separate for clarity"
+)]
 fn update_file(
     store: Arc<dyn FileStore>,
     updates: Arc<dyn FileUpdateStore>,
@@ -194,6 +217,8 @@ fn update_file(
     clock: Clock,
     file_validation: bool,
     soft_file_validation: bool,
+    file_schema_validation: bool,
+    soft_file_schema_validation: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -259,6 +284,8 @@ fn update_file(
         let validation = ValidationMode {
             strict: file_validation && !skip_validate,
             soft: soft_file_validation,
+            schema_strict: file_schema_validation && !skip_validate,
+            schema_soft: soft_file_schema_validation,
         };
         let features = file_features(&enabled, &file.features);
         let team_features = team_feature_update(&features, &file.team_features);

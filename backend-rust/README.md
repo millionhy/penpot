@@ -932,6 +932,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `db`/`legacy-db`。`file_migrations` 108 条、pg 库 67 条、fmt 与
   clippy 通过。已知偏差：根图形几何重建仍只在迁移 `0003`；
   `storage` 后端不写回。
+- M223 已有：文件 schema 校验。`rpc::file_schema::validate_file_data`
+  检查 `pages`/`pages-index`/`components` 的容器形态、UUID 键与 `:id`
+  一致、页面 `:objects`、图形 `:id`/`:parent-id`/`:frame-id` 与几何
+  字段类型；`update-file` 按 `file-schema-validation` 与
+  `soft-file-schema-validation` 启用，`skip-validate` 跳过严格模式；
+  `file-gc` 在 `clean-file` 后硬校验，失败回滚该文件。`file_schema`
+  5 条、rpc `files` 151 条、pg 库 67 条、fmt 与 clippy 通过。已知偏差：
+  完整 malli `schema:data` 未移植，只覆盖核心结构不变量。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

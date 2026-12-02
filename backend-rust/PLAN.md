@@ -2042,6 +2042,14 @@ realize 后调用，变化时与 realize/组件清理结果一起写回
 `db`/`legacy-db`。`file_migrations` 108 条、pg 库 67 条、fmt 与
 clippy 通过。已知偏差：根图形几何重建仍只在迁移 `0003`；`storage`
 后端不写回。
+M223 补文件 schema 校验：`rpc::file_schema::validate_file_data` 检查
+`pages`/`pages-index`/`components` 的容器形态、UUID 键与 `:id` 一致、
+页面 `:objects`、图形 `:id`/`:parent-id`/`:frame-id` 与几何字段类型；
+`update-file` 按 `file-schema-validation` 与
+`soft-file-schema-validation` 启用，`skip-validate` 跳过严格模式；
+`file-gc` 在 `clean-file` 后硬校验，失败回滚该文件。`file_schema`
+5 条、rpc `files` 151 条、pg 库 67 条、fmt 与 clippy 通过。已知偏差：
+完整 malli `schema:data` 未移植，只覆盖核心结构不变量。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

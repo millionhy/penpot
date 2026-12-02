@@ -263,6 +263,7 @@ impl FileGcTasks for PgFileGc {
         let (mut data, realized) =
             realize_file_pointers(&mut tx, self.blobs.as_ref(), file_id, data).await?;
         let cleaned = rpc::file_migrations::clean_file_data(&mut data);
+        ensure_schema(&data)?;
 
         let pruned = backend != "storage"
             && prune_deleted_components(&mut tx, self.blobs.as_ref(), file_id, &mut data).await?;
@@ -421,6 +422,17 @@ async fn prune_deleted_components(
         return Ok(false);
     }
     Ok(remove_components(data, &unused))
+}
+
+fn ensure_schema(data: &Value) -> Result<(), ServiceError> {
+    let errors = rpc::file_schema::validate_file_data(data);
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(ServiceError::new(format!(
+        "file data is not valid: {}",
+        errors.join("; ")
+    )))
 }
 
 /// Encode and write the pruned data back to its original backend column.

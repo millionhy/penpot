@@ -66,12 +66,20 @@ pub struct FileUpdateInput {
 }
 
 /// What to do with the referential integrity pass of `update-file`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one bool per reference flag, kept separate for clarity"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ValidationMode {
     /// `file-validation`: reject the update on errors.
     pub strict: bool,
     /// `soft-file-validation`: log errors and keep the update.
     pub soft: bool,
+    /// `file-schema-validation`: reject on schema errors.
+    pub schema_strict: bool,
+    /// `soft-file-schema-validation`: log schema errors and keep the update.
+    pub schema_soft: bool,
 }
 
 /// One `file_change` row newer than the caller's revision.
