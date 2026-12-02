@@ -39,6 +39,7 @@ flate2.workspace = true
 http-body-util.workspace = true
 image.workspace = true
 tower.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

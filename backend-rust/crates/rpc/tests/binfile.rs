@@ -1153,6 +1153,141 @@ fn import_zip(feature: &str) -> Vec<u8> {
     stored_zip(&import_entries(feature, true))
 }
 
+// --- v1 binfile (M343) ------------------------------------------------------
+
+const V1_FILE: Uuid = Uuid::from_u128(90);
+const V1_PAGE: Uuid = Uuid::from_u128(91);
+const V1_MEDIA: Uuid = Uuid::from_u128(92);
+const V1_LIBRARY: Uuid = Uuid::from_u128(94);
+const V1_STORAGE: Uuid = Uuid::from_u128(95);
+const V1_THUMB_STORAGE: Uuid = Uuid::from_u128(96);
+
+fn v1_obj(value: &Value) -> Vec<u8> {
+    let bytes = fdata::encode_fressian(value).expect("fressian");
+    let mut out = vec![5_u8];
+    out.extend_from_slice(&i64::try_from(bytes.len()).expect("size").to_be_bytes());
+    out.extend_from_slice(&bytes);
+    out
+}
+
+fn v1_label(name: &str) -> Vec<u8> {
+    let mut out = vec![4_u8];
+    out.extend(v1_obj(&Value::kw(name)));
+    out
+}
+
+fn v1_uuid(id: Uuid) -> Vec<u8> {
+    let (high, low) = id.as_u64_pair();
+    let mut out = vec![3_u8];
+    out.extend_from_slice(&i64::from_be_bytes(high.to_be_bytes()).to_be_bytes());
+    out.extend_from_slice(&i64::from_be_bytes(low.to_be_bytes()).to_be_bytes());
+    out
+}
+
+fn v1_stream(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![2_u8];
+    out.extend_from_slice(&i64::try_from(bytes.len()).expect("size").to_be_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn v1_archive() -> Vec<u8> {
+    use std::io::Write;
+
+    let mut body = Vec::new();
+    body.extend(v1_label("v1/metadata"));
+    body.extend(v1_obj(&Value::map([
+        (Value::kw("version"), Value::map([])),
+        (Value::kw("files"), Value::vector([Value::Uuid(V1_FILE)])),
+    ])));
+    body.extend(v1_label("v1/files"));
+    body.extend(v1_obj(&Value::map([
+        (Value::kw("id"), Value::Uuid(V1_FILE)),
+        (Value::kw("name"), Value::str("Document")),
+        (Value::kw("revn"), Value::Integer(3)),
+        (Value::kw("vern"), Value::Integer(1)),
+        (
+            Value::kw("features"),
+            Value::Set([Value::str("design-tokens/v1")].into_iter().collect()),
+        ),
+        (Value::kw("is-shared"), Value::Bool(false)),
+        (
+            Value::kw("data"),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(V1_FILE)),
+                (Value::kw("pages"), Value::vector([Value::Uuid(V1_PAGE)])),
+                (
+                    Value::kw("pages-index"),
+                    Value::map([(
+                        Value::Uuid(V1_PAGE),
+                        Value::map([
+                            (Value::kw("id"), Value::Uuid(V1_PAGE)),
+                            (Value::kw("file-id"), Value::Uuid(V1_FILE)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        ),
+        (
+            Value::kw("thumbnails"),
+            Value::vector([Value::map([
+                (
+                    Value::kw("object-id"),
+                    Value::str(format!("{V1_FILE}/{V1_PAGE}/frame/full")),
+                ),
+                (Value::kw("tag"), Value::str("full")),
+                (Value::kw("media-id"), Value::Uuid(V1_THUMB_STORAGE)),
+            ])]),
+        ),
+    ])));
+    body.extend(v1_obj(&Value::vector([Value::map([
+        (Value::kw("id"), Value::Uuid(V1_MEDIA)),
+        (Value::kw("file-id"), Value::Uuid(V1_FILE)),
+        (Value::kw("media-id"), Value::Uuid(V1_STORAGE)),
+        (Value::kw("thumbnail-id"), Value::Uuid(V1_THUMB_STORAGE)),
+        (Value::kw("name"), Value::str("a.png")),
+        (Value::kw("width"), Value::Integer(4)),
+        (Value::kw("height"), Value::Integer(5)),
+        (Value::kw("mtype"), Value::str("image/png")),
+        (Value::kw("is-local"), Value::Bool(true)),
+    ])])));
+    body.extend(v1_label("v1/rels"));
+    body.extend(v1_obj(&Value::vector([Value::map([
+        (Value::kw("file-id"), Value::Uuid(V1_FILE)),
+        (Value::kw("library-file-id"), Value::Uuid(V1_LIBRARY)),
+    ])])));
+    body.extend(v1_label("v1/sobjects"));
+    body.extend(v1_obj(&Value::vector([
+        Value::Uuid(V1_STORAGE),
+        Value::Uuid(V1_THUMB_STORAGE),
+    ])));
+    for (id, kind, bytes) in [
+        (V1_STORAGE, "image/png", b"png".as_slice()),
+        (V1_THUMB_STORAGE, "image/jpeg", b"jpg".as_slice()),
+    ] {
+        body.extend(v1_uuid(id));
+        body.extend(v1_obj(&Value::map([
+            (Value::kw("id"), Value::Uuid(id)),
+            (
+                Value::kw("size"),
+                Value::Integer(i64::try_from(bytes.len()).expect("size")),
+            ),
+            (Value::kw("content-type"), Value::str(kind)),
+        ])));
+        body.extend(v1_stream(bytes));
+    }
+
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).expect("encoder");
+    encoder.write_all(&body).expect("write");
+    let compressed = encoder.finish().expect("finish");
+
+    let mut out = vec![1_u8];
+    out.extend_from_slice(&binfile::v1::MAGIC.to_be_bytes());
+    out.extend_from_slice(&1_i64.to_be_bytes());
+    out.extend_from_slice(&compressed);
+    out
+}
+
 fn library_import_zip() -> Vec<u8> {
     let json = |value: serde_json::Value| serde_json::to_vec(&value).expect("json");
     let mut entries = import_entries("design-tokens/v1", true);
@@ -1326,6 +1461,91 @@ async fn import_binfile_writes_a_v3_archive() {
 }
 
 #[tokio::test]
+async fn import_binfile_writes_a_v1_binfile() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let bytes = v1_archive();
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&bytes)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(
+        payload.contains("\"~:section\":\"~:metadata\""),
+        "{payload}"
+    );
+    assert!(
+        payload.contains("\"~:section\":\"~:storage-objects\""),
+        "{payload}"
+    );
+    assert!(payload.contains("\"~:section\":\"~:file\""), "{payload}");
+    assert!(payload.contains("event: end"), "{payload}");
+
+    let puts = harness.storage.puts.lock().expect("puts");
+    assert_eq!(puts.len(), 2);
+    assert_eq!(puts[0].0, b"png");
+    assert_eq!(puts[0].1, "image/png");
+    assert_eq!(puts[0].2, "file-media-object");
+    assert_eq!(puts[0].3, NOW);
+    assert_eq!(puts[1].0, b"jpg");
+    assert_eq!(puts[1].1, "image/jpeg");
+    assert_eq!(puts[1].2, "file-object-thumbnail");
+
+    let writes = harness.store.writes.lock().expect("writes");
+    assert_eq!(writes.len(), 1);
+    let (plan, profile_id, project_id, timestamp) = &writes[0];
+    assert_eq!(*profile_id, PROFILE);
+    assert_eq!(*project_id, PROJECT);
+    assert_eq!(*timestamp, NOW);
+    assert_eq!(plan.files.len(), 1);
+    let file = &plan.files[0];
+    assert_eq!(file.file.name, "Imported");
+    assert_eq!(file.file.revn, 3);
+    assert!(file.file.features.contains(&"design-tokens/v1".to_owned()));
+    assert_eq!(file.media.len(), 1);
+    assert_eq!(file.media[0].file_id, file.file.id);
+    assert_eq!(file.media[0].media_id, IMPORT_OBJECT);
+    assert_eq!(file.media[0].thumbnail_id, Some(IMPORT_OBJECT));
+    assert_eq!(file.thumbnails.len(), 1);
+    assert_eq!(file.thumbnails[0].media_id, IMPORT_OBJECT);
+    assert!(file.thumbnails[0]
+        .object_id
+        .starts_with(&format!("{}/", file.file.id)));
+    assert!(plan.relations.is_empty());
+
+    let data = file.file.data.as_map().expect("data");
+    assert_eq!(data.get_kw("id"), Some(&Value::Uuid(file.file.id)));
+    let page = data
+        .get_kw("pages-index")
+        .and_then(Value::as_map)
+        .and_then(|pages| pages.get(&Value::Uuid(V1_PAGE)))
+        .and_then(Value::as_map)
+        .expect("page");
+    assert_eq!(page.get_kw("file-id"), Some(&Value::Uuid(file.file.id)));
+}
+
+#[tokio::test]
+async fn import_binfile_rejects_a_corrupt_v1_binfile() {
+    let harness = import_app(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(b"penpot v1")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(
+        body.get_kw("code").and_then(Value::as_keyword),
+        Some("invalid-binfile-v1")
+    );
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+    assert!(harness.storage.puts.lock().expect("puts").is_empty());
+}
+
+#[tokio::test]
 async fn import_binfile_auto_links_a_single_candidate() {
     let harness = import_app(Some(EDIT), None, BTreeMap::new());
     harness
@@ -1471,7 +1691,7 @@ async fn import_binfile_rejects_unported_versions() {
     let harness = import_app(Some(EDIT), None, BTreeMap::new());
     let cookie = login_cookie(&harness.router).await;
     let zip = import_zip("design-tokens/v1");
-    for version in ["1", "2"] {
+    for version in ["2"] {
         let mut fields = import_fields();
         fields.push(("version", version.to_owned()));
         let response = send(
@@ -1775,7 +1995,30 @@ async fn clone_template_reports_an_unknown_template() {
 }
 
 #[tokio::test]
-async fn clone_template_rejects_a_v1_archive() {
+async fn clone_template_imports_a_v1_archive() {
+    let harness = clone_app(Some(EDIT), Some(v1_archive()));
+    let cookie = login_cookie(&harness.router).await;
+    let response = send(&harness.router, clone_request(&cookie, TEMPLATE)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains("event: end"), "{payload}");
+    assert_eq!(harness.storage.puts.lock().expect("puts").len(), 2);
+
+    let writes = harness.store.writes.lock().expect("writes");
+    assert_eq!(writes.len(), 1);
+    let plan = &writes[0].0;
+    assert_eq!(plan.files.len(), 1);
+    assert_eq!(plan.files[0].file.name, "Document");
+    let rows = harness.audit.rows.lock().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].props.get_kw("id"),
+        Some(&Value::Uuid(plan.files[0].file.id))
+    );
+}
+
+#[tokio::test]
+async fn clone_template_rejects_a_corrupt_v1_archive() {
     let harness = clone_app(Some(EDIT), Some(b"penpot v1".to_vec()));
     let cookie = login_cookie(&harness.router).await;
     let response = send(&harness.router, clone_request(&cookie, TEMPLATE)).await;
@@ -1783,7 +2026,7 @@ async fn clone_template_rejects_a_v1_archive() {
     let body = body(response).await;
     assert_eq!(
         body.get_kw("code").and_then(Value::as_keyword),
-        Some("unsupported-version")
+        Some("invalid-binfile-v1")
     );
     assert!(harness.store.writes.lock().expect("writes").is_empty());
     assert!(harness.audit.rows.lock().expect("rows").is_empty());

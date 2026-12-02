@@ -641,11 +641,14 @@ dependencies = [
  "base64 0.23.1",
  "blake2",
  "chrono",
+ "fdata",
  "flate2",
  "hex",
  "serde_json",
+ "thiserror",
  "transit",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
@@ -2776,6 +2779,7 @@ dependencies = [
  "transit",
  "url",
  "uuid",
+ "zstd",
 ]
 
 [[package]]

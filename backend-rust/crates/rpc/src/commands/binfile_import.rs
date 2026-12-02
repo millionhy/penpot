@@ -1,6 +1,6 @@
 //! `import-binfile`.
 //!
-//! The command reads a v3 archive from a multipart upload or a finished
+//! The command reads a v1 or v3 binfile from a multipart upload or a finished
 //! chunked-upload session, uploads every storage object, writes the rows in
 //! one store transaction and answers the progress stream.
 
@@ -41,8 +41,8 @@ pub trait BinfileImportStorage: Send + Sync {
 /// Registers `import-binfile`.
 ///
 /// The command reads the archive, uploads every storage object and writes the
-/// rows in the store's transaction. Only v3 ZIP archives are ported; v1 stays
-/// behind a controlled `unsupported-version` error.
+/// rows in the store's transaction. v1 and v3 are ported; v2 stays behind a
+/// controlled `unsupported-version` error.
 pub struct BinfileImportCommands {
     pub store: Arc<dyn BinfileImportStore>,
     pub projects: Arc<dyn ProjectStore>,
@@ -159,7 +159,8 @@ fn import_binfile(
             None if bytes.starts_with(b"PK\x03\x04") => 3,
             None => 1,
         };
-        let (write, plan, resolution) = run_import(
+        let name = ctx.param("name").and_then(Value::as_str);
+        let outcome = run_import(
             store.as_ref(),
             projects.as_ref(),
             storage.as_ref(),
@@ -170,21 +171,24 @@ fn import_binfile(
             profile_id,
             project_id,
             clock(),
+            name,
         )
         .await?;
 
-        Ok(CommandResult::sse(import_events(
-            &write,
-            &plan,
-            &resolution,
-        )))
+        Ok(CommandResult::sse(import_events(&outcome)))
     })
 }
 
-/// The archive pipeline both `import-binfile` and `clone-template` run:
-/// parse, check features, upload objects, merge team features and write the
-/// rows in one transaction. Returns the write plan, the parsed plan and the
-/// external library resolution so the caller can build its progress stream.
+/// What one import wrote, plus the parsed archive information the progress
+/// stream and the `end` event need.
+pub(crate) struct ImportOutcome {
+    pub write: binfile::ImportWritePlan,
+    /// `None` for v1, which has no manifest.
+    pub plan: Option<binfile::ImportPlan>,
+    pub resolution: binfile::Resolution,
+}
+
+/// The archive pipeline both `import-binfile` and `clone-template` run.
 #[allow(clippy::too_many_arguments, reason = "one pipeline with its stores")]
 pub(crate) async fn run_import(
     store: &dyn BinfileImportStore,
@@ -197,21 +201,58 @@ pub(crate) async fn run_import(
     profile_id: Uuid,
     project_id: Uuid,
     timestamp_ms: i64,
-) -> Result<
-    (
-        binfile::ImportWritePlan,
-        binfile::ImportPlan,
-        binfile::Resolution,
-    ),
-    Cause,
-> {
-    if version != 3 {
-        return Err(cause(
+    name: Option<&str>,
+) -> Result<ImportOutcome, Cause> {
+    match version {
+        1 => {
+            run_import_v1(
+                store,
+                projects,
+                storage,
+                limits,
+                enabled_features,
+                bytes,
+                profile_id,
+                project_id,
+                timestamp_ms,
+                name,
+            )
+            .await
+        }
+        3 => {
+            run_import_v3(
+                store,
+                projects,
+                storage,
+                limits,
+                enabled_features,
+                bytes,
+                profile_id,
+                project_id,
+                timestamp_ms,
+            )
+            .await
+        }
+        _ => Err(cause(
             "validation",
             "unsupported-version",
             Some(&format!("binfile v{version} is not ported yet")),
-        ));
+        )),
     }
+}
+
+#[allow(clippy::too_many_arguments, reason = "one pipeline with its stores")]
+async fn run_import_v3(
+    store: &dyn BinfileImportStore,
+    projects: &dyn ProjectStore,
+    storage: &dyn BinfileImportStorage,
+    limits: &binfile::ArchiveLimits,
+    enabled_features: &BTreeSet<String>,
+    bytes: &[u8],
+    profile_id: Uuid,
+    project_id: Uuid,
+    timestamp_ms: i64,
+) -> Result<ImportOutcome, Cause> {
     let Some(team_id) = projects.project_team(project_id).await? else {
         return Err(not_found());
     };
@@ -282,6 +323,87 @@ pub(crate) async fn run_import(
         binfile::plan_write(&entries, &plan, &file_ids, &object_ids, timestamp_ms, false)
             .map_err(|error| invalid_binfile(&error.to_string()))?;
     append_library_relations(&mut write, &plan, &file_ids, &decisions);
+    merge_file_features(store, team_id, enabled_features, &mut write).await?;
+    store
+        .write_import(&write, profile_id, project_id, timestamp_ms)
+        .await?;
+    Ok(ImportOutcome {
+        write,
+        plan: Some(plan),
+        resolution,
+    })
+}
+
+/// v1 pipeline: decode the binary stream, upload the embedded storage
+/// objects, then plan and write the rows in one transaction.
+#[allow(clippy::too_many_arguments, reason = "one pipeline with its stores")]
+async fn run_import_v1(
+    store: &dyn BinfileImportStore,
+    projects: &dyn ProjectStore,
+    storage: &dyn BinfileImportStorage,
+    limits: &binfile::ArchiveLimits,
+    enabled_features: &BTreeSet<String>,
+    bytes: &[u8],
+    profile_id: Uuid,
+    project_id: Uuid,
+    timestamp_ms: i64,
+    name: Option<&str>,
+) -> Result<ImportOutcome, Cause> {
+    let Some(team_id) = projects.project_team(project_id).await? else {
+        return Err(not_found());
+    };
+    let archive =
+        binfile::read_v1(bytes, limits).map_err(|error| invalid_v1(&error.to_string()))?;
+
+    let mut ids = binfile::V1WriteIds::default();
+    for file in &archive.files {
+        ids.files.insert(file.id, Uuid::new_v4());
+    }
+    let thumbnails = binfile::thumbnail_media_ids(&archive);
+    for object in &archive.objects {
+        let content_type = object
+            .metadata
+            .get_kw("content-type")
+            .and_then(Value::as_str)
+            .unwrap_or("application/octet-stream");
+        let bucket = if thumbnails.contains(&object.id) {
+            "file-object-thumbnail"
+        } else {
+            "file-media-object"
+        };
+        let id = storage
+            .put_import_object(object.content.clone(), content_type, bucket, timestamp_ms)
+            .await
+            .map_err(|error| {
+                cause(
+                    "internal",
+                    "binfile-storage-write-failed",
+                    Some(&format!("the storage object could not be written: {error}")),
+                )
+            })?;
+        ids.objects.insert(object.id, id);
+    }
+
+    let mut write = binfile::plan_v1_write(&archive, &ids, timestamp_ms, name)
+        .map_err(|error| invalid_v1(&error.to_string()))?;
+    merge_file_features(store, team_id, enabled_features, &mut write).await?;
+    store
+        .write_import(&write, profile_id, project_id, timestamp_ms)
+        .await?;
+    Ok(ImportOutcome {
+        write,
+        plan: None,
+        resolution: binfile::Resolution::default(),
+    })
+}
+
+/// Team features plus the file's own, minus frontend-only entries.
+async fn merge_file_features(
+    store: &dyn BinfileImportStore,
+    team_id: Uuid,
+    enabled_features: &BTreeSet<String>,
+    write: &mut binfile::ImportWritePlan,
+) -> Result<(), Cause> {
     let team_features = store.team_features(team_id).await?;
     let base_features = config::team_enabled_from(enabled_features, &team_features);
     for file in &mut write.files {
@@ -290,10 +412,7 @@ pub(crate) async fn run_import(
         features.retain(|feature| !FRONTEND_ONLY_FEATURES.contains(&feature.as_str()));
         file.file.features = features.into_iter().collect();
     }
-    store
-        .write_import(&write, profile_id, project_id, timestamp_ms)
-        .await?;
-    Ok((write, plan, resolution))
+    Ok(())
 }
 
 /// `compute-link-decisions`: a single slug match the caller can edit is
@@ -428,23 +547,24 @@ fn check_supported_features(plan: &binfile::ImportPlan) -> Result<(), Cause> {
     Ok(())
 }
 
-pub(crate) fn import_events(
-    write: &binfile::ImportWritePlan,
-    plan: &binfile::ImportPlan,
-    resolution: &binfile::Resolution,
-) -> Vec<SseEvent> {
+pub(crate) fn import_events(outcome: &ImportOutcome) -> Vec<SseEvent> {
+    let write = &outcome.write;
     let mut events = vec![
-        progress_section("manifest"),
+        progress_section(if outcome.plan.is_some() {
+            "manifest"
+        } else {
+            "metadata"
+        }),
         progress_section("storage-objects"),
     ];
-    for (file, planned) in write.files.iter().zip(&plan.files) {
+    for file in &write.files {
         for media in &file.media {
             events.push(SseEvent::new(
                 "progress",
                 Value::map([
                     (Value::kw("section"), Value::kw("media")),
                     (Value::kw("id"), Value::Uuid(media.id)),
-                    (Value::kw("file-id"), Value::Uuid(planned.id)),
+                    (Value::kw("file-id"), Value::Uuid(file.file.id)),
                 ]),
             ));
         }
@@ -453,7 +573,7 @@ pub(crate) fn import_events(
                 "progress",
                 Value::map([
                     (Value::kw("section"), Value::kw("thumbnail")),
-                    (Value::kw("file-id"), Value::Uuid(planned.id)),
+                    (Value::kw("file-id"), Value::Uuid(file.file.id)),
                     (
                         Value::kw("object-id"),
                         Value::str(thumbnail.object_id.clone()),
@@ -465,7 +585,7 @@ pub(crate) fn import_events(
             "progress",
             Value::map([
                 (Value::kw("section"), Value::kw("file")),
-                (Value::kw("file-id"), Value::Uuid(planned.id)),
+                (Value::kw("file-id"), Value::Uuid(file.file.id)),
             ]),
         ));
     }
@@ -485,7 +605,7 @@ pub(crate) fn import_events(
                         .collect(),
                 ),
             ),
-            (Value::kw("resolution"), resolution.to_value()),
+            (Value::kw("resolution"), outcome.resolution.to_value()),
         ]),
     ));
     events
@@ -500,6 +620,10 @@ fn progress_section(section: &str) -> SseEvent {
 
 fn invalid_binfile(hint: &str) -> Cause {
     cause("validation", "invalid-binfile-v3", Some(hint))
+}
+
+fn invalid_v1(hint: &str) -> Cause {
+    cause("validation", "invalid-binfile-v1", Some(hint))
 }
 
 fn system_now_ms() -> i64 {

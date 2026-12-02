@@ -22,6 +22,7 @@ pub mod rows;
 pub mod shape;
 pub mod stored;
 pub mod typed;
+pub mod v1;
 pub mod write;
 
 pub use archive::{
@@ -58,6 +59,10 @@ pub use resolution::{
 };
 pub use rows::{media_rows, thumbnail_rows, MediaRowPlan, ThumbnailRowPlan};
 pub use shape::{ShapeDoc, ROOT_SHAPE_ID};
-pub use stored::{stored_file, StoredFile, IGNORE_SYNC_WINDOW_MS};
+pub use stored::{process_file_data, stored_file, StoredFile, IGNORE_SYNC_WINDOW_MS};
 pub use typed::{svg_attrs_from_json, value_from_json, KEYWORD_VALUE_KEYS};
+pub use v1::{
+    plan_write as plan_v1_write, read as read_v1, thumbnail_media_ids, Archive as V1Archive,
+    Error as V1Error, WriteIds as V1WriteIds,
+};
 pub use write::{plan_write, FileWritePlan, ImportWritePlan};

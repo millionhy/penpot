@@ -171,7 +171,7 @@ fn clone_template(
             1
         };
         let timestamp_ms = clock();
-        let (write, plan, resolution) = run_import(
+        let outcome = run_import(
             store.as_ref(),
             projects.as_ref(),
             storage.as_ref(),
@@ -182,12 +182,14 @@ fn clone_template(
             profile_id,
             project_id,
             timestamp_ms,
+            None,
         )
         .await?;
 
         if let Some(audit) = audit {
             let now_ms = clock();
-            let rows = write
+            let rows = outcome
+                .write
                 .files
                 .iter()
                 .map(|file| {
@@ -206,11 +208,7 @@ fn clone_template(
             }
         }
 
-        Ok(CommandResult::sse(import_events(
-            &write,
-            &plan,
-            &resolution,
-        )))
+        Ok(CommandResult::sse(import_events(&outcome)))
     })
 }
 

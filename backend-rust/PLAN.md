@@ -2789,6 +2789,17 @@ rpc binfile 24 条、binfile 116 条、rpc lib 347 条、rpc files 161 条、
 pg lib 76 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG，
 link-later 只回 pending 候选，clone-template 忽略 resolution。
 
+M343 让 import-binfile 与 clone-template 接受 v1 binfile：新增
+crates/binfile/src/v1.rs，解析 17 字节头（mark/magic/version）后的
+zstd 流与 metadata/files/rels/sobjects 四个 label 段，对象走
+fdata::decode_fressian；plan_write 为新文件与 media 行分配新 UUID，
+stored.rs 抽出 process_file_data 供 v1/v3 共用。命令新增
+run_import_v1：按缩略图 media-id 选择桶上传对象，合并团队 features
+后写事务；v2 仍回 unsupported-version。binfile 122 条、rpc binfile
+27 条、rpc lib 347 条、pg lib 76 条通过；fmt 与 clippy 通过。已知
+偏差：v1 不跑文件迁移，缺存储对象时报 invalid-binfile-v1，未跑
+live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

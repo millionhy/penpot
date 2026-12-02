@@ -85,11 +85,34 @@ pub fn stored_file(
 /// file id, the decoded options and every reference remapped through
 /// `index`.
 fn stored_file_data(file: &ImportedFile, id: Uuid, index: &BTreeMap<Uuid, Uuid>) -> Value {
-    let Value::Map(mut map) = file_data(file) else {
+    let Value::Map(mut map) = process_file_data(file_data(file), id, index) else {
         unreachable!("file_data always returns a map")
     };
 
+    if let Some(options) = &file.document.options {
+        map.insert(Value::kw("options"), value_from_json(options));
+    }
+    if let Some(tokens_source) = file
+        .document
+        .tokens_source
+        .and_then(|source| index.get(&source).copied())
+    {
+        map.insert(Value::kw("tokens-source"), Value::Uuid(tokens_source));
+    }
+    Value::Map(map)
+}
+
+/// `process-file`'s data step, shared by the v3 and v1 importers: relink
+/// pages, components, media and colors, drop `:recent-colors` and nil slots,
+/// then write the new file id.
+#[must_use]
+pub fn process_file_data(data: Value, id: Uuid, index: &BTreeMap<Uuid, Uuid>) -> Value {
+    let Value::Map(mut map) = data else {
+        return data;
+    };
+
     relink_file_data(&mut map, index);
+    map.remove(&Value::kw("recent-colors"));
 
     let nil_keys: Vec<Value> = map
         .iter()
@@ -101,16 +124,6 @@ fn stored_file_data(file: &ImportedFile, id: Uuid, index: &BTreeMap<Uuid, Uuid>)
     }
 
     map.insert(Value::kw("id"), Value::Uuid(id));
-    if let Some(options) = &file.document.options {
-        map.insert(Value::kw("options"), value_from_json(options));
-    }
-    if let Some(tokens_source) = file
-        .document
-        .tokens_source
-        .and_then(|source| index.get(&source).copied())
-    {
-        map.insert(Value::kw("tokens-source"), Value::Uuid(tokens_source));
-    }
     Value::Map(map)
 }
 
