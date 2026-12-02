@@ -762,10 +762,6 @@ const IMAGE_KEYS: [&str; 7] = [
     "transform",
 ];
 
-const SHADOW_KEYS: [&str; 8] = [
-    "id", "style", "offset-x", "offset-y", "blur", "spread", "hidden", "color",
-];
-
 const STROKE_STYLES: [&str; 4] = ["solid", "dotted", "dashed", "mixed"];
 const STROKE_ALIGNMENTS: [&str; 3] = ["center", "inner", "outer"];
 const STROKE_CAPS: [&str; 7] = [
@@ -945,11 +941,15 @@ fn check_image(label: &str, value: &Value, errors: &mut Vec<String>) {
 
 /// `schema:shadow`: closed map with a style and a plain color.
 fn check_shadow(label: &str, shadow: &transit::Map, errors: &mut Vec<String>) {
-    check_closed(label, shadow, &SHADOW_KEYS, errors);
     if let Some(id) = shadow.get_kw("id") {
         if !id.is_nil() && id.as_uuid().is_none() {
             errors.push(format!("{label} :id is not a uuid"));
         }
+    }
+    for key in [
+        "style", "offset-x", "offset-y", "blur", "spread", "hidden", "color",
+    ] {
+        require_key(label, shadow, key, errors);
     }
     check_one_of(label, shadow, "style", &SHADOW_STYLES, errors);
     for key in ["offset-x", "offset-y", "spread"] {
@@ -1331,7 +1331,6 @@ fn check_export(label: &str, value: &Value, errors: &mut Vec<String>) {
         errors.push(format!("{label} is not a map"));
         return;
     };
-    check_closed(label, export, &["type", "scale", "suffix"], errors);
     check_one_of(label, export, "type", &EXPORT_TYPES, errors);
     match export.get_kw("scale") {
         Some(scale) if positive_number(scale) && safe_number(scale) => {}
@@ -1432,12 +1431,14 @@ fn check_background_blur(label: &str, value: &Value, errors: &mut Vec<String>) {
         errors.push(format!("{label} is not a map"));
         return;
     };
-    check_closed(label, blur, &["id", "type", "value", "hidden"], errors);
     match blur.get_kw("id").and_then(Value::as_uuid) {
         Some(_) => {}
         None => errors.push(format!("{label} has no uuid :id")),
     }
     check_one_of(label, blur, "type", &["background-blur"], errors);
+    for key in ["value", "hidden"] {
+        require_key(label, blur, key, errors);
+    }
     check_non_negative_safe(label, blur, "value", errors);
     check_bool(label, blur, "hidden", errors);
 }
@@ -3312,7 +3313,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains(":shadow[1] has unknown key :extra")),
+                .any(|error| error.contains(":shadow[1] has no :offset-x")),
             "{dump}"
         );
         assert!(

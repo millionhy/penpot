@@ -2323,6 +2323,12 @@ margin/gutter/item-length 允许 nil 但要求安全数值；export `:scale`
 使用的 `check_optional_number`。rpc lib 362 条通过，fmt 与 clippy
 通过。已知偏差：完整 malli `schema:data` 未逐项移植。
 
+M262 补 shadow/export/blur 口径：`check_shadow` 不再拒绝多余键，改为
+要求 style/offset-x/offset-y/blur/spread/hidden/color 全部存在；
+export 与 background-blur 同样取消多余键拒绝，后者补要求 value 与
+hidden。删除 `SHADOW_KEYS`。rpc lib 362 条通过，fmt 与 clippy 通过。
+已知偏差：完整 malli `schema:data` 未逐项移植。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
