@@ -1230,6 +1230,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M290 已有：rlimit 计数与路由。`rpc::rlimit::RateLimiter` 在进程内按
+  `<limit 名>:<主体>` 计数，window 满窗拒绝、bucket 按时间补令牌；主体
+  用 profile id，未登录回落到 `client-ip`。超限产生 `rate-limit` /
+  `request-blocked`，HTTP 429 带 `retry-after`。`AppState` 增加
+  `with_rate_limiter`，server 在 `rlimit` flag 下读 `rpc-rlimit-config`。
+  rpc lib 8 条 rlimit + router 1 条 429 用例；`cargo test -p rpc` 1067 条
+  通过。已知偏差：计数只在单进程，Redis Lua 后端与 soft 采样日志未移植。
 - M289 已有：rlimit 配置与查找。`crates/rpc/src/rlimit.rs` 解析
   `backend/resources/rlimit.edn` 的 `^{...}` 元数据、`;;` 注释、`#{}`
   命令集合与 `:default`，把 `[name strategy opts]` 转成 window/bucket

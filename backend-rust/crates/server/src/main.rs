@@ -85,6 +85,7 @@ use rpc::commands::viewer::{ViewerCommands, ViewerStore};
 use rpc::commands::webhooks::{HttpWebhookValidator, ProjectWebhookPermissions, WebhookCommands};
 use rpc::file_update::{AutoSnapshotPolicy, FileDataWriter};
 use rpc::quotes::{QuoteChecker, QuoteStore, QuoteTarget};
+use rpc::rlimit::RateLimiter;
 use rpc::{
     build_router, context_snapshot, AppState, AuthOptions, Command, CommandResult,
     ConcurrencyLimiter, Options, Registry, TokenResolver,
@@ -328,6 +329,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
             state = state.with_climiter(Arc::new(limiter));
         }
     }
+    if flags.contains("rlimit") {
+        if let Some(limiter) = load_rate_limiter(&config) {
+            state = state.with_rate_limiter(Arc::new(limiter));
+        }
+    }
     let audit_log = flags.contains("audit-log");
     let telemetry = flags.contains("telemetry");
     if audit_log || telemetry {
@@ -456,6 +462,27 @@ fn resolve_climit_path(path: &str) -> PathBuf {
         return nested;
     }
     direct
+}
+
+/// `app.rpc.rlimit`: load `rpc-rlimit-config` when `rlimit` is on.
+///
+/// Like `climit`, an unreadable file leaves the stage off and logs why.
+fn load_rate_limiter(config: &Config) -> Option<RateLimiter> {
+    let path = config
+        .str("rpc-rlimit-config")
+        .unwrap_or("resources/rlimit.edn");
+    let path = resolve_climit_path(path);
+    match RateLimiter::from_file(&path.to_string_lossy()) {
+        Ok(limiter) => {
+            println!("backend-rust: rpc rlimit enabled ({})", path.display());
+            Some(limiter)
+        }
+        Err(error) => {
+            eprintln!("backend-rust: rpc rlimit disabled: {error}");
+            tracing::warn!(%error, "rpc rlimit disabled");
+            None
+        }
+    }
 }
 
 fn register_invitation_commands(

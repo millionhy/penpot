@@ -11,7 +11,11 @@
 //! [`LimitTable`] and run in the router stage.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use errors::Cause;
+use transit::Value;
 
 /// One rate-limit strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +171,176 @@ impl LimitTable {
 enum Key {
     Default(String),
     Set(Vec<String>),
+}
+
+/// Outcome of one request against every limit of a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateCheck {
+    /// The request may run.
+    Allowed,
+    /// The request must wait `retry_after` before it may run.
+    Blocked { retry_after: Duration },
+}
+
+impl RateCheck {
+    /// Whether the request may run.
+    #[must_use]
+    pub fn is_allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+}
+
+/// `:rate-limit/:request-blocked`, hint `rate limit reached`.
+///
+/// The HTTP layer turns this into a 429 and copies `ttl` into `retry-after`.
+#[must_use]
+pub fn blocked_cause(retry_after: Duration) -> Cause {
+    let ttl = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
+    Cause::error(Value::map([
+        (Value::kw("type"), Value::kw("rate-limit")),
+        (Value::kw("code"), Value::kw("request-blocked")),
+        (Value::kw("hint"), Value::str("rate limit reached")),
+        (
+            Value::kw("ttl"),
+            Value::Integer(i64::try_from(ttl).unwrap_or(i64::MAX)),
+        ),
+    ]))
+}
+
+/// One counter per `(limit name, subject)` pair.
+enum Counter {
+    Window { start: Instant, count: u64 },
+    Bucket { tokens: u64, last: Instant },
+}
+
+/// In-process rate limiter.
+///
+/// The Clojure reference keeps the counters in Redis so several servers share
+/// them. This version keeps them in one process; the Lua backend is still
+/// missing, so a multi-server deployment would count each server apart.
+pub struct RateLimiter {
+    table: LimitTable,
+    states: Mutex<BTreeMap<String, Counter>>,
+}
+
+impl RateLimiter {
+    /// Wrap a parsed table.
+    #[must_use]
+    pub fn new(table: LimitTable) -> Self {
+        Self {
+            table,
+            states: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Read the table from `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O or parse error.
+    pub fn from_file(path: &str) -> Result<Self, String> {
+        Ok(Self::new(LimitTable::from_file(path)?))
+    }
+
+    /// The parsed table.
+    #[must_use]
+    pub fn table(&self) -> &LimitTable {
+        &self.table
+    }
+
+    /// Charge one request of `command` to `subject`.
+    #[must_use]
+    pub fn check(&self, command: &str, subject: &str) -> RateCheck {
+        self.check_at(command, subject, Instant::now())
+    }
+
+    /// `check` with an explicit clock, for tests.
+    #[must_use]
+    pub fn check_at(&self, command: &str, subject: &str, now: Instant) -> RateCheck {
+        let limits = self.table.limits_for(command);
+        if limits.is_empty() {
+            return RateCheck::Allowed;
+        }
+        let mut states = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for limit in limits {
+            let key = format!("{}:{subject}", limit.name());
+            let blocked = match limit {
+                LimitSpec::Window {
+                    permits, window, ..
+                } => {
+                    let state = states.entry(key).or_insert(Counter::Window {
+                        start: now,
+                        count: 0,
+                    });
+                    if !matches!(state, Counter::Window { .. }) {
+                        *state = Counter::Window {
+                            start: now,
+                            count: 0,
+                        };
+                    }
+                    let Counter::Window { start, count } = state else {
+                        unreachable!("just replaced")
+                    };
+                    let elapsed = now.saturating_duration_since(*start);
+                    if elapsed >= *window {
+                        *start = now;
+                        *count = 0;
+                    }
+                    if *count >= *permits {
+                        Some(window.saturating_sub(elapsed))
+                    } else {
+                        *count += 1;
+                        None
+                    }
+                }
+                LimitSpec::Bucket {
+                    capacity,
+                    rate,
+                    interval,
+                    ..
+                } => {
+                    let state = states.entry(key).or_insert(Counter::Bucket {
+                        tokens: *capacity,
+                        last: now,
+                    });
+                    if !matches!(state, Counter::Bucket { .. }) {
+                        *state = Counter::Bucket {
+                            tokens: *capacity,
+                            last: now,
+                        };
+                    }
+                    let Counter::Bucket { tokens, last } = state else {
+                        unreachable!("just replaced")
+                    };
+                    let interval_ms = u64::try_from(interval.as_millis())
+                        .unwrap_or(u64::MAX)
+                        .max(1);
+                    let elapsed_ms =
+                        u64::try_from(now.saturating_duration_since(*last).as_millis())
+                            .unwrap_or(u64::MAX);
+                    let gained = elapsed_ms.saturating_mul(*rate) / interval_ms;
+                    if gained > 0 {
+                        *tokens = tokens.saturating_add(gained).min(*capacity);
+                        *last = now;
+                    }
+                    if *tokens == 0 {
+                        let wait_ms = interval_ms.div_ceil(*rate);
+                        Some(Duration::from_millis(wait_ms))
+                    } else {
+                        *tokens -= 1;
+                        None
+                    }
+                }
+            };
+            if let Some(retry_after) = blocked {
+                return RateCheck::Blocked { retry_after };
+            }
+        }
+        RateCheck::Allowed
+    }
 }
 
 fn normalize_command(name: &str) -> String {
@@ -547,5 +721,70 @@ mod tests {
         assert!(LimitTable::parse("{:default []}").is_err());
         assert!(LimitTable::parse("{#{} [[:x :window \"10/m\"]]}").is_err());
         assert!(LimitTable::parse("{:default [[:x :window \"10/m\"]]} extra").is_err());
+    }
+
+    fn limiter(text: &str) -> RateLimiter {
+        RateLimiter::new(LimitTable::parse(text).expect("table"))
+    }
+
+    #[test]
+    fn a_window_allows_its_permits_then_blocks() {
+        let limiter = limiter("{:default [[:w :window \"2/m\"]]}");
+        let now = Instant::now();
+        assert!(limiter.check_at("x", "a", now).is_allowed());
+        assert!(limiter.check_at("x", "a", now).is_allowed());
+        assert_eq!(
+            limiter.check_at("x", "a", now),
+            RateCheck::Blocked {
+                retry_after: Duration::from_mins(1)
+            }
+        );
+        assert!(limiter.check_at("x", "b", now).is_allowed());
+        assert!(limiter
+            .check_at("x", "a", now + Duration::from_mins(1))
+            .is_allowed());
+    }
+
+    #[test]
+    fn a_bucket_refills_over_time() {
+        let limiter = limiter("{:default [[:b :bucket \"2/2/10s\"]]}");
+        let now = Instant::now();
+        assert!(limiter.check_at("x", "a", now).is_allowed());
+        assert!(limiter.check_at("x", "a", now).is_allowed());
+        assert!(!limiter.check_at("x", "a", now).is_allowed());
+
+        let later = now + Duration::from_secs(5);
+        assert!(limiter.check_at("x", "a", later).is_allowed());
+        assert!(!limiter.check_at("x", "a", later).is_allowed());
+    }
+
+    #[test]
+    fn a_command_entry_wins_over_the_default() {
+        let limiter = limiter(
+            "{:default [[:wide :window \"100/m\"]]\n \
+              #{:main/tight} [[:tight :window \"1/m\"]]}",
+        );
+        let now = Instant::now();
+        assert!(limiter.check_at("tight", "a", now).is_allowed());
+        assert!(!limiter.check_at("tight", "a", now).is_allowed());
+        for _ in 0..100 {
+            assert!(limiter.check_at("other", "a", now).is_allowed());
+        }
+        assert!(!limiter.check_at("other", "a", now).is_allowed());
+    }
+
+    #[test]
+    fn the_blocked_cause_carries_a_retry_after() {
+        let cause = blocked_cause(Duration::from_millis(1500));
+        let data = cause.data().and_then(Value::as_map).expect("map");
+        assert_eq!(
+            data.get_kw("type").and_then(Value::as_keyword),
+            Some("rate-limit")
+        );
+        assert_eq!(
+            data.get_kw("code").and_then(Value::as_keyword),
+            Some("request-blocked")
+        );
+        assert_eq!(data.get_kw("ttl").and_then(Value::as_i64), Some(2));
     }
 }

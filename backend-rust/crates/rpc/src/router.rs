@@ -115,6 +115,8 @@ pub struct AppState {
     pub transactions: Arc<dyn TransactionHook>,
     /// `app.rpc.climit`: `None` leaves the stage a no-op.
     pub climiter: Option<Arc<ConcurrencyLimiter>>,
+    /// `app.rpc.rlimit`: `None` leaves the stage a no-op.
+    pub rate_limiter: Option<Arc<crate::rlimit::RateLimiter>>,
     /// `mw/wrap-audit`: `None` leaves the stage a no-op.
     pub audit: Option<Arc<AuditRecorder>>,
     /// `::webhooks/event?`: `None` leaves the stage a no-op.
@@ -132,6 +134,7 @@ impl AppState {
             resolver: Arc::new(NoSessions),
             transactions: Arc::new(NoTransactions),
             climiter: None,
+            rate_limiter: None,
             audit: None,
             webhooks: None,
             shared_keys: SharedKeys::new(),
@@ -155,6 +158,12 @@ impl AppState {
     #[must_use]
     pub fn with_climiter(mut self, climiter: Arc<ConcurrencyLimiter>) -> Self {
         self.climiter = Some(climiter);
+        self
+    }
+
+    #[must_use]
+    pub fn with_rate_limiter(mut self, limiter: Arc<crate::rlimit::RateLimiter>) -> Self {
+        self.rate_limiter = Some(limiter);
         self
     }
 
@@ -316,9 +325,10 @@ async fn dispatch_inner(
         None => raw,
     };
 
-    // Stages nitrate-sso / audit / rlimit have no behaviour yet; metrics is the
-    // span below, climit runs when `AppState::climiter` is set, and retry /
-    // cond stay no-ops until their modules exist.
+    // Stage: nitrate-sso is still a no-op; metrics is the span below, rlimit
+    // runs when `AppState::rate_limiter` is set, climit runs when
+    // `AppState::climiter` is set, and retry / cond stay no-ops until their
+    // modules exist.
 
     let request_id = Uuid::new_v4();
     let verbose = state.options.transit_readable || query_has_transit_verbose(parts.uri.query());
@@ -336,6 +346,24 @@ async fn dispatch_inner(
     };
 
     let profile_id = ctx.profile_id();
+
+    // Stage: rlimit. The reference keys every limit by the profile id and
+    // falls back to the client address when the request has no session.
+    if let Some(limiter) = &state.rate_limiter {
+        let subject = profile_id.map_or_else(
+            || {
+                ctx.client_ip
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned())
+            },
+            |id| id.to_string(),
+        );
+        if let crate::rlimit::RateCheck::Blocked { retry_after } =
+            limiter.check(&command.name, &subject)
+        {
+            return error_response(crate::rlimit::blocked_cause(retry_after));
+        }
+    }
 
     // Stage: db-transaction (placeholder).
     let future = (command.handler)(ctx.clone());
@@ -846,6 +874,36 @@ mod tests {
 
     fn held_request_echo() -> Request<Body> {
         Request::get("/api/main/methods/get-echo")
+            .body(Body::empty())
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_command_answers_429() {
+        let mut registry = Registry::new();
+        registry.register(
+            Command::new("get-rate", |ctx| {
+                Box::pin(async move { Ok::<_, Cause>(context_snapshot(&ctx)) })
+            })
+            .public(),
+        );
+        let table = crate::rlimit::LimitTable::parse("{:default [[:default :window \"1/m\"]]}")
+            .expect("table");
+        let app = build_router(
+            AppState::new(registry)
+                .with_rate_limiter(Arc::new(crate::rlimit::RateLimiter::new(table))),
+        );
+
+        let first = app.clone().oneshot(rate_request()).await.expect("response");
+        assert_eq!(first.status(), StatusCode::OK);
+
+        let second = app.oneshot(rate_request()).await.expect("response");
+        assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(second.headers().contains_key("retry-after"));
+    }
+
+    fn rate_request() -> Request<Body> {
+        Request::get("/api/main/methods/get-rate")
             .body(Body::empty())
             .expect("request")
     }
