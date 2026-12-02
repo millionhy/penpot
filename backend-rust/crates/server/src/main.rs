@@ -240,7 +240,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Arc::clone(&bus),
         Arc::clone(&profile_media),
     );
-    register_invitation_commands(&mut registry, &database, &config, token.clone());
+    register_invitation_commands(
+        &mut registry,
+        &database,
+        &config,
+        token.clone(),
+        quotes.clone(),
+    );
     register_registration_commands(
         &mut registry,
         &database,
@@ -453,6 +459,7 @@ fn register_invitation_commands(
     database: &Database,
     config: &Config,
     token: Token,
+    quotes: Option<Arc<QuoteChecker>>,
 ) {
     InvitationCommands::new(
         Arc::new(PgInvitationStore::new(database.clone())),
@@ -461,6 +468,7 @@ fn register_invitation_commands(
         config.public_uri(),
         config.tenant(),
     )
+    .with_quotes(quotes)
     .with_team_access(Arc::new(PgInvitationStore::new(database.clone())))
     .register(registry);
 }

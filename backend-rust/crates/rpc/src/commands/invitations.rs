@@ -9,7 +9,8 @@
 //!
 //! * the organization / Nitrate branch and its long-lived tokens;
 //! * team access requests (the auto-join path of `create-team-invitations`);
-//! * quotes, audit events and broadcasts;
+//! * audit events and broadcasts (the `invitations-per-team` and
+//!   `profiles-per-team` quotes run when a checker is given);
 //! * the `email-verification`-disabled shortcut that adds an existing
 //!   profile to the team without the mail round trip (the flag is on by
 //!   default, and the server has no team-add path to reuse here);
@@ -41,6 +42,7 @@ use crate::commands::projects::RoleFlags;
 use crate::commands::teams::{created_team_map, team_name, CreatedTeam, TeamRole};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
+use crate::quotes::{QuoteChecker, QuoteRequest, QuoteTarget};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::CommandResult;
 
@@ -250,6 +252,7 @@ pub struct InvitationCommands {
     public_uri: String,
     /// Task queue of `sendmail`, already carrying the tenant prefix.
     queue: String,
+    quotes: Option<Arc<QuoteChecker>>,
     clock: Clock,
 }
 
@@ -271,8 +274,16 @@ impl InvitationCommands {
             token: token.without_header(),
             public_uri: public_uri.trim_end_matches('/').to_owned(),
             queue: format!("{tenant}:default"),
+            quotes: None,
             clock: Arc::new(system_now_ms),
         }
+    }
+
+    /// Wire the `invitations-per-team` and `profiles-per-team` checks.
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
+        self.quotes = quotes;
+        self
     }
 
     #[must_use]
@@ -294,6 +305,7 @@ impl InvitationCommands {
         let public_uri = self.public_uri.clone();
         let queue = self.queue.clone();
         let clock = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-team-invitations", move |ctx| {
                 create_team_invitations(
@@ -302,6 +314,7 @@ impl InvitationCommands {
                     public_uri.clone(),
                     queue.clone(),
                     Arc::clone(&clock),
+                    quotes.clone(),
                     ctx,
                 )
             })
@@ -340,6 +353,7 @@ impl InvitationCommands {
         let public_uri = self.public_uri.clone();
         let queue = self.queue.clone();
         let clock = Arc::clone(&self.clock);
+        let quotes = self.quotes.clone();
         registry.register(
             Command::new("create-team-with-invitations", move |ctx| {
                 create_team_with_invitations(
@@ -349,6 +363,7 @@ impl InvitationCommands {
                     public_uri.clone(),
                     queue.clone(),
                     Arc::clone(&clock),
+                    quotes.clone(),
                     ctx,
                 )
             })
@@ -408,6 +423,7 @@ fn create_team_invitations(
     public_uri: String,
     queue: String,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -415,6 +431,16 @@ fn create_team_invitations(
         let team_id = required_uuid(&ctx, "team-id")?;
         let pairs = invitation_pairs(&ctx)?;
         authorize(store.as_ref(), profile_id, team_id, &pairs).await?;
+        if let Some(quotes) = quotes {
+            let incr = i64::try_from(pairs.len()).unwrap_or(i64::MAX);
+            let request = QuoteRequest::new(profile_id)
+                .with_team(team_id)
+                .with_incr(incr);
+            quotes
+                .check(QuoteTarget::InvitationsPerTeam, &request)
+                .await?;
+            quotes.check(QuoteTarget::ProfilesPerTeam, &request).await?;
+        }
         let inviter = load_inviter(store.as_ref(), profile_id).await?;
         let team = store
             .team(team_id)
@@ -448,6 +474,7 @@ fn create_team_with_invitations(
     public_uri: String,
     queue: String,
     clock: Clock,
+    quotes: Option<Arc<QuoteChecker>>,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -461,6 +488,11 @@ fn create_team_with_invitations(
         let emails: BTreeSet<String> = raw_emails.iter().map(|email| clean_email(email)).collect();
         if emails.len() > MAX_INVITATIONS {
             return Err(max_invitations());
+        }
+        if let Some(quotes) = quotes.as_ref() {
+            quotes
+                .check(QuoteTarget::TeamsPerProfile, &QuoteRequest::new(profile_id))
+                .await?;
         }
         // Clojure's command transaction would roll the team back; checking the
         // inviter first avoids leaving an orphan team here.
@@ -477,6 +509,16 @@ fn create_team_with_invitations(
             .into_iter()
             .map(|email| InvitationPair { email, role })
             .collect();
+        if let Some(quotes) = quotes {
+            let incr = i64::try_from(pairs.len()).unwrap_or(i64::MAX);
+            let request = QuoteRequest::new(profile_id)
+                .with_team(created.id)
+                .with_incr(incr);
+            quotes
+                .check(QuoteTarget::InvitationsPerTeam, &request)
+                .await?;
+            quotes.check(QuoteTarget::ProfilesPerTeam, &request).await?;
+        }
         let pending = pending_invitations(invitations.as_ref(), created.id, pairs).await?;
         let batch = Batch::new(
             &token,

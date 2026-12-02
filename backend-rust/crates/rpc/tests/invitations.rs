@@ -19,6 +19,7 @@ use rpc::commands::invitations::{
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::teams::{CreatedTeam, TeamRole};
 use rpc::errors::Cause;
+use rpc::quotes::{QuoteChecker, QuoteRequest, QuoteStore, QuoteTarget};
 use rpc::{
     build_router, AppState, AuthOptions, Registry, SessionRecord, SessionStore, TokenResolver,
 };
@@ -279,10 +280,18 @@ fn profile() -> AuthProfile {
 }
 
 fn app(store: Store) -> Router {
-    app_with_teams(store, Arc::new(NewTeams::default()))
+    app_with_quotes(store, Arc::new(NewTeams::default()), None)
 }
 
 fn app_with_teams(store: Store, teams: Arc<NewTeams>) -> Router {
+    app_with_quotes(store, teams, None)
+}
+
+fn app_with_quotes(
+    store: Store,
+    teams: Arc<NewTeams>,
+    quotes: Option<Arc<QuoteChecker>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -303,6 +312,7 @@ fn app_with_teams(store: Store, teams: Arc<NewTeams>) -> Router {
         PUBLIC_URI,
         TENANT,
     )
+    .with_quotes(quotes)
     .with_clock(Arc::new(|| NOW))
     .register(&mut registry);
 
@@ -447,6 +457,103 @@ async fn duplicate_emails_do_not_reach_the_batch_limit() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(store.calls().len(), 1);
+}
+
+#[derive(Default)]
+struct Quotes {
+    limits: BTreeMap<QuoteTarget, i64>,
+    usage: BTreeMap<QuoteTarget, i64>,
+    seen: Mutex<Vec<QuoteTarget>>,
+}
+
+#[async_trait::async_trait]
+impl QuoteStore for Quotes {
+    async fn limit(
+        &self,
+        target: QuoteTarget,
+        _request: &QuoteRequest,
+    ) -> Result<Option<i64>, Cause> {
+        Ok(self.limits.get(&target).copied())
+    }
+
+    async fn usage(&self, target: QuoteTarget, _request: &QuoteRequest) -> Result<i64, Cause> {
+        self.seen.lock().expect("seen").push(target);
+        Ok(self.usage.get(&target).copied().unwrap_or(0))
+    }
+}
+
+#[tokio::test]
+async fn create_invitations_rejects_when_the_invitation_quote_is_reached() {
+    let store = Store::owner();
+    let quotes = Arc::new(Quotes {
+        limits: BTreeMap::from([(QuoteTarget::InvitationsPerTeam, 2)]),
+        usage: BTreeMap::from([(QuoteTarget::InvitationsPerTeam, 2)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(
+        store.clone(),
+        Arc::new(NewTeams::default()),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["one@example.com", "two@example.com"], "editor"),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("invitations-per-team")
+    );
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_invitations_checks_the_profile_quote_too() {
+    let store = Store::owner();
+    let quotes = Arc::new(Quotes {
+        limits: BTreeMap::from([
+            (QuoteTarget::InvitationsPerTeam, 10),
+            (QuoteTarget::ProfilesPerTeam, 2),
+        ]),
+        usage: BTreeMap::from([
+            (QuoteTarget::InvitationsPerTeam, 0),
+            (QuoteTarget::ProfilesPerTeam, 1),
+        ]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(
+        store.clone(),
+        Arc::new(NewTeams::default()),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["one@example.com", "two@example.com"], "editor"),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("profiles-per-team")
+    );
+    assert!(store.calls().is_empty());
 }
 
 #[tokio::test]
@@ -972,6 +1079,42 @@ async fn create_team_with_invitations_rejects_too_many_emails() {
         "max-invitations-by-request",
     )
     .await;
+    assert!(teams.calls().is_empty());
+    assert!(store.calls().is_empty());
+}
+
+#[tokio::test]
+async fn create_team_with_invitations_checks_the_team_quote_before_writing() {
+    let store = Store::owner();
+    let teams = Arc::new(NewTeams::default());
+    let quotes = Arc::new(Quotes {
+        limits: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 1)]),
+        usage: BTreeMap::from([(QuoteTarget::TeamsPerProfile, 1)]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let router = app_with_quotes(
+        store.clone(),
+        Arc::clone(&teams),
+        Some(Arc::new(QuoteChecker::new(quotes))),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request(&["member@example.com"], "editor"),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body(response).await;
+    assert_eq!(code(&body), Some("max-quote-reached"));
+    assert_eq!(
+        body.get_kw("target").and_then(Value::as_str),
+        Some("teams-per-profile")
+    );
     assert!(teams.calls().is_empty());
     assert!(store.calls().is_empty());
 }

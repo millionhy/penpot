@@ -2399,6 +2399,13 @@ M274 补配额接线：`QuoteChecker` 改持 `Arc<dyn QuoteStore>`；
 未超限正常创建），21 条通过；rpc lib 374 条；fmt 与 clippy 通过。
 已知偏差：其余 12 个目标未接线；检查与写入不在同一事务。
 
+M275 补邀请配额：`InvitationCommands` 接
+`invitations-per-team` 与 `profiles-per-team`，常规邀请在权限检查后
+按邮箱数检查；`create-team-with-invitations` 还在建团队前检查
+`teams-per-profile`。邀请集成新增三条拒绝用例，30 条通过；rpc lib
+374 条；fmt 与 clippy 通过。已知偏差：建团队后的邀请配额拒绝会留下
+团队，剩余 10 个配额目标未接线。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.369 为 M274（配额接线）；§7.368 为 M273（用量配额引擎）；§7.367 为 M272（网格轨道数值）；§7.366 为 M271（布局数值范围） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M274 已提交 |
+| 最新记录 | §7.370 为 M275（邀请配额）；§7.369 为 M274（配额接线）；§7.368 为 M273（用量配额引擎）；§7.367 为 M272（网格轨道数值） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M275 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -364,6 +364,7 @@
 | 阶段 B（M272） | **M272 ✅（2026-12-02）**：网格轨道数值。`layout-grid-rows` 每项 `:value` 按非负安全数值校验，nil 仍表示未设置；旧的非负检查已删除。rpc lib 369 条通过；记录见 `rewrite.md` §7.367 |
 | 阶段 B（M273） | **M273 ✅（2026-12-02）**：用量配额引擎。`rpc::quotes` 覆盖 15 个目标与四种 scope，限额取 `usage_quote` 最大值、缺行回退配置值、`soft-quotes` 只告警；`pg::PgQuoteStore` 复述限额与计数 SQL。rpc lib 374 条通过；记录见 `rewrite.md` §7.368。已知偏差：尚未接入命令 |
 | 阶段 B（M274） | **M274 ✅（2026-12-02）**：配额接线。`create-project`、`create-file` 与 `create-access-token` 在 `quotes` flag 下检查对应配额，超限回 400 `max-quote-reached`；projects 集成 21 条通过；记录见 `rewrite.md` §7.369。已知偏差：其余 12 个目标未接线，检查与写入不同事务 |
+| 阶段 B（M275） | **M275 ✅（2026-12-02）**：邀请配额。`create-team-invitations` 检查 `invitations-per-team` 与 `profiles-per-team`；`create-team-with-invitations` 建团队前检查 `teams-per-profile`。邀请集成 30 条通过；记录见 `rewrite.md` §7.370。已知偏差：建团队后的邀请配额拒绝会留下团队，剩余 10 个目标未接线 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 
