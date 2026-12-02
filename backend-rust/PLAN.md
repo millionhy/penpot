@@ -1931,7 +1931,13 @@ selrect 仍用几何回退；其余 35 条变换未移植。M201 补旧路径与
 根图形重建处理零 id 图形。`file_migrations` 71 条测试通过；rpc 全量、
 fmt 与 clippy 通过。已实现 59/86 条迁移。已知偏差：Rust 地图值不需要
 `create-shape` 记录转换；其余 27 条变换未移植。下一步 M203：
-legacy-14/16/17/19（图片填充、颜色与文本位置数据校验）。
+legacy-14/16/17/19（图片填充、颜色与文本位置数据校验）。M203 已补：
+`legacy-14` 删除默认灰图片填充和 frame thumbnail；`legacy-16` 把
+扁平 fills/strokes 收进列表；`legacy-17` 清掉重复的默认图片 fill；
+`legacy-19` 删除不与文本包围盒相交的 position-data。`file_migrations`
+75 条测试通过；rpc 全量、fmt 与 clippy 通过。已实现 63/86 条迁移。
+已知偏差：颜色统一转大写，position-data 缺 points 时按不相交处理；
+其余 23 条变换未移植。下一步 M204：legacy-28/29/43/44。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

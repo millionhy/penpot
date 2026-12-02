@@ -9,7 +9,7 @@
 | 文档状态 | 规划已对齐当前仓库；阶段 F 已收口（F0–F4 完成；F5 dashboard：F5.1–F5.7 全部完成（F5.7 的 organization/team switch、subscription/nitrate、插件注册实为 F7 交付、dashboard `subscribe-team` 实时刷新见 7.53、comments 见 7.54、画布点选落位与 pin 拖动见 7.55、comments 延后项（@提及补全/组浮卡/头像/timeago/zoom 到线程）见 7.56、回复编辑与 dashboard 未读通知卡片见 7.57、pin 拖动进 undo 见 7.58）；F6 viewer：F6.1 数据层、F6.2 外壳、F6.3 导航与缩放交互、F6.4 WASM 渲染、F6.5 interactions、F6.6 收尾完成；F7 plugins：F7.1–F7.4 完成；F9 workspace：F9.1–F9.12、F9.3 伴随变更与文本/图片/路径工具完成，浏览器冒烟 43/43（见 7.49）；F9.13 布尔与路径节点编辑（见 7.51）、F9.14 缩略图 Web Worker（见 7.52）、F9.15 命中检测索引 Worker 化（见 7.59）完成，阶段 F 登记余项清零，剩余功能缺口转入阶段 G；F8 协作四片完成，见 7.46–7.48） |
 | 基线版本 | Penpot v2.17.0（archify revision `84c794c5b8`） |
 | 架构依据 | `.archify/architecture-penpot-20261002-123416/penpot-architecture.html`（validate/deliver/check/browser-check 四门禁全过） |
-| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M202 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.298），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（其余迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
+| 当前阶段 | 阶段 F 已收口（登记余项转入 G1）；阶段 G（去 CLJS 化）G0–G5 完成（收口见 7.96）；阶段 B（backend-rust）M0–M7、M9–M203 完成（组件变更族见 7.271，token 数据变更族见 7.272，集合路径变更见 7.273，对象重组见 7.274，自动快照见 7.275，媒体引用修复见 7.276，storage 写后端见 7.277，订阅保留期见 7.278，迁移登记见 7.279，文件迁移读取见 7.280，快照迁移见 7.281，update-file 审计见 7.282，ETag 迁移标记见 7.283，webhook 事件见 7.284，并发限流见 7.285，命令级限流元数据见 7.286，文件迁移骨架见 7.287，迁移执行接线见 7.288，第三批迁移变换见 7.289，后续迁移批次见 7.290–7.299），M8 仍不交付；186 条 RPC 命令名均已注册，41 类文件变更均已分派，余项是 `update-file` 行为补齐（其余迁移变换/完整校验与审计中间件），按「实现但不接入部署」推进 |
 | 策略 | 绞杀者模式（Strangler Fig），新旧并行、逐模块替换 |
 | 硬性门禁 | 不改 `backend/` 一行；`backend-rust` **可写代码但不接入部署**（不接 nginx/反代、不加灰度开关、不改 `docker/` 与 `scripts/ci` 现有 target）；执行计划见 `backend-rust/PLAN.md`，上下文快照见 `backend-rust/HANDOFF.md` |
 | 最后更新 | 2026-12-02 |
@@ -6030,6 +6030,29 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 - 提交：本批提交（见 `git log -1`）。
 
 ---
+
+### 7.299 本轮（2026-12-02，第二百九十八批：backend-rust M203 图片填充与文本位置清洗）
+
+- 目标：补齐旧图片填充、扁平填充/描边属性、重复图片填充与文本
+  position-data 校验。
+- 新增 `legacy-14`：页面与组件里的 image 若仍是默认灰色填充
+  （`#B1B2B5` 或 `#7B7D85` 且 opacity 为 1），删除扁平的
+  `:fill-color`/`:fill-opacity`，并删除其 frame 的 `:thumbnail`；
+  最后对容器做浅层去 nil。
+- 新增 `legacy-16`：页面与组件的非 text 图形在缺少 `:fills` 或
+  `:strokes` 时，把旧扁平字段收进单元素列表，nil 字段不写入；旧
+  扁平字段本身保留。
+- 新增 `legacy-17`：image 已有单个默认灰 fill 且与旧扁平字段一致时，
+  把 `:fills` 置空，避免重复渲染。
+- 新增 `legacy-19`：text 的 position-data 非空且所有条目都不与图形
+  包围盒相交时删除它；重叠判断按旧规则先把条目 y 减去 height，再
+  做包含边界的矩形相交。
+- 测试：`file_migrations` 75 条通过（新增 4 条）；`rpc` 全量通过；
+  fmt 与 clippy（`-p rpc -p pg --all-targets -D warnings`）通过。
+- 已实现 63/86 条迁移。
+- 已知偏差：颜色比较统一转大写并接受数值 1/1.0；position-data 缺
+  points 时按不相交处理；其余 23 条变换未移植。
+- 提交：本批提交（见 `git log -1`）。
 
 ### 7.298 本轮（2026-12-02，第二百九十七批：backend-rust M202 子引用与几何清洗）
 

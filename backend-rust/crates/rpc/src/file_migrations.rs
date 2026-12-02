@@ -38,7 +38,11 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-11",
     "legacy-12",
     "legacy-13",
+    "legacy-14",
+    "legacy-16",
+    "legacy-17",
     "legacy-18",
+    "legacy-19",
     "legacy-25",
     "legacy-26",
     "legacy-27",
@@ -235,7 +239,14 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
         }),
         "legacy-12" => update_pages(data, |page| Ok(fix_saved_grids(page))),
         "legacy-13" => update_containers(data, |shape| Ok(add_image_radius(shape))),
+        "legacy-14" => {
+            clean_legacy_image_fills(data);
+            Ok(())
+        }
+        "legacy-16" => update_containers(data, |shape| Ok(migrate_legacy_fill_stroke(shape))),
+        "legacy-17" => update_containers(data, |shape| Ok(drop_legacy_image_fill(shape))),
         "legacy-18" => update_containers(data, |shape| Ok(drop_text_position_data(shape))),
+        "legacy-19" => update_containers(data, |shape| Ok(drop_invalid_position_data(shape))),
         "legacy-25" => update_containers(data, |shape| Ok(normalize_shape_selrect(shape))),
         "legacy-26" => update_containers(data, |shape| Ok(fix_nil_transforms(shape))),
         "legacy-27" => update_containers(data, |shape| Ok(rename_component_flags(shape))),
@@ -3297,6 +3308,190 @@ fn drop_page_root_rect(page: &Value) -> Value {
     updated.insert(Value::Uuid(Uuid::nil()), root);
     let mut out = page.clone();
     set_key(&mut out, "objects", rebuild_like(objects, updated));
+    out
+}
+
+const LEGACY_FILL_ATTRS: &[&str] = &[
+    "fill-color",
+    "fill-color-gradient",
+    "fill-color-ref-file",
+    "fill-color-ref-id",
+    "fill-opacity",
+];
+
+const LEGACY_STROKE_ATTRS: &[&str] = &[
+    "stroke-style",
+    "stroke-alignment",
+    "stroke-width",
+    "stroke-color",
+    "stroke-color-ref-id",
+    "stroke-color-ref-file",
+    "stroke-opacity",
+    "stroke-color-gradient",
+    "stroke-cap-start",
+    "stroke-cap-end",
+];
+
+/// legacy-14: old image placeholders carried a flat default fill.
+fn clean_legacy_image_fills(data: &mut Value) {
+    for key in ["pages-index", "components"] {
+        let Some(containers) = data.get_kw(key).cloned() else {
+            continue;
+        };
+        if !containers.is_map() {
+            continue;
+        }
+        let updated = map_values_infallible(&containers, clean_legacy_image_container);
+        set_key(data, key, updated);
+    }
+}
+
+fn clean_legacy_image_container(container: &Value) -> Value {
+    let Some(objects) = container.get_kw("objects") else {
+        return container.clone();
+    };
+    let Some(map) = objects.as_map() else {
+        return container.clone();
+    };
+    let mut updated = map.clone();
+    let mut frames = Vec::new();
+    for (id, shape) in map.iter() {
+        if shape.get_kw("type").and_then(Value::as_keyword) != Some("image") {
+            continue;
+        }
+        let color = shape
+            .get_kw("fill-color")
+            .and_then(Value::as_str)
+            .map(str::to_uppercase);
+        let opacity = shape.get_kw("fill-opacity").and_then(number_as_f64);
+        let default_fill =
+            opacity == Some(1.0) && matches!(color.as_deref(), Some("#B1B2B5" | "#7B7D85"));
+        if !default_fill {
+            continue;
+        }
+        let mut shape = shape.clone();
+        remove_key(&mut shape, "fill-color");
+        remove_key(&mut shape, "fill-opacity");
+        if let Some(frame_id) = shape.get_kw("frame-id").and_then(Value::as_uuid) {
+            frames.push(Value::Uuid(frame_id));
+        }
+        updated.insert(id.clone(), shape);
+    }
+    for frame_id in frames {
+        if let Some(frame) = updated.get(&frame_id).cloned() {
+            let mut frame = frame;
+            remove_key(&mut frame, "thumbnail");
+            updated.insert(frame_id, frame);
+        }
+    }
+    let mut out = container.clone();
+    set_key(&mut out, "objects", rebuild_like(objects, updated));
+    drop_nil_entries(&out)
+}
+
+/// legacy-16: lift flat fill and stroke props into one-element lists.
+fn migrate_legacy_fill_stroke(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) == Some("text") {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    if out.get_kw("strokes").is_none() {
+        if let Some(attrs) = collect_present_attrs(shape, LEGACY_STROKE_ATTRS) {
+            set_key(&mut out, "strokes", Value::Array(vec![attrs]));
+        }
+    }
+    if out.get_kw("fills").is_none() {
+        if let Some(attrs) = collect_present_attrs(shape, LEGACY_FILL_ATTRS) {
+            set_key(&mut out, "fills", Value::Array(vec![attrs]));
+        }
+    }
+    out
+}
+
+fn collect_present_attrs(shape: &Value, keys: &[&str]) -> Option<Value> {
+    let mut map = Map::new();
+    for key in keys {
+        if let Some(value) = shape.get_kw(key) {
+            if !value.is_nil() {
+                map.insert(Value::kw(*key), value.clone());
+            }
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(Value::Map(map))
+    }
+}
+
+/// legacy-17: drop a duplicated default fill that already lives in `fills`.
+fn drop_legacy_image_fill(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("image") {
+        return shape.clone();
+    }
+    let Some(fills) = shape.get_kw("fills").and_then(Value::items) else {
+        return shape.clone();
+    };
+    let [fill] = fills.as_slice() else {
+        return shape.clone();
+    };
+    let old_color = shape
+        .get_kw("fill-color")
+        .and_then(Value::as_str)
+        .map(str::to_uppercase);
+    let new_color = fill
+        .get_kw("fill-color")
+        .and_then(Value::as_str)
+        .map(str::to_uppercase);
+    let old_opacity = shape.get_kw("fill-opacity").and_then(number_as_f64);
+    let new_opacity = fill.get_kw("fill-opacity").and_then(number_as_f64);
+    let default_fill = old_color.is_some()
+        && old_color == new_color
+        && matches!(old_color.as_deref(), Some("#B1B2B5" | "#7B7D85"))
+        && old_opacity == Some(1.0)
+        && new_opacity == Some(1.0);
+    if !default_fill {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    set_key(&mut out, "fills", Value::Array(Vec::new()));
+    out
+}
+
+/// legacy-19: drop text position data that does not touch the shape.
+fn drop_invalid_position_data(shape: &Value) -> Value {
+    if shape.get_kw("type").and_then(Value::as_keyword) != Some("text") {
+        return shape.clone();
+    }
+    let Some(position_data) = shape.get_kw("position-data").and_then(Value::items) else {
+        return shape.clone();
+    };
+    if position_data.is_empty() {
+        return shape.clone();
+    }
+    let Some((min_x, min_y, max_x, max_y)) = shape.get_kw("points").and_then(raw_points_bounds)
+    else {
+        let mut out = shape.clone();
+        remove_key(&mut out, "position-data");
+        return out;
+    };
+    let overlaps = position_data.iter().any(|item| {
+        let Some(x) = item.get_kw("x").and_then(number_as_f64) else {
+            return false;
+        };
+        let Some(y) = item.get_kw("y").and_then(number_as_f64) else {
+            return false;
+        };
+        let width = item.get_kw("width").and_then(number_as_f64).unwrap_or(0.0);
+        let height = item.get_kw("height").and_then(number_as_f64).unwrap_or(0.0);
+        let y = y - height;
+        x + width >= min_x && max_x >= x && y <= max_y && min_y <= y + height
+    });
+    if overlaps {
+        return shape.clone();
+    }
+    let mut out = shape.clone();
+    remove_key(&mut out, "position-data");
     out
 }
 
@@ -6925,5 +7120,279 @@ mod tests {
                 .map(|items| items.len()),
             Some(4)
         );
+    }
+
+    #[test]
+    fn legacy_14_drops_default_image_fill_and_frame_thumbnail() {
+        let image = Uuid::from_u128(7);
+        let frame = Uuid::from_u128(8);
+        let colored = Uuid::from_u128(9);
+        let data = page_with(object_map(vec![
+            (
+                image,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(image)),
+                    (Value::kw("type"), Value::kw("image")),
+                    (Value::kw("fill-color"), Value::str("#b1b2b5")),
+                    (Value::kw("fill-opacity"), Value::Integer(1)),
+                    (Value::kw("frame-id"), Value::Uuid(frame)),
+                ]),
+            ),
+            (
+                frame,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(frame)),
+                    (Value::kw("type"), Value::kw("frame")),
+                    (
+                        Value::kw("thumbnail"),
+                        Value::map([(Value::kw("tag"), Value::str("old"))]),
+                    ),
+                ]),
+            ),
+            (
+                colored,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(colored)),
+                    (Value::kw("type"), Value::kw("image")),
+                    (Value::kw("fill-color"), Value::str("#FF0000")),
+                    (Value::kw("fill-opacity"), Value::Integer(1)),
+                ]),
+            ),
+        ]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-14"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let objects = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .expect("objects");
+        let image = objects.get(&Value::Uuid(image)).expect("image");
+        assert!(image.get_kw("fill-color").is_none());
+        assert!(image.get_kw("fill-opacity").is_none());
+        let frame = objects.get(&Value::Uuid(frame)).expect("frame");
+        assert!(frame.get_kw("thumbnail").is_none());
+        let colored = objects.get(&Value::Uuid(colored)).expect("colored");
+        assert_eq!(
+            colored.get_kw("fill-color").and_then(Value::as_str),
+            Some("#FF0000")
+        );
+    }
+
+    #[test]
+    fn legacy_16_lifts_flat_fill_and_stroke_attrs() {
+        let rect = Uuid::from_u128(7);
+        let text = Uuid::from_u128(8);
+        let data = page_with(object_map(vec![
+            (
+                rect,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(rect)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("fill-color"), Value::str("#fff")),
+                    (Value::kw("fill-opacity"), Value::Nil),
+                    (Value::kw("stroke-width"), Value::Integer(2)),
+                ]),
+            ),
+            (
+                text,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(text)),
+                    (Value::kw("type"), Value::kw("text")),
+                    (Value::kw("fill-color"), Value::str("#fff")),
+                ]),
+            ),
+        ]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-16"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let objects = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .expect("objects");
+        let rect = objects.get(&Value::Uuid(rect)).expect("rect");
+        let fills = rect.get_kw("fills").and_then(Value::items).expect("fills");
+        assert_eq!(fills.len(), 1);
+        assert_eq!(
+            fills[0].get_kw("fill-color").and_then(Value::as_str),
+            Some("#fff")
+        );
+        assert!(fills[0].get_kw("fill-opacity").is_none());
+        let strokes = rect
+            .get_kw("strokes")
+            .and_then(Value::items)
+            .expect("strokes");
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(
+            strokes[0].get_kw("stroke-width").and_then(Value::as_i64),
+            Some(2)
+        );
+        let text = objects.get(&Value::Uuid(text)).expect("text");
+        assert!(text.get_kw("fills").is_none());
+    }
+
+    #[test]
+    fn legacy_17_clears_duplicated_default_image_fill_list() {
+        let image = Uuid::from_u128(7);
+        let colored = Uuid::from_u128(8);
+        let data = page_with(object_map(vec![
+            (
+                image,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(image)),
+                    (Value::kw("type"), Value::kw("image")),
+                    (
+                        Value::kw("fills"),
+                        Value::Array(vec![Value::map([
+                            (Value::kw("fill-color"), Value::str("#7b7d85")),
+                            (Value::kw("fill-opacity"), Value::Integer(1)),
+                        ])]),
+                    ),
+                    (Value::kw("fill-color"), Value::str("#7B7D85")),
+                    (Value::kw("fill-opacity"), Value::Integer(1)),
+                ]),
+            ),
+            (
+                colored,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(colored)),
+                    (Value::kw("type"), Value::kw("image")),
+                    (
+                        Value::kw("fills"),
+                        Value::Array(vec![Value::map([
+                            (Value::kw("fill-color"), Value::str("#FF0000")),
+                            (Value::kw("fill-opacity"), Value::Integer(1)),
+                        ])]),
+                    ),
+                    (Value::kw("fill-color"), Value::str("#FF0000")),
+                    (Value::kw("fill-opacity"), Value::Integer(1)),
+                ]),
+            ),
+        ]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-17"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let objects = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .expect("objects");
+        let image = objects.get(&Value::Uuid(image)).expect("image");
+        assert_eq!(
+            image
+                .get_kw("fills")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(0)
+        );
+        let colored = objects.get(&Value::Uuid(colored)).expect("colored");
+        assert_eq!(
+            colored
+                .get_kw("fills")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn legacy_19_drops_position_data_outside_the_text_box() {
+        let inside = Uuid::from_u128(7);
+        let outside = Uuid::from_u128(8);
+        let points = || {
+            Value::Array(vec![
+                Value::map([
+                    (Value::kw("x"), Value::Integer(0)),
+                    (Value::kw("y"), Value::Integer(0)),
+                ]),
+                Value::map([
+                    (Value::kw("x"), Value::Integer(100)),
+                    (Value::kw("y"), Value::Integer(0)),
+                ]),
+                Value::map([
+                    (Value::kw("x"), Value::Integer(100)),
+                    (Value::kw("y"), Value::Integer(20)),
+                ]),
+                Value::map([
+                    (Value::kw("x"), Value::Integer(0)),
+                    (Value::kw("y"), Value::Integer(20)),
+                ]),
+            ])
+        };
+        let position = |y: i64| {
+            Value::Array(vec![Value::map([
+                (Value::kw("x"), Value::Integer(10)),
+                (Value::kw("y"), Value::Integer(y)),
+                (Value::kw("width"), Value::Integer(10)),
+                (Value::kw("height"), Value::Integer(10)),
+            ])])
+        };
+        let data = page_with(object_map(vec![
+            (
+                inside,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(inside)),
+                    (Value::kw("type"), Value::kw("text")),
+                    (Value::kw("points"), points()),
+                    (Value::kw("position-data"), position(30)),
+                ]),
+            ),
+            (
+                outside,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(outside)),
+                    (Value::kw("type"), Value::kw("text")),
+                    (Value::kw("points"), points()),
+                    (Value::kw("position-data"), position(100)),
+                ]),
+            ),
+        ]));
+        let mut data = data;
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-19"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let objects = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .expect("objects");
+        assert!(objects
+            .get(&Value::Uuid(inside))
+            .expect("inside")
+            .get_kw("position-data")
+            .is_some());
+        assert!(objects
+            .get(&Value::Uuid(outside))
+            .expect("outside")
+            .get_kw("position-data")
+            .is_none());
     }
 }
