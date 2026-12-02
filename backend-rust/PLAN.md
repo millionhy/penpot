@@ -2863,6 +2863,14 @@ PG `insert_file_copy` 在同一事务按 `unnest(text[])` 写
 fmt 与 clippy 通过。已知偏差：缩略图重建、审计与 webhook 未接，
 `storage` 复制未补写入口，未跑 live PG。
 
+M351 让 `storage` 后端也写回读时迁移：`persist_read_migration` 按
+服务配置的 `file-data-backend` 选择写入口，storage 走
+`FileDataWriter::put_file_data` 并把对象 id 写进
+`file_data.metadata.storage-ref-id`，db/legacy-db 仍写内联 `data`。
+文件行、迁移行与主数据保持同事务。新增 1 条 `#[ignore]` live 用例
+检查对象 id、空 `data`、版本与迁移行；pg lib 76 条通过，fmt 与
+clippy 通过。已知偏差：live 未跑，上传后回滚会留下待 GC 的孤儿对象。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -12,8 +12,12 @@
 //! purges every pending soft delete with `skip-delay`, so run it only against
 //! a disposable database.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use async_trait::async_trait;
 use chrono::Utc;
 use httpclient::{HttpRequest, HttpResponse, Transport, TransportError};
 use pg::{
@@ -21,9 +25,13 @@ use pg::{
     PgStorageGcRepository, PgStorageRepository, PgTaskRepository, PgTasksGc, PgWebhookRunner,
 };
 use rpc::auth::{AccessTokenStore, SessionStore};
-use rpc::commands::files::{ChunkReservation, FileStore, UploadSessionChunks};
+use rpc::commands::file_create::FILE_VERSION;
+use rpc::commands::files::{
+    ChunkReservation, FileBlobStore, FileDataBackend, FileStore, UploadSessionChunks,
+};
 use rpc::commands::projects::ProjectStore;
 use rpc::commands::viewer::{ViewerGrant, ViewerStore};
+use rpc::file_update::FileDataWriter;
 use sqlx::Row;
 use storage::{
     Bucket, FsStore, ObjectStatus, StorageBackend, StorageGc, StorageMetadata, StorageObject,
@@ -2895,5 +2903,154 @@ async fn viewer_permissions_members_and_library_rows() {
     assert_eq!(nested.synced_at_ms, None);
 
     delete_file_rows(&database, team, &[owner, member, stranger]).await;
+    database.close().await;
+}
+
+struct NoBlobs;
+
+#[async_trait]
+impl FileBlobStore for NoBlobs {
+    async fn read(&self, _id: Uuid) -> Result<Vec<u8>, String> {
+        Err("not configured".to_owned())
+    }
+}
+
+struct RecordingWriter {
+    object_id: Uuid,
+    calls: Arc<Mutex<Vec<Uuid>>>,
+}
+
+#[async_trait]
+impl FileDataWriter for RecordingWriter {
+    async fn put_file_data(&self, file_id: Uuid, _data: Vec<u8>) -> Result<Uuid, String> {
+        self.calls.lock().expect("calls").push(file_id);
+        Ok(self.object_id)
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+#[allow(clippy::too_many_lines, reason = "one end-to-end storage write")]
+async fn read_migration_writes_a_storage_backed_file() {
+    let database = database();
+    let profile = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let object_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO profile (id, email, password, fullname) \
+         VALUES ($1, $2, '!', 'rust-live-migration')",
+    )
+    .bind(profile)
+    .bind(format!("rust-live-{profile}@example.invalid"))
+    .execute(database.pool())
+    .await
+    .expect("insert profile");
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-migration')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'migration')")
+        .bind(project)
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+    sqlx::query(
+        "INSERT INTO file (id, project_id, name, version, features) \
+         VALUES ($1, $2, 'Storage', 10, ARRAY['components/v2'])",
+    )
+    .bind(file)
+    .bind(project)
+    .execute(database.pool())
+    .await
+    .expect("insert file");
+    sqlx::query(
+        "INSERT INTO file_data (file_id, id, backend, type, metadata) \
+         VALUES ($1, $1, 'storage', 'main', '{}'::jsonb)",
+    )
+    .bind(file)
+    .execute(database.pool())
+    .await
+    .expect("insert storage row");
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::new(RecordingWriter {
+        object_id,
+        calls: Arc::clone(&calls),
+    });
+    let store = PgFileStore::new(database.clone()).with_file_data(
+        Arc::new(NoBlobs),
+        writer,
+        FileDataBackend::Storage,
+    );
+    let saved = store
+        .persist_read_migration(
+            file,
+            &Value::map([]),
+            i32::try_from(FILE_VERSION).expect("version"),
+            &["0030-remove-stroke-per-side-attr".to_owned()],
+            &["components/v2".to_owned()],
+        )
+        .await
+        .expect("persist migration");
+    assert!(saved);
+
+    let row = sqlx::query(
+        "SELECT backend, metadata->>'storage-ref-id' AS storage_ref_id, data, \
+                (SELECT version FROM file WHERE id = $1) AS version, \
+                (SELECT count(*) FROM file_migration WHERE file_id = $1) AS migrations \
+           FROM file_data WHERE file_id = $1 AND id = $1",
+    )
+    .bind(file)
+    .fetch_one(database.pool())
+    .await
+    .expect("file data row");
+    assert_eq!(row.get::<String, _>("backend"), "storage");
+    assert_eq!(
+        row.get::<Option<String>, _>("storage_ref_id").as_deref(),
+        Some(object_id.to_string().as_str())
+    );
+    assert!(row.get::<Option<Vec<u8>>, _>("data").is_none());
+    assert_eq!(
+        row.get::<Option<i32>, _>("version"),
+        Some(i32::try_from(FILE_VERSION).expect("version"))
+    );
+    assert_eq!(row.get::<i64, _>("migrations"), 1);
+    assert_eq!(calls.lock().expect("calls").as_slice(), &[file]);
+
+    sqlx::query("DELETE FROM file_migration WHERE file_id = $1")
+        .bind(file)
+        .execute(database.pool())
+        .await
+        .expect("delete migrations");
+    sqlx::query("DELETE FROM file_data WHERE file_id = $1")
+        .bind(file)
+        .execute(database.pool())
+        .await
+        .expect("delete file data");
+    sqlx::query("DELETE FROM file WHERE id = $1")
+        .bind(file)
+        .execute(database.pool())
+        .await
+        .expect("delete file");
+    sqlx::query("DELETE FROM project WHERE id = $1")
+        .bind(project)
+        .execute(database.pool())
+        .await
+        .expect("delete project");
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("delete team");
+    sqlx::query("DELETE FROM profile WHERE id = $1")
+        .bind(profile)
+        .execute(database.pool())
+        .await
+        .expect("delete profile");
     database.close().await;
 }

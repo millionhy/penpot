@@ -1036,14 +1036,6 @@ impl FileStore for PgFileStore {
             // A concurrent request already migrated the file.
             return Ok(false);
         }
-        let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
-        match FileDataBackend::parse(&backend)? {
-            FileDataBackend::Db | FileDataBackend::LegacyDb => {}
-            FileDataBackend::Storage => {
-                // The read path has no object-storage writer yet.
-                return Ok(false);
-            }
-        }
         let metadata: String = row.try_get("metadata").map_err(db::map_sqlx)?;
         let modified_at_ms: i64 = row.try_get("modified_at_ms").map_err(db::map_sqlx)?;
         let blob = fdata::encode(data, &fdata::Limits::default()).map_err(|error| {
@@ -1066,14 +1058,38 @@ impl FileStore for PgFileStore {
                 .await
                 .map_err(db::map_sqlx)?;
         }
-        sqlx::query(crate::file_update::SQL_UPSERT_FILE_DATA)
-            .bind(file_id)
-            .bind(crate::file_update::metadata_without_storage_ref(&metadata))
-            .bind(blob)
-            .bind(modified_at_ms)
-            .execute(&mut *tx)
-            .await
-            .map_err(db::map_sqlx)?;
+        match self.file_data_backend {
+            FileDataBackend::Storage => {
+                let Some(writer) = self.file_data_writer.as_ref() else {
+                    return Err(Cause::other(
+                        "storage-backed file data has no configured writer",
+                    ));
+                };
+                let object_id = writer
+                    .put_file_data(file_id, blob)
+                    .await
+                    .map_err(Cause::other)?;
+                sqlx::query(crate::file_update::SQL_UPSERT_STORAGE_FILE_DATA)
+                    .bind(file_id)
+                    .bind(crate::file_update::metadata_with_storage_ref(
+                        &metadata, object_id,
+                    ))
+                    .bind(modified_at_ms)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db::map_sqlx)?;
+            }
+            FileDataBackend::Db | FileDataBackend::LegacyDb => {
+                sqlx::query(crate::file_update::SQL_UPSERT_FILE_DATA)
+                    .bind(file_id)
+                    .bind(crate::file_update::metadata_without_storage_ref(&metadata))
+                    .bind(blob)
+                    .bind(modified_at_ms)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db::map_sqlx)?;
+            }
+        }
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(true)
     }

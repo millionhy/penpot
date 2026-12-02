@@ -1230,6 +1230,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M351 已有：存储后端读时迁移。`persist_read_migration` 按配置的
+  `file-data-backend` 选择写入口；`storage` 上传新 blob 后把对象 id
+  写进 `file_data.metadata.storage-ref-id`，`db`/`legacy-db` 仍写内联
+  行。新增 1 条 `#[ignore]` live 用例覆盖对象 id、空 `data`、版本与
+  迁移行；pg lib 76 条通过。已知偏差：live 未跑，上传后回滚会留下待
+  GC 的孤儿对象。
 - M350 已有：复制文件迁移。`FileCopy` 带完整迁移集合；
   `prepare_file_copy` 对旧文件先加载链接库、跑
   `migrate_file_with_libraries`，回写版本、迁移与迁移 features 后再
