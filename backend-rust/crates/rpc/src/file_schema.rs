@@ -136,22 +136,18 @@ fn check_shape(kind: &str, container: Uuid, key: &Value, shape: &Value, errors: 
         Some(_) => errors.push(format!("shape {id} has a different :id")),
         None => errors.push(format!("shape {id} has no uuid :id")),
     }
-    for key in ["parent-id", "frame-id"] {
-        if let Some(value) = shape.get_kw(key) {
-            if value.as_uuid().is_none() {
-                errors.push(format!("shape {id} :{key} is not a uuid"));
-            }
-        }
-    }
     check_shape_fields(id, shape, errors);
 }
 
 fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
+    let kind = shape.get_kw("type").and_then(Value::as_keyword);
+    let nilable_geometry = matches!(kind, Some("bool" | "path"));
     for key in ["x", "y", "width", "height"] {
-        if let Some(value) = shape.get_kw(key) {
-            if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
-                errors.push(format!("shape {id} :{key} is not a number"));
-            }
+        match shape.get_kw(key) {
+            Some(value) if value.is_nil() && nilable_geometry => {}
+            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+            Some(_) => errors.push(format!("shape {id} :{key} is not a number")),
+            None => errors.push(format!("shape {id} has no :{key}")),
         }
     }
     match shape.get_kw("rotation") {
@@ -160,10 +156,10 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
         Some(_) => errors.push(format!("shape {id} :rotation is not a number")),
         None => {}
     }
-    if let Some(name) = shape.get_kw("name") {
-        if name.as_str().is_none() {
-            errors.push(format!("shape {id} :name is not a string"));
-        }
+    match shape.get_kw("name") {
+        Some(name) if name.as_str().is_some() => {}
+        Some(_) => errors.push(format!("shape {id} :name is not a string")),
+        None => errors.push(format!("shape {id} has no :name")),
     }
     match shape.get_kw("type") {
         Some(value) => match value.as_keyword() {
@@ -178,6 +174,13 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
             if !value.is_nil() && value.as_uuid().is_none() {
                 errors.push(format!("shape {id} :{key} is not a uuid"));
             }
+        }
+    }
+    for key in ["parent-id", "frame-id"] {
+        match shape.get_kw(key) {
+            Some(value) if value.as_uuid().is_some() => {}
+            Some(_) => errors.push(format!("shape {id} :{key} is not a uuid")),
+            None => errors.push(format!("shape {id} has no :{key}")),
         }
     }
     if let Some(shapes) = shape.get_kw("shapes") {
@@ -211,17 +214,25 @@ fn check_shape_fields(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) 
             errors,
         );
     }
-    if let Some(selrect) = shape.get_kw("selrect") {
-        check_geometry(id, "selrect", selrect, errors);
+    match shape.get_kw("selrect") {
+        Some(selrect) => check_rect(id, "selrect", selrect, errors),
+        None => errors.push(format!("shape {id} has no :selrect")),
     }
-    if let Some(points) = shape.get_kw("points") {
-        match points.items() {
+    match shape.get_kw("points") {
+        Some(points) => match points.items() {
             Some(items) => {
                 for item in items {
-                    check_geometry(id, "points", item, errors);
+                    check_point(id, item, errors);
                 }
             }
             None => errors.push(format!("shape {id} :points is not a collection")),
+        },
+        None => errors.push(format!("shape {id} has no :points")),
+    }
+    for field in ["transform", "transform-inverse"] {
+        match shape.get_kw(field) {
+            Some(matrix) => check_matrix(id, field, matrix, errors),
+            None => errors.push(format!("shape {id} has no :{field}")),
         }
     }
     check_shape_generic(id, shape, errors);
@@ -358,17 +369,49 @@ fn check_svg_raw(id: Uuid, shape: &transit::Map, errors: &mut Vec<String>) {
     }
 }
 
-/// Check the `x`/`y`/`width`/`height` fields of one geometry map.
-fn check_geometry(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>) {
+/// `::grc/rect`: x/y/width/height are required numbers.
+fn check_rect(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>) {
     let Some(map) = value.as_map() else {
         errors.push(format!("shape {shape} :{field} is not a map"));
         return;
     };
     for key in ["x", "y", "width", "height"] {
-        if let Some(value) = map.get_kw(key) {
-            if !matches!(value, Value::Integer(_)) && value.as_f64().is_none() {
-                errors.push(format!("shape {shape} :{field} :{key} is not a number"));
-            }
+        match map.get_kw(key) {
+            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+            Some(_) => errors.push(format!("shape {shape} :{field} :{key} is not a number")),
+            None => errors.push(format!("shape {shape} :{field} has no :{key}")),
+        }
+    }
+}
+
+/// `::gpt/point`: x and y are required numbers.
+fn check_point(shape: Uuid, value: &Value, errors: &mut Vec<String>) {
+    let Some(map) = value.as_map() else {
+        errors.push(format!("shape {shape} :points has a non-map entry"));
+        return;
+    };
+    for key in ["x", "y"] {
+        match map.get_kw(key) {
+            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+            Some(_) => errors.push(format!(
+                "shape {shape} :points entry :{key} is not a number"
+            )),
+            None => errors.push(format!("shape {shape} :points entry has no :{key}")),
+        }
+    }
+}
+
+/// `::gmt/matrix`: a-f are required numbers.
+fn check_matrix(shape: Uuid, field: &str, value: &Value, errors: &mut Vec<String>) {
+    let Some(map) = value.as_map() else {
+        errors.push(format!("shape {shape} :{field} is not a map"));
+        return;
+    };
+    for key in ["a", "b", "c", "d", "e", "f"] {
+        match map.get_kw(key) {
+            Some(value) if matches!(value, Value::Integer(_)) || value.as_f64().is_some() => {}
+            Some(_) => errors.push(format!("shape {shape} :{field} :{key} is not a number")),
+            None => errors.push(format!("shape {shape} :{field} has no :{key}")),
         }
     }
 }
@@ -1717,8 +1760,68 @@ mod tests {
         map.insert(Value::kw(key), value);
     }
 
+    fn base_shape_attrs(id: Uuid) -> Vec<(Value, Value)> {
+        let number = |value: f64| Value::Double(value);
+        let point =
+            |x: f64, y: f64| Value::map([(Value::kw("x"), number(x)), (Value::kw("y"), number(y))]);
+        let matrix = Value::map([
+            (Value::kw("a"), number(1.0)),
+            (Value::kw("b"), number(0.0)),
+            (Value::kw("c"), number(0.0)),
+            (Value::kw("d"), number(1.0)),
+            (Value::kw("e"), number(0.0)),
+            (Value::kw("f"), number(0.0)),
+        ]);
+        vec![
+            (Value::kw("name"), Value::str("Shape")),
+            (Value::kw("x"), number(0.0)),
+            (Value::kw("y"), number(0.0)),
+            (Value::kw("width"), number(10.0)),
+            (Value::kw("height"), number(10.0)),
+            (
+                Value::kw("selrect"),
+                Value::map([
+                    (Value::kw("x"), number(0.0)),
+                    (Value::kw("y"), number(0.0)),
+                    (Value::kw("width"), number(10.0)),
+                    (Value::kw("height"), number(10.0)),
+                ]),
+            ),
+            (
+                Value::kw("points"),
+                Value::vector([
+                    point(0.0, 0.0),
+                    point(10.0, 0.0),
+                    point(10.0, 10.0),
+                    point(0.0, 10.0),
+                ]),
+            ),
+            (Value::kw("transform"), matrix.clone()),
+            (Value::kw("transform-inverse"), matrix),
+            (Value::kw("parent-id"), Value::Uuid(id)),
+            (Value::kw("frame-id"), Value::Uuid(id)),
+        ]
+    }
+
+    fn with_base_attrs(shape: Value) -> Value {
+        let Value::Map(mut map) = shape else {
+            panic!("shape is a map");
+        };
+        let id = map
+            .get_kw("id")
+            .and_then(Value::as_uuid)
+            .expect("shape has an id");
+        for (key, value) in base_shape_attrs(id) {
+            if map.get(&key).is_none() {
+                map.insert(key, value);
+            }
+        }
+        Value::Map(map)
+    }
+
     fn file_with_shape(shape: Value) -> Value {
         let page = Uuid::from_u128(1);
+        let shape = with_base_attrs(shape);
         let mut data = valid_file();
         set_key(
             &mut data,
@@ -1754,12 +1857,12 @@ mod tests {
                             Value::kw("objects"),
                             Value::map([(
                                 Value::Uuid(shape),
-                                Value::map([
+                                with_base_attrs(Value::map([
                                     (Value::kw("id"), Value::Uuid(shape)),
                                     (Value::kw("type"), Value::kw("rect")),
                                     (Value::kw("x"), Value::Integer(0)),
                                     (Value::kw("width"), Value::Double(10.0)),
-                                ]),
+                                ])),
                             )]),
                         ),
                     ]),
@@ -2016,7 +2119,9 @@ mod tests {
         assert!(errors.iter().any(|error| error.contains("non-uuid entry")));
         assert!(errors.iter().any(|error| error.contains("non-map entry")));
         assert!(errors.iter().any(|error| error.contains(":selrect :x")));
-        assert!(errors.iter().any(|error| error.contains(":points :y")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains(":points entry :y")));
     }
 
     #[test]
@@ -2987,6 +3092,118 @@ mod tests {
                 errors.iter().any(|error| error.contains(fragment)),
                 "{dump}"
             );
+        }
+    }
+
+    #[test]
+    fn shape_base_fields_are_required() {
+        let shape = Uuid::from_u128(2);
+        let page = Uuid::from_u128(1);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "pages-index",
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("name"), Value::str("Page 1")),
+                    (
+                        Value::kw("objects"),
+                        Value::map([(
+                            Value::Uuid(shape),
+                            Value::map([
+                                (Value::kw("id"), Value::Uuid(shape)),
+                                (Value::kw("type"), Value::kw("rect")),
+                            ]),
+                        )]),
+                    ),
+                ]),
+            )]),
+        );
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        for fragment in [
+            "has no :name",
+            "has no :x",
+            "has no :y",
+            "has no :width",
+            "has no :height",
+            "has no :selrect",
+            "has no :points",
+            "has no :transform",
+            "has no :transform-inverse",
+            "has no :parent-id",
+            "has no :frame-id",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(fragment)),
+                "{dump}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_geometry_values_are_typed() {
+        let shape = Uuid::from_u128(2);
+        let data = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("rect")),
+            (Value::kw("name"), Value::Integer(1)),
+            (
+                Value::kw("selrect"),
+                Value::map([(Value::kw("x"), Value::str("wide"))]),
+            ),
+            (
+                Value::kw("points"),
+                Value::vector([Value::map([(Value::kw("y"), Value::str("tall"))])]),
+            ),
+            (
+                Value::kw("transform"),
+                Value::map([(Value::kw("a"), Value::str("1"))]),
+            ),
+            (Value::kw("parent-id"), Value::str("nope")),
+            (Value::kw("x"), Value::Nil),
+        ]));
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        for fragment in [
+            ":name is not a string",
+            ":selrect :x is not a number",
+            ":selrect has no :y",
+            ":points entry :y is not a number",
+            ":transform :a is not a number",
+            ":transform has no :b",
+            ":parent-id is not a uuid",
+            ":x is not a number",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(fragment)),
+                "{dump}"
+            );
+        }
+    }
+
+    #[test]
+    fn nil_geometry_is_allowed_for_bool_and_path() {
+        let shape = Uuid::from_u128(2);
+        for kind in ["bool", "path"] {
+            let data = file_with_shape(Value::map([
+                (Value::kw("id"), Value::Uuid(shape)),
+                (Value::kw("type"), Value::kw(kind)),
+                (Value::kw("x"), Value::Nil),
+                (Value::kw("y"), Value::Nil),
+                (Value::kw("width"), Value::Nil),
+                (Value::kw("height"), Value::Nil),
+            ]));
+            let errors = validate_file_data(&data);
+            for key in ["x", "y", "width", "height"] {
+                let prefix = format!("shape {shape} :{key}");
+                assert!(
+                    !errors.iter().any(|error| error.starts_with(&prefix)),
+                    "{kind}: {errors:?}"
+                );
+            }
         }
     }
 }

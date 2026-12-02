@@ -2184,6 +2184,13 @@ M241 补 interaction 必填字段：interaction 必须有 `action-type` 与
 343 条、fmt 与 clippy 通过。已知偏差：`plugin-data` 未校验，
 `overlay-position` 未按 point record 校验。
 
+M242 补 shape 基础字段必填：`:name` 字符串；几何四键必填（bool/path
+允许 nil）；`parent-id`/`frame-id` UUID；`:selrect` 为 rect；`:points`
+为点集合；`:transform`/`:transform-inverse` 为 a–f 数字矩阵。
+`file_schema` 33 条、rpc 全量 346 条、fmt 与 clippy 通过。已知偏差：
+`plugin-data` 未校验，`overlay-position` 只校验 x/y，没有真实老文件
+语料做回归。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

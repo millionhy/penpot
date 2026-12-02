@@ -1052,6 +1052,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `offset-effect`，push 要求 `direction`。`file_schema` 30 条、rpc
   全量 343 条、fmt 与 clippy 通过。已知偏差：`plugin-data` 未校验，
   `overlay-position` 未按 point record 校验。
+- M242 已有：shape 基础字段必填。`name` 字符串；几何四键必填
+  （bool/path 允许 nil）；`parent-id`/`frame-id` UUID；`selrect` 为
+  rect；`points` 为点集合；`transform`/`transform-inverse` 为 a–f
+  矩阵。`file_schema` 33 条、rpc 全量 346 条、fmt 与 clippy 通过。
+  已知偏差：`plugin-data` 未校验，`overlay-position` 只校验 x/y。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
