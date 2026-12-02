@@ -523,12 +523,22 @@ fn spawn_rlimit_watcher(limiter: Arc<RateLimiter>, path: PathBuf) {
             // own `^{:refresh ...}` metadata, and Clojure re-arms from the
             // freshly loaded state.
             tokio::time::sleep(refresh_interval(limiter.table().refresh())).await;
-            if let Err(error) = limiter.reload(&path.to_string_lossy()) {
-                tracing::warn!(
-                    %error,
-                    path = %path.display(),
-                    "rlimit config reload failed"
-                );
+            match limiter.reload_if_modified(&path.to_string_lossy()) {
+                Ok(true) => {
+                    tracing::info!(
+                        limits = limiter.table().len(),
+                        path = %path.display(),
+                        "rlimit config refreshed"
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "rlimit config reload failed"
+                    );
+                }
             }
         }
     });

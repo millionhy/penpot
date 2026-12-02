@@ -1230,6 +1230,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M304 已有：rlimit 配置改动检测。`RateLimiter` 记住上次成功加载的
+  mtime，watcher 只在文件改动时重新解析；坏文件保留旧表并在下一轮重试。
 - M303 已有：rlimit 刷新间隔自适应。watcher 每轮 reload 后重新读
   `rlimit.edn` 的 `^{:refresh ...}`，下一轮按新间隔 sleep，改配置不必重启；
   低于 100ms 的值抬到 100ms，避免忙循环。server 20 条 + 2 条 live 通过。

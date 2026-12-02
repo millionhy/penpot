@@ -581,6 +581,8 @@ pub struct RateLimiter {
     backend: Arc<dyn RateLimitBackend>,
     tenant: String,
     soft: bool,
+    /// Mtime of the last successful load, used by [`Self::reload_if_modified`].
+    modified: Mutex<Option<SystemTime>>,
 }
 
 impl RateLimiter {
@@ -592,6 +594,7 @@ impl RateLimiter {
             backend: Arc::new(MemoryRateLimitBackend::new()),
             tenant: "default".to_owned(),
             soft: false,
+            modified: Mutex::new(None),
         }
     }
 
@@ -607,6 +610,7 @@ impl RateLimiter {
             backend,
             tenant: tenant.into(),
             soft: false,
+            modified: Mutex::new(None),
         }
     }
 
@@ -623,7 +627,13 @@ impl RateLimiter {
     ///
     /// Returns the I/O or parse error.
     pub fn from_file(path: &str) -> Result<Self, String> {
-        Ok(Self::new(LimitTable::from_file(path)?))
+        let table = LimitTable::from_file(path)?;
+        let limiter = Self::new(table);
+        *limiter
+            .modified
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = file_modified(path);
+        Ok(limiter)
     }
 
     /// The parsed table.
@@ -652,6 +662,46 @@ impl RateLimiter {
             *current = Arc::new(table);
         }
         Ok(())
+    }
+
+    /// Reread `path` only when its mtime changed since the last load.
+    ///
+    /// `app.rpc.rlimit/refresh-config` compares `last-modified-time` before
+    /// it parses the file, so an unchanged file costs one stat per tick. A
+    /// parse error keeps the old table and does not record the new mtime, so
+    /// the next tick retries.
+    ///
+    /// # Errors
+    ///
+    /// Returns the stat, I/O or parse error; the old table stays active.
+    pub fn reload_if_modified(&self, path: &str) -> Result<bool, String> {
+        let modified = std::fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .map_err(|error| error.to_string())?;
+        {
+            let seen = self
+                .modified
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *seen == Some(modified) {
+                return Ok(false);
+            }
+        }
+        let table = LimitTable::from_file(path)?;
+        {
+            let mut current = self
+                .table
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if **current != table {
+                *current = Arc::new(table);
+            }
+        }
+        *self
+            .modified
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(modified);
+        Ok(true)
     }
 
     /// Charge one request of `command` to `subject`.
@@ -717,6 +767,12 @@ impl RateLimiter {
 
 fn normalize_command(name: &str) -> String {
     name.strip_prefix("main/").unwrap_or(name).to_owned()
+}
+
+fn file_modified(path: &str) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
 }
 
 /// `concat own default` then keep the first limit for each name, matching
@@ -1433,6 +1489,53 @@ mod tests {
         std::fs::write(&path, "{:default [[:w :window \"1/m\"]]}").expect("rewrite");
         limiter.reload(&path.to_string_lossy()).expect("reload");
         assert!(!allowed(limiter.check_at("main", "x", "a", now).await));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Push `path`'s mtime forward so a rewrite is visible even on a coarse
+    /// file clock.
+    fn bump_mtime(path: &std::path::Path) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for mtime");
+        file.set_modified(SystemTime::now() + Duration::from_secs(1))
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn reload_if_modified_skips_an_unchanged_file() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "penpot-rlimit-modified-{}-{stamp}.edn",
+            std::process::id()
+        ));
+        std::fs::write(&path, "{:default [[:w :window \"10/m\"]]}").expect("write");
+        let limiter = RateLimiter::from_file(&path.to_string_lossy()).expect("limiter");
+        let path_str = path.to_string_lossy().into_owned();
+
+        assert!(
+            !limiter.reload_if_modified(&path_str).expect("stat"),
+            "the file did not change since `from_file`"
+        );
+
+        std::fs::write(&path, "{:default [[:w :window \"1/m\"]]}").expect("rewrite");
+        bump_mtime(&path);
+        assert!(limiter.reload_if_modified(&path_str).expect("reload"));
+        assert!(
+            !limiter.reload_if_modified(&path_str).expect("second stat"),
+            "the new mtime was recorded"
+        );
+        let loaded = limiter.table();
+
+        // A broken rewrite keeps the last good table and retries next tick.
+        std::fs::write(&path, "{:default [").expect("break");
+        bump_mtime(&path);
+        assert!(limiter.reload_if_modified(&path_str).is_err());
+        assert_eq!(*limiter.table(), *loaded);
         let _ = std::fs::remove_file(&path);
     }
 
