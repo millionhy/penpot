@@ -786,11 +786,71 @@ fn check_set_tokens_lib(change: &Map, errors: &mut Vec<String>) {
     match change.get_kw("tokens-lib") {
         None => errors.push("set-tokens-lib has no :tokens-lib".to_owned()),
         Some(value) if value.is_nil() => {}
-        Some(Value::Tagged { tag, .. }) if tag.starts_with("penpot/tokens-lib") => {}
+        Some(Value::Tagged { tag, rep }) if tag == "penpot/tokens-lib/v1.4" => {
+            check_tokens_lib_value(rep, errors);
+        }
+        Some(Value::Tagged { tag, .. }) => {
+            errors.push(format!(
+                "set-tokens-lib :tokens-lib has unsupported tag {tag}"
+            ));
+        }
         Some(Value::Map(_) | Value::OrderedMap(_)) => {}
         Some(_) => {
             errors.push("set-tokens-lib :tokens-lib is not a tokens library or nil".to_owned());
         }
+    }
+}
+
+/// `schema:tokens-lib` wraps `[sets themes active-themes]`; the three fields
+/// are also accepted in map form. Plain maps stay open until the DTCG decode
+/// path lands, so only the tagged v1.4 payload is checked here.
+fn check_tokens_lib_value(rep: &Value, errors: &mut Vec<String>) {
+    match rep {
+        Value::List(items) | Value::Array(items) => {
+            let [sets, themes, active] = items.as_slice() else {
+                errors.push(format!(
+                    "set-tokens-lib :tokens-lib must hold 3 items, found {}",
+                    items.len()
+                ));
+                return;
+            };
+            check_ordered_map_value(sets, "set-tokens-lib :sets", errors);
+            check_ordered_map_value(themes, "set-tokens-lib :themes", errors);
+            check_string_set_value(active, "set-tokens-lib :active-themes", errors);
+        }
+        Value::Map(map) | Value::OrderedMap(map) => {
+            for (key, label) in [
+                ("sets", "set-tokens-lib :sets"),
+                ("themes", "set-tokens-lib :themes"),
+                ("active-themes", "set-tokens-lib :active-themes"),
+            ] {
+                match map.get_kw(key) {
+                    Some(value) if key == "active-themes" => {
+                        check_string_set_value(value, label, errors);
+                    }
+                    Some(value) => check_ordered_map_value(value, label, errors),
+                    None => errors.push(format!("set-tokens-lib has no :{key}")),
+                }
+            }
+        }
+        _ => errors.push("set-tokens-lib :tokens-lib payload is not a list or map".to_owned()),
+    }
+}
+
+fn check_ordered_map_value(value: &Value, label: &str, errors: &mut Vec<String>) {
+    if !matches!(value, Value::OrderedMap(_)) {
+        errors.push(format!("{label} is not an ordered map"));
+    }
+}
+
+fn check_string_set_value(value: &Value, label: &str, errors: &mut Vec<String>) {
+    match value {
+        Value::Set(items) | Value::OrderedSet(items) => {
+            if items.iter().any(|item| item.as_str().is_none()) {
+                errors.push(format!("{label} holds a non-string"));
+            }
+        }
+        _ => errors.push(format!("{label} is not a set of strings")),
     }
 }
 
@@ -5688,6 +5748,96 @@ mod tests {
 
         for change in changes {
             assert_eq!(validate_change(&change), Vec::<String>::new(), "{change:?}");
+        }
+    }
+
+    fn tokens_lib_v14(sets: Value, themes: Value, active: Value) -> Value {
+        Value::tagged(
+            "penpot/tokens-lib/v1.4",
+            Value::List(vec![sets, themes, active]),
+        )
+    }
+
+    fn ordered_map_empty() -> Value {
+        Value::OrderedMap(Map::new())
+    }
+
+    fn string_set(values: &[&str]) -> Value {
+        let mut set = transit::Set::new();
+        for value in values {
+            set.insert(Value::str(*value));
+        }
+        Value::Set(set)
+    }
+
+    #[test]
+    fn validate_change_checks_the_tokens_library_envelope() {
+        let change =
+            |lib: Value| Value::map([(kw("type"), kw("set-tokens-lib")), (kw("tokens-lib"), lib)]);
+        let valid = tokens_lib_v14(
+            ordered_map_empty(),
+            ordered_map_empty(),
+            string_set(&["/group/theme"]),
+        );
+        assert_eq!(validate_change(&change(valid)), Vec::<String>::new());
+
+        let mut non_string = transit::Set::new();
+        non_string.insert(Value::Integer(1));
+        let cases = [
+            (
+                Value::tagged("penpot/tokens-lib/v1.3", Value::List(vec![])),
+                "has unsupported tag penpot/tokens-lib/v1.3",
+            ),
+            (
+                Value::tagged(
+                    "penpot/tokens-lib/v1.4",
+                    Value::List(vec![ordered_map_empty()]),
+                ),
+                "must hold 3 items, found 1",
+            ),
+            (
+                tokens_lib_v14(Value::Map(Map::new()), ordered_map_empty(), string_set(&[])),
+                ":sets is not an ordered map",
+            ),
+            (
+                tokens_lib_v14(ordered_map_empty(), Value::Map(Map::new()), string_set(&[])),
+                ":themes is not an ordered map",
+            ),
+            (
+                tokens_lib_v14(
+                    ordered_map_empty(),
+                    ordered_map_empty(),
+                    Value::List(vec![Value::str("/group/theme")]),
+                ),
+                ":active-themes is not a set of strings",
+            ),
+            (
+                tokens_lib_v14(
+                    ordered_map_empty(),
+                    ordered_map_empty(),
+                    Value::Set(non_string),
+                ),
+                ":active-themes holds a non-string",
+            ),
+            (
+                Value::tagged("penpot/tokens-lib/v1.4", Value::str("nope")),
+                "payload is not a list or map",
+            ),
+            (
+                Value::tagged(
+                    "penpot/tokens-lib/v1.4",
+                    Value::map([(kw("sets"), ordered_map_empty())]),
+                ),
+                "has no :themes",
+            ),
+        ];
+
+        for (lib, expected) in cases {
+            let errors = validate_change(&change(lib));
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "expected {expected:?} in {errors:?}"
+            );
         }
     }
 

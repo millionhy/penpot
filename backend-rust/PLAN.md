@@ -2705,6 +2705,14 @@ M331 让 assign 操作对齐键口径：schema:operation 的 :assign 声明
 条（新增字符串键拒绝）、pg 76 条、rpc lib 347 条、rpc 文件集成 159 条
 通过；fmt 与 clippy 通过。
 
+M332 让 set-tokens-lib 对齐 schema:change 的 tokens-lib 口径：
+check_set_tokens_lib 只接受 penpot/tokens-lib/v1.4，payload 必须是
+[sets themes active-themes] 三项（list 或 array）或三键 map；sets 与
+themes 必须是有序 map，active-themes 必须是字符串集合。旧 tag 报
+unsupported tag。changes 82 条（新增 1 条外层结构表）、pg 76 条、
+rpc lib 347 条、rpc 文件集成 159 条通过；fmt 与 clippy 通过。已知偏差：
+普通 map 仍未深校验，v1.1–v1.3 读侧迁移未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

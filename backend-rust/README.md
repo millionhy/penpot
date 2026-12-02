@@ -1230,6 +1230,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M332 已有：`set-tokens-lib` 外层结构。只接受
+  `penpot/tokens-lib/v1.4`，payload 必须是三项 list/array 或三键 map，
+  `sets`/`themes` 必须有序 map，`active-themes` 必须是字符串集合；
+  旧 tag 报「has unsupported tag」。changes 82 条、pg 76 条、rpc lib
+  347 条、rpc 文件集成 159 条通过。已知偏差：普通 map 维持开放口径，
+  v1.1–v1.3 读侧迁移未接。
 - M331 已有：assign 操作键口径。`mod-obj` 的 assign `:value` 每个键都必须是
   关键字，字符串键报「has a non-keyword key」。changes 81 条、pg 76 条、
   rpc lib 347 条、rpc 文件集成 159 条通过。
