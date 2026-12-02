@@ -2800,6 +2800,14 @@ run_import_v1：按缩略图 media-id 选择桶上传对象，合并团队 featu
 偏差：v1 不跑文件迁移，缺存储对象时报 invalid-binfile-v1，未跑
 live PG。
 
+M344 让导入执行文件迁移：StoredFile 新增 migrations 字段，命令在
+写事务前对每个文件调用 file_migrations::migrate_file（空历史按声明
+版本合成 legacy 集合），回写 data/version/迁移集合并合并迁移 features；
+v1 与 v3 共用。PG write_import 在 file_data 之后按 unnest(text[])
+写 file_migration 行。rpc binfile 27 条、binfile 122 条、rpc lib 347
+条、pg lib 76 条通过；fmt 与 clippy 通过。已知偏差：迁移用空库集合，
+未跑 live PG，file-schema-validation 未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

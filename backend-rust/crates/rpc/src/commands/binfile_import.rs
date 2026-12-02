@@ -17,6 +17,7 @@ use crate::auth::Clock;
 use crate::binfile_import::{BinfileImportSessions, BinfileImportStore};
 use crate::climit::command_limits;
 use crate::context::CommandContext;
+use crate::file_migrations;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
 use crate::response::{CommandResult, SseEvent};
@@ -322,6 +323,7 @@ async fn run_import_v3(
     let mut write =
         binfile::plan_write(&entries, &plan, &file_ids, &object_ids, timestamp_ms, false)
             .map_err(|error| invalid_binfile(&error.to_string()))?;
+    apply_file_migrations(&mut write)?;
     append_library_relations(&mut write, &plan, &file_ids, &decisions);
     merge_file_features(store, team_id, enabled_features, &mut write).await?;
     store
@@ -386,6 +388,7 @@ async fn run_import_v1(
 
     let mut write = binfile::plan_v1_write(&archive, &ids, timestamp_ms, name)
         .map_err(|error| invalid_v1(&error.to_string()))?;
+    apply_file_migrations(&mut write)?;
     merge_file_features(store, team_id, enabled_features, &mut write).await?;
     store
         .write_import(&write, profile_id, project_id, timestamp_ms)
@@ -395,6 +398,22 @@ async fn run_import_v1(
         plan: None,
         resolution: binfile::Resolution::default(),
     })
+}
+
+/// `process-file`'s migration step. Every imported file starts without
+/// `file_migration` rows, so the pass seeds the legacy ids from the declared
+/// version, applies the pending transforms and records the full set.
+fn apply_file_migrations(write: &mut binfile::ImportWritePlan) -> Result<(), Cause> {
+    for file in &mut write.files {
+        let mut data = file.file.data.clone();
+        let outcome =
+            file_migrations::migrate_file(file.file.version, &[], file.file.id, &mut data)?;
+        file.file.data = data;
+        file.file.version = Some(outcome.version);
+        file.file.migrations = outcome.migrations;
+        file.file.features.extend(outcome.features);
+    }
+    Ok(())
 }
 
 /// Team features plus the file's own, minus frontend-only entries.

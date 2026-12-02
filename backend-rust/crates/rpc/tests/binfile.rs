@@ -1457,6 +1457,21 @@ async fn import_binfile_writes_a_v3_archive() {
     assert!(file.media[0].is_local);
     assert_eq!(file.media[0].file_id, file.file.id);
     assert_eq!(file.media[0].media_id, IMPORT_OBJECT);
+    assert_eq!(
+        file.file.version,
+        Some(rpc::commands::file_create::FILE_VERSION)
+    );
+    assert_eq!(
+        file.file.migrations.len(),
+        rpc::commands::file_create::AVAILABLE_MIGRATIONS.len()
+    );
+    assert!(
+        file.file
+            .data
+            .as_map()
+            .is_some_and(|data| data.get_kw("version").is_none()),
+        "migrated data keeps no version key"
+    );
     assert!(payload.contains(&file.file.id.to_string()), "{payload}");
 }
 
@@ -1508,6 +1523,14 @@ async fn import_binfile_writes_a_v1_binfile() {
     assert_eq!(file.media[0].file_id, file.file.id);
     assert_eq!(file.media[0].media_id, IMPORT_OBJECT);
     assert_eq!(file.media[0].thumbnail_id, Some(IMPORT_OBJECT));
+    assert_eq!(
+        file.file.version,
+        Some(rpc::commands::file_create::FILE_VERSION)
+    );
+    assert_eq!(
+        file.file.migrations.len(),
+        rpc::commands::file_create::AVAILABLE_MIGRATIONS.len()
+    );
     assert_eq!(file.thumbnails.len(), 1);
     assert_eq!(file.thumbnails[0].media_id, IMPORT_OBJECT);
     assert!(file.thumbnails[0]

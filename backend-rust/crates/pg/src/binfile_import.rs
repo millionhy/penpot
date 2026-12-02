@@ -62,6 +62,11 @@ const SQL_INSERT_FILE_DATA: &str = "INSERT INTO file_data \
          to_timestamp($4::bigint::double precision / 1000.0), \
          to_timestamp($4::bigint::double precision / 1000.0))";
 
+/// `fmigr/upsert-migrations!` for the ids the import pass recorded.
+const SQL_INSERT_MIGRATIONS: &str = "INSERT INTO file_migration (file_id, name) \
+ SELECT $1, unnest($2::text[]) \
+    ON CONFLICT DO NOTHING";
+
 /// `import-file`'s `:file-media-object` insert. New imports use fresh ids, so
 /// a conflict can only mean a duplicate inside the archive; Clojure keeps the
 /// first row in that case.
@@ -206,6 +211,14 @@ impl BinfileImportStore for PgBinfileImportStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(db::map_sqlx)?;
+            if !stored.migrations.is_empty() {
+                sqlx::query(SQL_INSERT_MIGRATIONS)
+                    .bind(stored.id)
+                    .bind(&stored.migrations)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db::map_sqlx)?;
+            }
             for media in &file.media {
                 sqlx::query(SQL_INSERT_MEDIA)
                     .bind(media.id)

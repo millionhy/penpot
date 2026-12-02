@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M343 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M344 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1230,6 +1230,14 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M344 已有：导入时文件迁移。`StoredFile` 新增 `migrations` 字段，
+  `import-binfile` 与 `clone-template` 在写事务前对每个文件调用
+  `file_migrations::migrate_file`（空历史按声明版本合成 legacy 集合），
+  回写 `data`/`version`/迁移集合并合并迁移 features；v1 与 v3 共用。
+  PG `write_import` 在 `file_data` 之后写 `file_migration` 行。
+  rpc binfile 27 条、binfile 122 条、rpc lib 347 条、pg lib 76 条通过。
+  已知偏差：迁移用空库集合，未跑 live PG，`file-schema-validation`
+  未接。
 - M343 已有：binfile v1 导入。`import-binfile` 与 `clone-template` 接受
   v1 格式：`crates/binfile/src/v1.rs` 解析 17 字节头后的 zstd 流与
   metadata/files/rels/sobjects 四段（mark 1/2/3/4/5 + Fressian），

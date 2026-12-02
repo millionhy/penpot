@@ -244,6 +244,7 @@ pub fn plan_write(
                 is_shared: Some(file.is_shared),
                 has_media_trimmed: Some(file.has_media_trimmed),
                 features: file.features.clone(),
+                migrations: Vec::new(),
                 generated_by: None,
                 referer: None,
                 data: process_file_data(Value::Map(file.data.clone()), file_id, &index),

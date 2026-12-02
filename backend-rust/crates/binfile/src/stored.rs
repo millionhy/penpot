@@ -41,6 +41,8 @@ pub struct StoredFile {
     pub is_shared: Option<bool>,
     pub has_media_trimmed: Option<bool>,
     pub features: Vec<String>,
+    /// `file_migration` rows the import records.
+    pub migrations: Vec<String>,
     pub generated_by: Option<String>,
     pub referer: Option<String>,
     /// `file.data` with nil slots removed and the new ids injected.
@@ -75,6 +77,7 @@ pub fn stored_file(
         is_shared: file.document.is_shared,
         has_media_trimmed: file.document.has_media_trimmed,
         features: file.document.features.clone(),
+        migrations: Vec::new(),
         generated_by: manifest.generated_by.clone(),
         referer: manifest.referer.clone(),
         data: stored_file_data(file, id, index),
