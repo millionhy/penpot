@@ -18,7 +18,7 @@ use rpc::file_update::{
     auto_snapshot_label, AutoSnapshotPolicy, FileDataWriter, FileUpdateInput, FileUpdateResult,
     FileUpdateStore, LaggedChange,
 };
-use rpc::file_validation;
+use rpc::file_validation::{self, Libraries};
 use sqlx::Row;
 use transit::{Map, Value};
 use uuid::Uuid;
@@ -59,6 +59,30 @@ const SQL_LOCK_FILE: &str = "SELECT f.id, \
   WHERE f.id = $1 \
     AND f.deleted_at IS NULL \
     FOR UPDATE OF f";
+
+/// `bfc/get-resolved-file-libraries`, without the columns the validation pass
+/// does not read. The recursive arm follows indirect libraries; every row is
+/// returned once and deleted libraries are skipped.
+const SQL_LIBRARY_FILES: &str = "WITH RECURSIVE libs AS ( \
+        SELECT fl.id \
+          FROM file AS fl \
+          JOIN file_library_rel AS flr ON (flr.library_file_id = fl.id) \
+         WHERE flr.file_id = $1 \
+        UNION \
+        SELECT fl.id \
+          FROM file AS fl \
+          JOIN file_library_rel AS flr ON (flr.library_file_id = fl.id) \
+          JOIN libs AS l ON (flr.file_id = l.id) \
+    ) \
+    SELECT f.id, \
+           COALESCE(fd.backend, 'legacy-db') AS backend, \
+           fd.metadata->>'storage-ref-id' AS storage_ref_id, \
+           CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
+                THEN f.data ELSE fd.data END AS data \
+      FROM file AS f \
+      LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id) \
+     WHERE f.id IN (SELECT id FROM libs) \
+       AND f.deleted_at IS NULL";
 
 /// `db/update! :team {:features ...}` from the command's inheritance branch.
 const SQL_UPDATE_TEAM_FEATURES: &str = "UPDATE team SET features = $2 WHERE id = $1";
@@ -288,7 +312,19 @@ impl FileUpdateStore for PgFileUpdateStore {
                 .policy
                 .should_snapshot(locked.revn, locked.modified_at_ms, input.timestamp_ms)
         });
-        let built = build_data(self.blob_store.as_deref(), &locked, &input, take_snapshot).await?;
+        let libraries = if input.validation.strict || input.validation.soft {
+            load_libraries(&mut tx, input.file_id, self.blob_store.as_deref()).await?
+        } else {
+            Libraries::new()
+        };
+        let built = build_data(
+            self.blob_store.as_deref(),
+            &locked,
+            &input,
+            take_snapshot,
+            &libraries,
+        )
+        .await?;
         if let (Some(settings), Some(snapshot)) = (self.snapshots, built.snapshot.as_deref()) {
             let delay = snapshot_deletion_delay_ms(
                 settings.deletion_delay_ms,
@@ -430,6 +466,7 @@ async fn build_data(
     locked: &LockedFile,
     input: &FileUpdateInput,
     take_snapshot: bool,
+    libraries: &Libraries,
 ) -> Result<BuiltData, Cause> {
     let data = decode_file_blob(
         locked.backend,
@@ -477,8 +514,13 @@ async fn build_data(
     };
     changes::process_changes_at(&mut data, &input.changes, input.timestamp_ms)?;
     if input.validation.strict || input.validation.soft {
-        let errors =
-            file_validation::validate_affected(input.file_id, &features, &data, &input.changes);
+        let errors = file_validation::validate_affected_with_libraries(
+            input.file_id,
+            &features,
+            &data,
+            libraries,
+            &input.changes,
+        );
         if !errors.is_empty() {
             if input.validation.strict {
                 return Err(file_validation::referential_integrity(
@@ -509,6 +551,42 @@ fn encode_data(value: &Value, code: &str) -> Result<Vec<u8>, Cause> {
             Some(&format!("the file data could not be encoded: {error}")),
         )
     })
+}
+
+/// Decode every library file linked to `file_id` (direct or indirect).
+///
+/// Mirrors `get-resolved-file-libraries`: the reference implementation hands
+/// the validation pass a map from library file id to that file's decoded
+/// `:data`. Libraries are not migrated here.
+async fn load_libraries(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    file_id: Uuid,
+    blob_store: Option<&dyn FileBlobStore>,
+) -> Result<Libraries, Cause> {
+    let rows = sqlx::query(SQL_LIBRARY_FILES)
+        .bind(file_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db::map_sqlx)?;
+    let mut libraries = Libraries::new();
+    for row in rows {
+        let id: Uuid = row.try_get("id").map_err(db::map_sqlx)?;
+        if id == file_id {
+            continue;
+        }
+        let backend: String = row.try_get("backend").map_err(db::map_sqlx)?;
+        let storage_ref_id: Option<String> = row.try_get("storage_ref_id").map_err(db::map_sqlx)?;
+        let data: Option<Vec<u8>> = row.try_get("data").map_err(db::map_sqlx)?;
+        let decoded = decode_file_blob(
+            FileDataBackend::parse(&backend)?,
+            data.as_deref(),
+            storage_ref_id.as_deref(),
+            blob_store,
+        )
+        .await?;
+        libraries.insert(id, decoded);
+    }
+    Ok(libraries)
 }
 
 /// `fsnap/create!` inside the update transaction, so the snapshot always
@@ -961,7 +1039,7 @@ mod tests {
             Value::kw("options"),
             Value::map([(Value::kw("base-font-size"), Value::str("16px"))]),
         )]));
-        let built = build_data(None, &locked, &update_input(), true)
+        let built = build_data(None, &locked, &update_input(), true, &Libraries::new())
             .await
             .expect("build");
 
@@ -995,7 +1073,7 @@ mod tests {
             Value::kw("options"),
             Value::Map(transit::Map::new()),
         )]));
-        let built = build_data(None, &locked, &update_input(), false)
+        let built = build_data(None, &locked, &update_input(), false, &Libraries::new())
             .await
             .expect("build");
         assert!(built.snapshot.is_none());
@@ -1045,7 +1123,7 @@ mod tests {
 
         let mut input = update_input();
         input.features = vec!["fdata/pointer-map".to_owned()];
-        let built = build_data(None, &locked, &input, true)
+        let built = build_data(None, &locked, &input, true, &Libraries::new())
             .await
             .expect("build");
         assert_eq!(
@@ -1100,7 +1178,7 @@ mod tests {
     #[tokio::test]
     async fn current_files_skip_the_migration_pass() {
         let locked = locked_file(Value::Map(transit::Map::new()));
-        let built = build_data(None, &locked, &update_input(), false)
+        let built = build_data(None, &locked, &update_input(), false, &Libraries::new())
             .await
             .expect("build");
         assert_eq!(built.version, locked.version);

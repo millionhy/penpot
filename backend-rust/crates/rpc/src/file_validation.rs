@@ -1,13 +1,14 @@
 //! Referential integrity validation for `update-file` (M214).
 //!
 //! Ports the page and component checks of
-//! `app.common.files.validate/validate-file-affected` that do not need
-//! external library files. The command runs this after applying the
-//! changes and before persisting, under the `file-validation` flag.
+//! `app.common.files.validate/validate-file-affected`. The command runs this
+//! after applying the changes and before persisting, under the
+//! `file-validation` flag.
 //!
-//! Component instance contexts are not checked yet; a shape with a
-//! `:component-id` only gets the structural head check. This keeps the
-//! pass from inventing errors for data it cannot resolve.
+//! Component references resolve in the current file and, when the caller
+//! supplies them, in the linked libraries (`:libs` of the reference
+//! implementation). A reference to a file that was not loaded stays
+//! undecidable and produces no error.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -28,6 +29,47 @@ const SHAPE_CHANGE_TYPES: [&str; 7] = [
     "reorder-children",
     "reg-objects",
 ];
+
+/// Resolved library files available to a validation pass.
+///
+/// Mirrors `get-resolved-file-libraries`: a map from file id to that file's
+/// `:data` map. The current file is deliberately absent; the validator reads
+/// it from the data under test.
+#[derive(Debug, Clone, Default)]
+pub struct Libraries {
+    files: HashMap<Uuid, Value>,
+}
+
+impl Libraries {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, file_id: Uuid, data: Value) {
+        self.files.insert(file_id, data);
+    }
+
+    #[must_use]
+    pub fn get(&self, file_id: Uuid) -> Option<&Value> {
+        self.files.get(&file_id)
+    }
+
+    #[must_use]
+    pub fn contains(&self, file_id: Uuid) -> bool {
+        self.files.contains_key(&file_id)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
 
 /// `extract-affected-ids`: the pages and components a batch touched.
 #[must_use]
@@ -77,6 +119,19 @@ pub fn validate_affected(
     data: &Value,
     changes: &[Value],
 ) -> Vec<Value> {
+    validate_affected_with_libraries(file_id, features, data, &Libraries::new(), changes)
+}
+
+/// Validate with the linked libraries resolved, so cross-file component
+/// references can be checked instead of skipped.
+#[must_use]
+pub fn validate_affected_with_libraries(
+    file_id: Uuid,
+    features: &[String],
+    data: &Value,
+    libraries: &Libraries,
+    changes: &[Value],
+) -> Vec<Value> {
     if !features.iter().any(|feature| feature == "components/v2") {
         return Vec::new();
     }
@@ -92,7 +147,7 @@ pub fn validate_affected(
             if page.is_nil() || !page_ids.contains(&page_id) {
                 continue;
             }
-            validate_page(file_id, data, page_id, page, &mut errors);
+            validate_page(file_id, data, libraries, page_id, page, &mut errors);
         }
     }
 
@@ -131,6 +186,7 @@ pub fn referential_integrity(file_id: Uuid, errors: Vec<Value>) -> Cause {
 fn validate_page(
     file_id: Uuid,
     data: &Value,
+    libraries: &Libraries,
     page_id: Uuid,
     page: &Value,
     errors: &mut Vec<Value>,
@@ -142,6 +198,7 @@ fn validate_page(
     let mut validator = Validator {
         file_id,
         data,
+        libraries,
         page_id,
         objects,
         children,
@@ -176,6 +233,7 @@ fn validate_page(
 struct Validator<'a> {
     file_id: Uuid,
     data: &'a Value,
+    libraries: &'a Libraries,
     page_id: Uuid,
     objects: &'a Map,
     children: HashMap<Uuid, HashSet<Uuid>>,
@@ -629,7 +687,7 @@ impl Validator<'_> {
             let main_is_head = component
                 .get_kw("main-instance-id")
                 .and_then(Value::as_uuid)
-                .and_then(|id| self.component_shape(&component, id))
+                .and_then(|id| self.component_shape(self.file_id, &component, id))
                 .is_some_and(|reference| is_true(&reference.shape, "main-instance"));
             if main_is_head {
                 self.report(
@@ -1088,22 +1146,38 @@ impl Validator<'_> {
     }
 
     fn library_exists(&self, shape: &Value) -> bool {
-        shape.get_kw("component-file").and_then(Value::as_uuid) == Some(self.file_id)
+        shape
+            .get_kw("component-file")
+            .and_then(Value::as_uuid)
+            .is_some_and(|file_id| file_id == self.file_id || self.libraries.contains(file_id))
+    }
+
+    /// `:data` of the current file or of a resolved library.
+    fn file_data(&self, file_id: Uuid) -> Option<&Value> {
+        if file_id == self.file_id {
+            Some(self.data)
+        } else {
+            self.libraries.get(file_id)
+        }
     }
 
     fn component_of(&self, shape: &Value) -> Option<Value> {
-        if shape.get_kw("component-file").and_then(Value::as_uuid) != Some(self.file_id) {
-            return None;
-        }
+        let file_id = shape.get_kw("component-file").and_then(Value::as_uuid)?;
         let component_id = shape.get_kw("component-id").and_then(Value::as_uuid)?;
-        self.data
+        self.file_data(file_id)?
             .get_kw("components")
             .and_then(Value::as_map)?
             .get(&Value::Uuid(component_id))
             .cloned()
     }
 
-    fn component_shape(&self, component: &Value, shape_id: Uuid) -> Option<RefShape> {
+    fn component_shape(
+        &self,
+        file_id: Uuid,
+        component: &Value,
+        shape_id: Uuid,
+    ) -> Option<RefShape> {
+        let file = self.file_data(file_id)?;
         let deleted = is_true(component, "deleted");
         if deleted {
             let shape = component
@@ -1112,6 +1186,7 @@ impl Validator<'_> {
                 .cloned()?;
             return Some(RefShape {
                 shape,
+                file_id,
                 page_id: None,
                 component_id: component.get_kw("id").and_then(Value::as_uuid),
             });
@@ -1119,8 +1194,7 @@ impl Validator<'_> {
         let page_id = component
             .get_kw("main-instance-page")
             .and_then(Value::as_uuid)?;
-        let page = self
-            .data
+        let page = file
             .get_kw("pages-index")
             .and_then(Value::as_map)?
             .get(&Value::Uuid(page_id))?;
@@ -1132,6 +1206,7 @@ impl Validator<'_> {
         let shape = get_child(objects, head, shape_id, &mut visited)?;
         Some(RefShape {
             shape,
+            file_id,
             page_id: Some(page_id),
             component_id: None,
         })
@@ -1140,13 +1215,14 @@ impl Validator<'_> {
     fn find_ref_shape(&self, shape: &Value) -> Option<RefShape> {
         let shape_ref = shape.get_kw("shape-ref").and_then(Value::as_uuid)?;
         for head in self.parent_heads(shape) {
-            if head.get_kw("component-file").and_then(Value::as_uuid) != Some(self.file_id) {
+            let Some(component_file) = head.get_kw("component-file").and_then(Value::as_uuid)
+            else {
                 continue;
-            }
+            };
             let Some(component) = self.component_of(&head) else {
                 continue;
             };
-            if let Some(reference) = self.component_shape(&component, shape_ref) {
+            if let Some(reference) = self.component_shape(component_file, &component, shape_ref) {
                 return Some(reference);
             }
         }
@@ -1213,7 +1289,7 @@ impl Validator<'_> {
     fn shape_in_reference(&self, reference: &RefShape, shape_id: Uuid) -> Option<Value> {
         if let Some(page_id) = reference.page_id {
             let page = self
-                .data
+                .file_data(reference.file_id)?
                 .get_kw("pages-index")
                 .and_then(Value::as_map)?
                 .get(&Value::Uuid(page_id))?;
@@ -1222,7 +1298,7 @@ impl Validator<'_> {
         }
         let component_id = reference.component_id?;
         let component = self
-            .data
+            .file_data(reference.file_id)?
             .get_kw("components")
             .and_then(Value::as_map)?
             .get(&Value::Uuid(component_id))?;
@@ -1326,6 +1402,7 @@ enum Context {
 
 struct RefShape {
     shape: Value,
+    file_id: Uuid,
     page_id: Option<Uuid>,
     component_id: Option<Uuid>,
 }
@@ -1762,6 +1839,16 @@ mod tests {
         validate_affected(FILE, &FEATURES.map(str::to_owned), data, &[page_change()])
     }
 
+    fn validate_with_libraries(data: &Value, libraries: &Libraries) -> Vec<Value> {
+        validate_affected_with_libraries(
+            FILE,
+            &FEATURES.map(str::to_owned),
+            data,
+            libraries,
+            &[page_change()],
+        )
+    }
+
     fn validate_components(data: &Value) -> Vec<Value> {
         let change = Value::map([
             (Value::kw("type"), Value::kw("mod-component")),
@@ -2112,6 +2199,85 @@ mod tests {
         copy_fixture_with_ref(Uuid::from_u128(30))
     }
 
+    const LIB: Uuid = Uuid::from_u128(3);
+    const LIB_PAGE: Uuid = Uuid::from_u128(4);
+    const LIB_COMPONENT: Uuid = Uuid::from_u128(0x45);
+    const LIB_MAIN_HEAD: Uuid = Uuid::from_u128(0x31);
+    const LIB_MAIN_CHILD: Uuid = Uuid::from_u128(0x21);
+
+    /// A library file whose component page holds one main instance and one
+    /// child shape.
+    fn library_fixture() -> Value {
+        let objects = Value::map([
+            (
+                Value::Uuid(ROOT_ID),
+                frame(ROOT_ID, ROOT_ID, &[LIB_MAIN_HEAD]),
+            ),
+            (
+                Value::Uuid(LIB_MAIN_HEAD),
+                with_attrs(
+                    frame(LIB_MAIN_HEAD, ROOT_ID, &[LIB_MAIN_CHILD]),
+                    &[
+                        ("component-id", Value::Uuid(LIB_COMPONENT)),
+                        ("component-file", Value::Uuid(LIB)),
+                        ("component-root", Value::Bool(true)),
+                        ("main-instance", Value::Bool(true)),
+                    ],
+                ),
+            ),
+            (
+                Value::Uuid(LIB_MAIN_CHILD),
+                rect(LIB_MAIN_CHILD, LIB_MAIN_HEAD, LIB_MAIN_HEAD),
+            ),
+        ]);
+        Value::map([
+            (
+                Value::kw("pages-index"),
+                Value::map([(
+                    Value::Uuid(LIB_PAGE),
+                    Value::map([(Value::kw("objects"), objects)]),
+                )]),
+            ),
+            (
+                Value::kw("components"),
+                Value::map([(
+                    Value::Uuid(LIB_COMPONENT),
+                    component(LIB_COMPONENT, LIB_MAIN_HEAD, LIB_PAGE),
+                )]),
+            ),
+        ])
+    }
+
+    /// A copy in the current file whose head and child reference the library
+    /// component. `head_ref` is the shape-ref of the copy head.
+    fn external_copy_fixture(head_ref: Uuid) -> Value {
+        let copy_head = Uuid::from_u128(0x10);
+        let copy_child = Uuid::from_u128(0x11);
+        let objects = vec![
+            (ROOT_ID, frame(ROOT_ID, ROOT_ID, &[copy_head])),
+            (
+                copy_head,
+                with_attrs(
+                    frame(copy_head, ROOT_ID, &[copy_child]),
+                    &[
+                        ("component-id", Value::Uuid(LIB_COMPONENT)),
+                        ("component-file", Value::Uuid(LIB)),
+                        ("component-root", Value::Bool(true)),
+                        ("shape-ref", Value::Uuid(head_ref)),
+                    ],
+                ),
+            ),
+            (
+                copy_child,
+                with_attrs(
+                    rect(copy_child, copy_head, copy_head),
+                    &[("shape-ref", Value::Uuid(LIB_MAIN_CHILD))],
+                ),
+            ),
+        ];
+        file_data(objects)
+    }
+
     fn copy_fixture_with_ref(copy_ref: Uuid) -> Value {
         let component_id = Uuid::from_u128(40);
         let copy_head = Uuid::from_u128(10);
@@ -2209,6 +2375,29 @@ mod tests {
     fn a_copy_head_must_reference_an_existing_shape() {
         let errors = validate(&copy_fixture_with_ref(Uuid::from_u128(99)));
         assert!(codes(&errors).contains(&"ref-shape-not-found".to_owned()));
+    }
+
+    #[test]
+    fn a_library_copy_resolves_its_reference() {
+        let mut libraries = Libraries::new();
+        libraries.insert(LIB, library_fixture());
+        let errors = validate_with_libraries(&external_copy_fixture(LIB_MAIN_HEAD), &libraries);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn a_library_copy_must_reference_an_existing_shape() {
+        let mut libraries = Libraries::new();
+        libraries.insert(LIB, library_fixture());
+        let errors =
+            validate_with_libraries(&external_copy_fixture(Uuid::from_u128(0x99)), &libraries);
+        assert!(codes(&errors).contains(&"ref-shape-not-found".to_owned()));
+    }
+
+    #[test]
+    fn an_unloaded_library_stays_undecidable() {
+        let errors = validate(&external_copy_fixture(Uuid::from_u128(0x99)));
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]

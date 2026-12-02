@@ -884,6 +884,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   变体容器/变体组件与 main-inside-main。`file_validation` 27 条、
   rpc 单测、pg 单测通过。已知偏差：外部库引用按不可判定跳过，
   `file-schema-validation` 与通用审计中间件未接。
+- M216 已有：外部库组件解析。`file_validation` 新增 `Libraries`
+  与 `validate_affected_with_libraries`，组件、参照图形与
+  `shape-in-reference` 都按 `component-file` 在当前文件或库文件
+  中解析；未加载的库仍按不可判定跳过。`pg` 的 `update-file` 在
+  校验开启时按递归 CTE 读取直接与间接库并逐行解码。`file_validation`
+  30 条、pg `file_update` 10 条、rpc 全量、fmt 与 clippy 通过。
+  已知偏差：库无弱引用缓存、`update-file` 仍无 live PG 用例。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

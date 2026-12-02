@@ -1992,7 +1992,13 @@ rpc 全量、pg 单测、fmt 与 clippy 通过。已知偏差：实例上下文�
 component-id/file 一致性、缺失 swap-slot、变体容器/变体组件与
 main-inside-main。`file_validation` 27 条、rpc 单测、pg 单测、
 fmt 与 clippy 通过。已知偏差：外部库引用按不可判定跳过，
-`file-schema-validation` 与通用审计中间件未接。
+`file-schema-validation` 与通用审计中间件未接。M216 补外部库解析：
+`file_validation` 新增 `Libraries` 与 `validate_affected_with_libraries`，
+组件、参照图形与 `shape-in-reference` 按 `component-file` 在当前文件
+或库文件中解析，未加载的库仍跳过。`pg` 的 `update-file` 在校验开启时
+用递归 CTE 读取直接与间接库并逐行 `decode_file_blob`，库不做迁移。
+`file_validation` 30 条、pg `file_update` 10 条、rpc 全量、fmt 与
+clippy 通过。已知偏差：库无弱引用缓存、`update-file` 无 live PG 用例。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
