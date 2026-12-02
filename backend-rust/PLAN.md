@@ -2377,6 +2377,12 @@ M271 补布局数值范围：`check_layout_gap`、padding 与 min/max 改走
 rpc lib 368 条通过，fmt 与 clippy 通过。已知偏差：grid track 的
 `:value` 仍待下一批改用安全数值检查。
 
+M272 补网格轨道数值：`check_grid_tracks` 的 `:value` 改走
+`check_non_negative_safe`，nil 仍表示未设置，负数与超出有符号 32 位
+范围的值报错；旧的非负检查已无调用者，删除该函数。新增用例覆盖
+正整数、正小数与 nil 通过，以及 `2_147_483_648` 与 `-1` 被拒。
+rpc lib 369 条通过，fmt 与 clippy 通过。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

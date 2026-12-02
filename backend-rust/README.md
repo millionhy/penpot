@@ -1161,6 +1161,8 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
 - M271 已有：布局数值范围。gap、padding 与 min/max 按非负安全数值
   校验，margin 允许安全范围内的负值，layout-item-z-index 只接受安全
   数值。rpc lib 368 条通过。
+- M272 已有：网格轨道数值。`layout-grid-rows` 每项的 `:value` 按非负
+  安全数值校验，nil 仍表示未设置。rpc lib 369 条通过。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。

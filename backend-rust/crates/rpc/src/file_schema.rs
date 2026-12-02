@@ -1018,18 +1018,6 @@ fn check_number(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<Str
     }
 }
 
-fn check_non_negative(label: &str, map: &transit::Map, key: &str, errors: &mut Vec<String>) {
-    if let Some(value) = map.get_kw(key) {
-        let valid = match value {
-            Value::Integer(number) => *number >= 0,
-            other => other.as_f64().is_some_and(|number| number >= 0.0),
-        };
-        if !valid {
-            errors.push(format!("{label} :{key} is not a non-negative number"));
-        }
-    }
-}
-
 /// `::sm/safe-number`: a finite number in the signed 32-bit range.
 fn safe_number(value: &Value) -> bool {
     const MAX_SAFE_NUMBER: u64 = 2_147_483_647;
@@ -1630,7 +1618,7 @@ fn check_grid_tracks(label: &str, value: &Value, errors: &mut Vec<String>) {
         check_one_of(&item_label, track, "type", &GRID_TRACK_TYPES, errors);
         if let Some(size) = track.get_kw("value") {
             if !size.is_nil() {
-                check_non_negative(&item_label, track, "value", errors);
+                check_non_negative_safe(&item_label, track, "value", errors);
             }
         }
     }
@@ -3786,6 +3774,61 @@ mod tests {
         ] {
             assert!(
                 errors.iter().any(|error| error.contains(needle)),
+                "missing {needle}: {dump}"
+            );
+        }
+    }
+
+    #[test]
+    fn grid_track_values_use_safe_range() {
+        let shape = Uuid::from_u128(2);
+        let track = |value: Value| {
+            Value::map([
+                (Value::kw("type"), Value::kw("percent")),
+                (Value::kw("value"), value),
+            ])
+        };
+        let valid = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("layout"), Value::kw("grid")),
+            (
+                Value::kw("layout-grid-rows"),
+                Value::vector([
+                    track(Value::Integer(120)),
+                    track(Value::Double(12.5)),
+                    track(Value::Nil),
+                ]),
+            ),
+        ]));
+        let errors = validate_file_data(&valid);
+        let dump = format!("{errors:?}");
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.contains(":layout-grid-rows")),
+            "{dump}"
+        );
+
+        let invalid = file_with_shape(Value::map([
+            (Value::kw("id"), Value::Uuid(shape)),
+            (Value::kw("type"), Value::kw("frame")),
+            (Value::kw("layout"), Value::kw("grid")),
+            (
+                Value::kw("layout-grid-rows"),
+                Value::vector([
+                    track(Value::Integer(2_147_483_648)),
+                    track(Value::Integer(-1)),
+                ]),
+            ),
+        ]));
+        let errors = validate_file_data(&invalid);
+        let dump = format!("{errors:?}");
+        for index in [0, 1] {
+            let needle =
+                format!(":layout-grid-rows[{index}] :value is not a non-negative safe number");
+            assert!(
+                errors.iter().any(|error| error.contains(&needle)),
                 "missing {needle}: {dump}"
             );
         }
