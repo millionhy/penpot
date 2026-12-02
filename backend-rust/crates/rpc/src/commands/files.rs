@@ -157,6 +157,8 @@ pub struct FileBundleRow {
     pub migrations: Vec<String>,
     pub team_features: Vec<String>,
     pub backend: FileDataBackend,
+    /// `file_data.metadata` as JSON text; `{}` when the row is absent.
+    pub metadata: String,
     /// The raw blob for `db` (from `file_data.data`) or `legacy-db` (from
     /// `file.data`). `storage` leaves this empty.
     pub data: Option<Vec<u8>>,
@@ -234,6 +236,8 @@ pub struct FileCopy {
     pub features: Vec<String>,
     pub has_media_trimmed: bool,
     pub comment_thread_seqn: i64,
+    /// `file_data.metadata` without the source `storage-ref-id`.
+    pub metadata: String,
     /// The encoded v4 main blob.
     pub data: Vec<u8>,
     pub media: Vec<DuplicatedMedia>,
@@ -1548,11 +1552,26 @@ pub(crate) async fn prepare_file_copy(
         features,
         has_media_trimmed: row.has_media_trimmed,
         comment_thread_seqn: row.comment_thread_seqn,
+        metadata: strip_storage_ref(&row.metadata),
         data: encoded,
         media,
         profile_id,
         now_ms,
     })
+}
+
+/// A copy always writes a fresh blob, so the source `storage-ref-id` must not
+/// be carried into the new `file_data` row.
+fn strip_storage_ref(raw: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return "{}".to_owned();
+    };
+    if let serde_json::Value::Object(map) = &mut value {
+        map.remove("storage-ref-id");
+        value.to_string()
+    } else {
+        "{}".to_owned()
+    }
 }
 
 /// Decode one file bundle and resolve its pointer/object maps, mirroring

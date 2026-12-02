@@ -140,6 +140,7 @@ enum Call {
         media: usize,
         version: Option<i32>,
         migrations: Vec<String>,
+        metadata: String,
         data: Vec<u8>,
     },
     DeletedFiles {
@@ -1056,6 +1057,7 @@ impl FileStore for Files {
             media: copy.media.len(),
             version: copy.version,
             migrations: copy.migrations.clone(),
+            metadata: copy.metadata.clone(),
             data: copy.data.clone(),
         });
         Ok(())
@@ -2642,10 +2644,12 @@ fn duplicate_media_row(id: Uuid) -> FileMediaObjectRow {
 async fn duplicate_file_copies_the_data_and_remaps_media() {
     let media = Uuid::from_u128(300);
     let mut files = Files::editor();
-    files.bundle = Some(bundle_row(
+    let mut row = bundle_row(
         FileDataBackend::Db,
         Some(blob_value(&duplicate_file_data(media))),
-    ));
+    );
+    row.metadata = r#"{"generated-by":"rust","storage-ref-id":"stale"}"#.to_owned();
+    files.bundle = Some(row);
     files
         .media_objects
         .insert(media, duplicate_media_row(media));
@@ -2684,6 +2688,7 @@ async fn duplicate_file_copies_the_data_and_remaps_media() {
         name,
         media: media_count,
         migrations,
+        metadata,
         data,
         ..
     }) = calls.first()
@@ -2695,6 +2700,8 @@ async fn duplicate_file_copies_the_data_and_remaps_media() {
     assert_eq!(name, "Landing Copy");
     assert_eq!(*media_count, 1);
     assert_eq!(migrations.len(), AVAILABLE_MIGRATIONS.len());
+    assert!(metadata.contains("generated-by"));
+    assert!(!metadata.contains("storage-ref-id"));
     let copied = fdata::decode(data, &fdata::Limits::default()).expect("copied blob");
     assert_eq!(copied.get_kw("id").and_then(Value::as_uuid), Some(new_id));
     assert!(copied.get_kw("recent-colors").is_none());
@@ -3322,6 +3329,7 @@ fn bundle_row(backend: FileDataBackend, data: Option<Vec<u8>>) -> FileBundleRow 
             .collect(),
         team_features: vec!["components/v2".to_owned()],
         backend,
+        metadata: "{}".to_owned(),
         data,
         storage_ref_id: None,
     }

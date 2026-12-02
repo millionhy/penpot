@@ -191,6 +191,7 @@ fn bundle_row(id: Uuid, name: &str, version: Option<i32>, data: &Value) -> FileB
         migrations: Vec::new(),
         team_features: vec!["components/v2".to_owned()],
         backend: FileDataBackend::Db,
+        metadata: "{}".to_owned(),
         data: Some(blob_v1(data)),
         storage_ref_id: None,
     }

@@ -1230,6 +1230,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M352 已有：复制文件后端与元数据。`FileBundleRow`/`FileCopy` 带
+  `metadata`，复制前去掉源 `storage-ref-id`；`insert_file_copy` 按
+  配置写 storage 对象或内联 db 行，`PgProjectStore` 也接同一套
+  writer 与后端。新增 1 条 `#[ignore]` live 用例覆盖 storage 副本；
+  rpc `duplicate_*` 9 条、viewer 5 条、pg lib 76 条通过。已知偏差：
+  live 未跑，storage 分片与缩略图复制未接。
 - M351 已有：存储后端读时迁移。`persist_read_migration` 按配置的
   `file-data-backend` 选择写入口；`storage` 上传新 blob 后把对象 id
   写进 `file_data.metadata.storage-ref-id`，`db`/`legacy-db` 仍写内联

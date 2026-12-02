@@ -2871,6 +2871,16 @@ M351 让 `storage` 后端也写回读时迁移：`persist_read_migration` 按
 检查对象 id、空 `data`、版本与迁移行；pg lib 76 条通过，fmt 与
 clippy 通过。已知偏差：live 未跑，上传后回滚会留下待 GC 的孤儿对象。
 
+M352 让复制文件遵守 data backend：`FileBundleRow` 与 `FileCopy` 带
+`metadata`，准备副本时去掉源 `storage-ref-id`；`insert_file_copy`
+接收配置的后端与 writer，storage 上传新对象并写
+`file_data.metadata.storage-ref-id`，db/legacy-db 写内联 data 与
+元数据。`PgProjectStore` 增加同一套配置并接收 server 传入的 writer
+与后端。rpc `duplicate_*` 9 条、viewer 5 条、pg lib 76 条通过；
+新增 1 条 `#[ignore]` live 用例检查 storage 副本、对象 id、
+`generated-by` 与迁移行。fmt 与 clippy 通过。已知偏差：live 未跑，
+storage 分片与缩略图复制未接。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

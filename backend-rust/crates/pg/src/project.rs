@@ -7,14 +7,18 @@
 //! transaction each, because Clojure's `::db/transaction` marker covers
 //! several statements.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::dashboard::ProjectRow;
+use rpc::commands::files::FileDataBackend;
 use rpc::commands::projects::{
     non_deletable_project, AllProjectRow, ProjectCopy, ProjectDetail, ProjectFileRow, ProjectStore,
     RoleFlags,
 };
+use rpc::file_update::FileDataWriter;
 use sqlx::Row;
 use transit::Value;
 use uuid::Uuid;
@@ -161,15 +165,33 @@ const SQL_UPSERT_PROJECT_PIN: &str = "INSERT INTO team_project_profile_rel \
    DO UPDATE SET is_pinned = $4";
 
 /// PostgreSQL project store.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgProjectStore {
     database: Database,
+    file_data_writer: Option<Arc<dyn FileDataWriter>>,
+    file_data_backend: FileDataBackend,
 }
 
 impl PgProjectStore {
     #[must_use]
     pub fn new(database: Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            file_data_writer: None,
+            file_data_backend: FileDataBackend::Db,
+        }
+    }
+
+    /// Write duplicated files through the configured file-data backend.
+    #[must_use]
+    pub fn with_file_data(
+        mut self,
+        writer: Arc<dyn FileDataWriter>,
+        backend: FileDataBackend,
+    ) -> Self {
+        self.file_data_writer = Some(writer);
+        self.file_data_backend = backend;
+        self
     }
 
     #[must_use]
@@ -412,7 +434,13 @@ impl ProjectStore for PgProjectStore {
         for file in &copy.files {
             let mut file = file.clone();
             file.project_id = project_id;
-            crate::files::insert_file_copy(&mut tx, &file).await?;
+            crate::files::insert_file_copy(
+                &mut tx,
+                &file,
+                self.file_data_backend,
+                self.file_data_writer.as_deref(),
+            )
+            .await?;
         }
 
         tx.commit().await.map_err(db::map_sqlx)?;

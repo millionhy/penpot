@@ -27,7 +27,7 @@ use pg::{
 use rpc::auth::{AccessTokenStore, SessionStore};
 use rpc::commands::file_create::FILE_VERSION;
 use rpc::commands::files::{
-    ChunkReservation, FileBlobStore, FileDataBackend, FileStore, UploadSessionChunks,
+    ChunkReservation, FileBlobStore, FileCopy, FileDataBackend, FileStore, UploadSessionChunks,
 };
 use rpc::commands::projects::ProjectStore;
 use rpc::commands::viewer::{ViewerGrant, ViewerStore};
@@ -1741,6 +1741,112 @@ async fn file_bundle_and_fragment_select_the_stored_backend() {
         .execute(database.pool())
         .await
         .expect("delete profile");
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs live PostgreSQL; set PENPOT_TEST_DATABASE_URL"]
+async fn duplicated_files_follow_the_storage_backend() {
+    let database = database();
+    let team = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let object_id = Uuid::new_v4();
+    let now_ms = 1_700_000_000_000_i64;
+
+    sqlx::query("INSERT INTO team (id, name) VALUES ($1, 'rust-live-copy')")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert team");
+    sqlx::query("INSERT INTO project (id, team_id, name) VALUES ($1, $2, 'copy')")
+        .bind(project)
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("insert project");
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let store = PgFileStore::new(database.clone()).with_file_data(
+        Arc::new(NoBlobs),
+        Arc::new(RecordingWriter {
+            object_id,
+            calls: Arc::clone(&calls),
+        }),
+        FileDataBackend::Storage,
+    );
+    let data = fdata::encode(&Value::map([]), &fdata::Limits::default()).expect("blob");
+    store
+        .duplicate_file(FileCopy {
+            id: file,
+            source_id: Uuid::new_v4(),
+            project_id: project,
+            name: "Copy".to_owned(),
+            revn: 0,
+            vern: 0,
+            version: Some(i32::try_from(FILE_VERSION).expect("version")),
+            migrations: vec!["0030-remove-stroke-per-side-attr".to_owned()],
+            is_shared: false,
+            features: Vec::new(),
+            has_media_trimmed: false,
+            comment_thread_seqn: 0,
+            metadata: r#"{"generated-by":"rust"}"#.to_owned(),
+            data,
+            media: Vec::new(),
+            profile_id: None,
+            now_ms,
+        })
+        .await
+        .expect("duplicate file");
+
+    let row = sqlx::query(
+        "SELECT backend, metadata->>'storage-ref-id' AS storage_ref_id, \
+                metadata->>'generated-by' AS generated_by, data, \
+                (SELECT count(*) FROM file_migration WHERE file_id = $1) AS migrations \
+           FROM file_data WHERE file_id = $1 AND id = $1",
+    )
+    .bind(file)
+    .fetch_one(database.pool())
+    .await
+    .expect("file data row");
+    assert_eq!(row.get::<String, _>("backend"), "storage");
+    assert_eq!(
+        row.get::<Option<String>, _>("storage_ref_id").as_deref(),
+        Some(object_id.to_string().as_str())
+    );
+    assert_eq!(
+        row.get::<Option<String>, _>("generated_by").as_deref(),
+        Some("rust")
+    );
+    assert!(row.get::<Option<Vec<u8>>, _>("data").is_none());
+    assert_eq!(row.get::<i64, _>("migrations"), 1);
+    assert_eq!(calls.lock().expect("calls").as_slice(), &[file]);
+
+    sqlx::query("DELETE FROM file_migration WHERE file_id = $1")
+        .bind(file)
+        .execute(database.pool())
+        .await
+        .expect("delete migrations");
+    sqlx::query("DELETE FROM file_data WHERE file_id = $1")
+        .bind(file)
+        .execute(database.pool())
+        .await
+        .expect("delete file data");
+    sqlx::query("DELETE FROM file WHERE id = $1")
+        .bind(file)
+        .execute(database.pool())
+        .await
+        .expect("delete file");
+    sqlx::query("DELETE FROM project WHERE id = $1")
+        .bind(project)
+        .execute(database.pool())
+        .await
+        .expect("delete project");
+    sqlx::query("DELETE FROM team WHERE id = $1")
+        .bind(team)
+        .execute(database.pool())
+        .await
+        .expect("delete team");
     database.close().await;
 }
 

@@ -153,6 +153,7 @@ const SQL_FILE_BUNDLE: &str = "SELECT f.id, \
                    WHERE fm.file_id = f.id), '{}'::text[]) AS migrations, \
         t.features AS team_features, \
         COALESCE(fd.backend, 'legacy-db') AS backend, \
+        COALESCE(fd.metadata::text, '{}') AS metadata, \
         fd.metadata->>'storage-ref-id' AS storage_ref_id, \
         CASE WHEN COALESCE(fd.backend, 'legacy-db') = 'legacy-db' \
              THEN f.data ELSE fd.data END AS data \
@@ -312,8 +313,14 @@ const SQL_INSERT_DUPLICATED_FILE: &str = "INSERT INTO file \
          to_timestamp($11::bigint::double precision / 1000.0))";
 
 const SQL_INSERT_DUPLICATED_DATA: &str = "INSERT INTO file_data \
-        (id, file_id, type, backend, data, created_at, modified_at) \
- VALUES ($1, $1, 'main', 'db', $2, \
+        (id, file_id, type, backend, metadata, data, created_at, modified_at) \
+ VALUES ($1, $1, 'main', 'db', $2::jsonb, $3, \
+         to_timestamp($4::bigint::double precision / 1000.0), \
+         to_timestamp($4::bigint::double precision / 1000.0))";
+
+const SQL_INSERT_DUPLICATED_STORAGE: &str = "INSERT INTO file_data \
+        (id, file_id, type, backend, metadata, data, created_at, modified_at) \
+ VALUES ($1, $1, 'main', 'storage', $2::jsonb, NULL, \
          to_timestamp($3::bigint::double precision / 1000.0), \
          to_timestamp($3::bigint::double precision / 1000.0))";
 
@@ -571,6 +578,8 @@ impl PgFileStore {
 pub(crate) async fn insert_file_copy(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     copy: &FileCopy,
+    backend: FileDataBackend,
+    writer: Option<&dyn FileDataWriter>,
 ) -> Result<(), Cause> {
     sqlx::query(SQL_INSERT_DUPLICATED_FILE)
         .bind(copy.id)
@@ -595,13 +604,39 @@ pub(crate) async fn insert_file_copy(
             .await
             .map_err(db::map_sqlx)?;
     }
-    sqlx::query(SQL_INSERT_DUPLICATED_DATA)
-        .bind(copy.id)
-        .bind(&copy.data)
-        .bind(copy.now_ms)
-        .execute(&mut **tx)
-        .await
-        .map_err(db::map_sqlx)?;
+    match backend {
+        FileDataBackend::Storage => {
+            let Some(writer) = writer else {
+                return Err(Cause::other(
+                    "storage-backed file data has no configured writer",
+                ));
+            };
+            let object_id = writer
+                .put_file_data(copy.id, copy.data.clone())
+                .await
+                .map_err(Cause::other)?;
+            sqlx::query(SQL_INSERT_DUPLICATED_STORAGE)
+                .bind(copy.id)
+                .bind(crate::file_update::metadata_with_storage_ref(
+                    &copy.metadata,
+                    object_id,
+                ))
+                .bind(copy.now_ms)
+                .execute(&mut **tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+        FileDataBackend::Db | FileDataBackend::LegacyDb => {
+            sqlx::query(SQL_INSERT_DUPLICATED_DATA)
+                .bind(copy.id)
+                .bind(&copy.metadata)
+                .bind(&copy.data)
+                .bind(copy.now_ms)
+                .execute(&mut **tx)
+                .await
+                .map_err(db::map_sqlx)?;
+        }
+    }
     if let Some(profile_id) = copy.profile_id {
         sqlx::query(SQL_INSERT_OWNER)
             .bind(copy.id)
@@ -998,6 +1033,7 @@ impl FileStore for PgFileStore {
             migrations: migrations.unwrap_or_default(),
             team_features: team_features.unwrap_or_default(),
             backend: FileDataBackend::parse(&backend)?,
+            metadata: row.try_get("metadata").map_err(db::map_sqlx)?,
             data: row.try_get("data").map_err(db::map_sqlx)?,
             storage_ref_id: row.try_get("storage_ref_id").map_err(db::map_sqlx)?,
         }))
@@ -1348,7 +1384,13 @@ impl FileStore for PgFileStore {
 
     async fn duplicate_file(&self, copy: FileCopy) -> Result<(), Cause> {
         let mut tx = self.database.begin().await?;
-        insert_file_copy(&mut tx, &copy).await?;
+        insert_file_copy(
+            &mut tx,
+            &copy,
+            self.file_data_backend,
+            self.file_data_writer.as_deref(),
+        )
+        .await?;
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(())
     }

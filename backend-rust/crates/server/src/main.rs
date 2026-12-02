@@ -137,6 +137,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     db::sqlx::query("SELECT 1").execute(database.pool()).await?;
     let storage_blobs = file_blob_store(&config, &database).await?;
     let blob_store: Arc<dyn FileBlobStore> = storage_blobs.clone();
+    let file_data_writer: Arc<dyn FileDataWriter> = storage_blobs.clone();
     let profile_media: Arc<dyn ProfileMediaStore> = storage_blobs.clone();
     let font_assets: Arc<dyn FontAssetStore> = storage_blobs.clone();
     let logo_store: Arc<dyn OrganizationLogoStore> = storage_blobs.clone();
@@ -223,7 +224,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
     .register(&mut registry);
 
-    let projects = project_store(&database);
+    let projects = project_store(
+        &database,
+        Arc::clone(&file_data_writer),
+        file_data_backend(&config),
+    );
     let deletion_delay = deletion_delay(&config);
     let bus = ws_runtime::notifications_bus(&config).await;
     let quotes = quote_checker(&config, &database);
@@ -275,7 +280,6 @@ async fn run() -> Result<(), Box<dyn Error>> {
         onboarding_templates,
         usize::try_from(import_limits.max_binary_entry_size).unwrap_or(usize::MAX),
     ));
-    let file_data_writer: Arc<dyn FileDataWriter> = storage_blobs.clone();
     register_file_commands(
         &mut registry,
         &database,
@@ -1091,8 +1095,12 @@ fn token_resolver(
     }
 }
 
-fn project_store(database: &Database) -> Arc<dyn rpc::commands::projects::ProjectStore> {
-    Arc::new(PgProjectStore::new(database.clone()))
+fn project_store(
+    database: &Database,
+    writer: Arc<dyn FileDataWriter>,
+    backend: FileDataBackend,
+) -> Arc<dyn rpc::commands::projects::ProjectStore> {
+    Arc::new(PgProjectStore::new(database.clone()).with_file_data(writer, backend))
 }
 
 fn register_environment_commands(
