@@ -2673,6 +2673,11 @@ page-id、shape-id 与 details。changes 78 条、pg 76 条、rpc 文件集成 1
 通过；fmt 与 clippy 通过。已知偏差：mod-obj/reg-objects/mov-objects 的
 处理期校验未接。
 
+M327 让 set-tokens-status 对齐集合口径：新增 check_uuid_set，theme-ids 与
+set-ids 只接受集合，向量报 is not a set of uuids。changes 78 条、rpc lib
+347 条、pg 76 条通过；fmt 与 clippy 通过。已知偏差：:shapes 在参考里是
+::sm/any，保持现状。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

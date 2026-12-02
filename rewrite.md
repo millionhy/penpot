@@ -6031,6 +6031,19 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.422 本轮（2026-12-03，第四百二十一批：backend-rust M327 set-tokens-status 集合口径）
+
+- 目标：对齐 `schema:change` 的 `[:set ::sm/uuid]`，`set-tokens-status` 的
+  theme-ids 与 set-ids 只接受集合。
+- 实现：新增 `check_uuid_set`；两条字段改用集合校验，向量报
+  「is not a set of uuids」。
+- 测试：changes 78 条（新增 1 条分支）、rpc lib 347 条、pg 76 条通过；
+  fmt 与 clippy（changes/rpc/pg，all targets，`-D warnings`）通过。
+- 已知偏差：`:shapes` 在参考里声明为 `::sm/any`，保持现状。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.421 本轮（2026-12-03，第四百二十批：backend-rust M326 add-obj 处理期形状校验）
 
 - 目标：对齐参考 `process-change :add-obj` 的 `validate-shape`：即使

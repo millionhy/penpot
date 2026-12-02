@@ -173,8 +173,8 @@ pub fn validate_change(change: &Value) -> Vec<String> {
         "set-token-set" => check_set_token_set(map, &mut errors),
         "set-token-theme" => check_set_token_theme(map, &mut errors),
         "set-tokens-status" => {
-            check_uuid_collection(map, "theme-ids", "set-tokens-status", &mut errors);
-            check_uuid_collection(map, "set-ids", "set-tokens-status", &mut errors);
+            check_uuid_set(map, "theme-ids", "set-tokens-status", &mut errors);
+            check_uuid_set(map, "set-ids", "set-tokens-status", &mut errors);
         }
         "rename-token-set-group" => {
             check_string_collection(map, "set-group-path", "rename-token-set-group", &mut errors);
@@ -1175,6 +1175,18 @@ fn check_uuid_collection(map: &Map, key: &str, label: &str, errors: &mut Vec<Str
                 errors.push(format!("{label} :{key} holds a non-uuid"));
             }
         }
+        None => errors.push(format!("{label} has no :{key}")),
+    }
+}
+
+fn check_uuid_set(map: &Map, key: &str, label: &str, errors: &mut Vec<String>) {
+    match map.get_kw(key) {
+        Some(Value::Set(items) | Value::OrderedSet(items)) => {
+            if items.iter().any(|item| item.as_uuid().is_none()) {
+                errors.push(format!("{label} :{key} holds a non-uuid"));
+            }
+        }
+        Some(_) => errors.push(format!("{label} :{key} is not a set of uuids")),
         None => errors.push(format!("{label} has no :{key}")),
     }
 }
@@ -5815,7 +5827,18 @@ mod tests {
                         Value::Set(transit::Set::from_iter([Value::Uuid(P1)])),
                     ),
                 ]),
-                "set-tokens-status :theme-ids is not a vector of uuids",
+                "set-tokens-status :theme-ids is not a set of uuids",
+            ),
+            (
+                Value::map([
+                    (kw("type"), kw("set-tokens-status")),
+                    (kw("theme-ids"), Value::vector([Value::Uuid(P2)])),
+                    (
+                        kw("set-ids"),
+                        Value::Set(transit::Set::from_iter([Value::Uuid(P1)])),
+                    ),
+                ]),
+                "set-tokens-status :theme-ids is not a set of uuids",
             ),
             (
                 Value::map([
