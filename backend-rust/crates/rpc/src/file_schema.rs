@@ -2304,6 +2304,20 @@ fn check_token_theme_map(map: &Map, path: &str, errors: &mut Vec<String>) {
                 continue;
             };
             check_token_theme(theme, &theme_path, errors);
+            if let Some(group) = theme.get_kw("group").and_then(Value::as_str) {
+                if group != group_name {
+                    errors.push(format!(
+                        "{theme_path} :group {group} does not match its key {group_name}"
+                    ));
+                }
+            }
+            if let Some(name) = theme.get_kw("name").and_then(Value::as_str) {
+                if name != theme_name {
+                    errors.push(format!(
+                        "{theme_path} :name {name} does not match its key {theme_name}"
+                    ));
+                }
+            }
         }
     }
 }
@@ -4272,6 +4286,45 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("is not an ordered map")),
             "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn token_theme_paths_must_match_their_keys() {
+        let theme = Value::map([
+            (Value::kw("id"), Value::Uuid(Uuid::from_u128(0x61))),
+            (Value::kw("name"), Value::str("Light")),
+            (Value::kw("group"), Value::str("other")),
+        ]);
+        let mut data = valid_file();
+        set_key(
+            &mut data,
+            "tokens-lib",
+            Value::map([
+                (Value::kw("sets"), Value::ordered_map([])),
+                (
+                    Value::kw("themes"),
+                    Value::ordered_map([(
+                        Value::str("brand"),
+                        Value::ordered_map([(Value::str("Dark"), theme)]),
+                    )]),
+                ),
+                (Value::kw("active-themes"), Value::vector([])),
+            ]),
+        );
+        let errors = validate_file_data(&data);
+        let dump = format!("{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("does not match its key brand")),
+            "{dump}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("does not match its key Dark")),
+            "{dump}"
         );
     }
 
