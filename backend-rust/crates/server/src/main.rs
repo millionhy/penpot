@@ -472,22 +472,15 @@ fn resolve_climit_path(path: &str) -> PathBuf {
 
 /// `app.rpc.rlimit`: load `rpc-rlimit-config` when `rlimit` is on.
 ///
-/// Like `climit`, an unreadable file leaves the stage off and logs why. When
-/// Redis is reachable the counters are shared; otherwise the process-local
-/// backend keeps the stage working on one server.
+/// A missing file leaves the stage off, like `get-config-path` returning nil.
+/// When Redis is reachable the counters are shared; otherwise the
+/// process-local backend keeps the stage working on one server.
 async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<Arc<RateLimiter>> {
     let path = config
         .str("rpc-rlimit-config")
         .unwrap_or("resources/rlimit.edn");
     let path = resolve_climit_path(path);
-    let table = match rpc::rlimit::LimitTable::from_file(&path.to_string_lossy()) {
-        Ok(table) => table,
-        Err(error) => {
-            eprintln!("backend-rust: rpc rlimit disabled: {error}");
-            tracing::warn!(%error, "rpc rlimit disabled");
-            return None;
-        }
-    };
+    let table = initial_limit_table(&path)?;
     let limiter = match RedisRateLimit::connect(config.redis_uri()).await {
         Ok(backend) => {
             println!(
@@ -508,6 +501,34 @@ async fn load_rate_limiter(config: &Config, flags: &config::FlagSet) -> Option<A
     let limiter = Arc::new(limiter.with_soft(flags.contains("soft-rpc-rlimit")));
     spawn_rlimit_watcher(Arc::clone(&limiter), path);
     Some(limiter)
+}
+
+/// The table the watcher starts with.
+///
+/// `rlimit/init-key` only watches a file that exists and is a regular file.
+/// A file that exists but fails to parse starts with an empty table so a
+/// later fix is loaded without a restart; a missing path leaves the stage
+/// off.
+fn initial_limit_table(path: &Path) -> Option<rpc::rlimit::LimitTable> {
+    match rpc::rlimit::LimitTable::from_file(&path.to_string_lossy()) {
+        Ok(table) => Some(table),
+        Err(error) if path.is_file() => {
+            tracing::warn!(
+                %error,
+                path = %path.display(),
+                "rpc rlimit config invalid; retrying"
+            );
+            Some(rpc::rlimit::LimitTable::default())
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                path = %path.display(),
+                "rpc rlimit disabled"
+            );
+            None
+        }
+    }
 }
 
 /// `app.rpc.rlimit/refresh-config`: reread the file on the interval declared
@@ -1952,5 +1973,45 @@ mod tests {
             refresh_interval(Duration::from_secs(30)),
             Duration::from_secs(30)
         );
+    }
+
+    fn temp_rlimit_path(tag: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "penpot-rlimit-{tag}-{}-{stamp}.edn",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn an_invalid_rlimit_file_starts_empty_and_recovers() {
+        let path = temp_rlimit_path("m305");
+        std::fs::write(&path, "{:default [").expect("write");
+        let table = initial_limit_table(&path).expect("an existing file keeps the watcher");
+        assert!(table.is_empty());
+        assert_eq!(table.refresh(), Duration::from_secs(5));
+
+        std::fs::write(&path, "{:default [[:w :window \"1/m\"]]}").expect("rewrite");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open");
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(1))
+            .expect("set mtime");
+        let limiter = RateLimiter::new(table);
+        assert!(limiter
+            .reload_if_modified(&path.to_string_lossy())
+            .expect("reload"));
+        assert!(!limiter.table().limits_for("x").is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_missing_rlimit_file_keeps_the_stage_off() {
+        let path = temp_rlimit_path("missing");
+        assert!(initial_limit_table(&path).is_none());
     }
 }
