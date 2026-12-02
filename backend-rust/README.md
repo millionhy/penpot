@@ -1230,6 +1230,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M294 已有：订阅保留期接入文件快照。`SnapshotCommands::with_subscriptions`
+  让 `delete-file-snapshot` 与 `restore-file-snapshot` 的自动备份走
+  `FileStore::team_subscription`；server 从文件命令的 flag 透传。files 集成
+  159 条通过。已知偏差：字体删除仍用全局延迟；未跑 live PG。
 - M293 已有：订阅保留期接入 delete-project。`ProjectStore::team_subscription`
   默认 `None`，`PgProjectStore` 按项目所属团队的 owner props 查询；
   `ProjectCommands::with_subscriptions` 由 server 按 flag 打开。projects

@@ -1302,6 +1302,7 @@ fn register_file_commands(
         config,
         deletion_delay,
         quotes.clone(),
+        subscriptions,
     );
     let font_store: Arc<dyn FontStore> = Arc::new(PgFontStore::new(database.clone()));
     FontCommands::new(font_store, deletion_delay)
@@ -1327,6 +1328,7 @@ fn register_snapshot_commands(
     config: &Config,
     deletion_delay: std::time::Duration,
     quotes: Option<Arc<QuoteChecker>>,
+    subscriptions: bool,
 ) {
     let snapshot_store: Arc<dyn SnapshotStore> = store;
     SnapshotCommands::new(snapshot_store, config.tenant(), deletion_delay)
@@ -1341,6 +1343,7 @@ fn register_snapshot_commands(
                 .unwrap_or(i64::from(i32::MAX)),
         )
         .with_quotes(quotes)
+        .with_subscriptions(subscriptions)
         .register(registry);
 }
 

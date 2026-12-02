@@ -189,6 +189,9 @@ pub struct SnapshotCommands {
     pub max_snapshots_per_team: i64,
     notifier: Arc<dyn Notifier>,
     quotes: Option<Arc<QuoteChecker>>,
+    /// Use the file team's plan for `restore-file-snapshot` backups and
+    /// `delete-file-snapshot` markers when the `subscriptions` flag is on.
+    subscriptions: bool,
 }
 
 impl SnapshotCommands {
@@ -204,6 +207,7 @@ impl SnapshotCommands {
             max_snapshots_per_team: i64::from(i32::MAX),
             notifier: Arc::new(NoopNotifier),
             quotes: None,
+            subscriptions: false,
         }
     }
 
@@ -235,6 +239,14 @@ impl SnapshotCommands {
     #[must_use]
     pub fn with_quotes(mut self, quotes: Option<Arc<QuoteChecker>>) -> Self {
         self.quotes = quotes;
+        self
+    }
+
+    /// Query the file team's plan for snapshot retention when the
+    /// `subscriptions` flag is on.
+    #[must_use]
+    pub fn with_subscriptions(mut self, subscriptions: bool) -> Self {
+        self.subscriptions = subscriptions;
         self
     }
 
@@ -293,6 +305,7 @@ impl SnapshotCommands {
         let clock = Arc::clone(&self.clock);
         let queue = self.queue.clone();
         let deletion_delay_ms = self.deletion_delay_ms;
+        let subscriptions = self.subscriptions;
         registry.register(
             Command::new("delete-file-snapshot", move |ctx| {
                 delete_file_snapshot(
@@ -300,6 +313,7 @@ impl SnapshotCommands {
                     Arc::clone(&clock),
                     queue.clone(),
                     deletion_delay_ms,
+                    subscriptions,
                     ctx,
                 )
             })
@@ -370,6 +384,7 @@ impl SnapshotCommands {
         let blob_store = self.blob_store.clone();
         let notifier = Arc::clone(&self.notifier);
         let deletion_delay_ms = self.deletion_delay_ms;
+        let subscriptions = self.subscriptions;
         registry.register(
             Command::new("restore-file-snapshot", move |ctx| {
                 restore_file_snapshot(
@@ -378,6 +393,7 @@ impl SnapshotCommands {
                     Arc::clone(&notifier),
                     Arc::clone(&clock),
                     deletion_delay_ms,
+                    subscriptions,
                     ctx,
                 )
             })
@@ -546,6 +562,7 @@ fn delete_file_snapshot(
     clock: Clock,
     queue: String,
     deletion_delay_ms: i64,
+    subscriptions: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -568,12 +585,37 @@ fn delete_file_snapshot(
                 return Err(cause("validation", "snapshot-is-locked", None));
             }
         }
-        let deleted_at_ms = now_ms.saturating_add(deletion_delay_ms);
+        let delay_ms = snapshot_delay(
+            store.as_ref(),
+            snapshot.file_id,
+            deletion_delay_ms,
+            subscriptions,
+        )
+        .await?;
+        let deleted_at_ms = now_ms.saturating_add(delay_ms);
         let deleted = store
             .delete_snapshot(id, snapshot.file_id, deleted_at_ms, now_ms, &queue)
             .await?;
         Ok(CommandResult::ok(Value::Bool(deleted)))
     })
+}
+
+async fn snapshot_delay(
+    store: &dyn SnapshotStore,
+    file_id: Uuid,
+    deletion_delay_ms: i64,
+    subscriptions: bool,
+) -> Result<i64, Cause> {
+    if !subscriptions {
+        return Ok(deletion_delay_ms);
+    }
+    match store.team_subscription(file_id).await? {
+        Some(subscription) => Ok(crate::logical_deletion::deletion_delay_ms(
+            deletion_delay_ms,
+            Some(&subscription),
+        )),
+        None => Ok(deletion_delay_ms),
+    }
 }
 
 fn lock_file_snapshot(
@@ -777,6 +819,7 @@ fn restore_file_snapshot(
     notifier: Arc<dyn Notifier>,
     clock: Clock,
     deletion_delay_ms: i64,
+    subscriptions: bool,
     ctx: CommandContext,
 ) -> HandlerFuture {
     Box::pin(async move {
@@ -788,6 +831,8 @@ fn restore_file_snapshot(
             return Err(not_found());
         };
         let now_ms = clock();
+        let delay_ms =
+            snapshot_delay(store.as_ref(), file_id, deletion_delay_ms, subscriptions).await?;
 
         // The backup commits before the restore transaction, so a failed
         // restore still leaves the current state recoverable.
@@ -805,7 +850,7 @@ fn restore_file_snapshot(
                 created_at_ms: now_ms,
                 data: encode_file_data(&current)?,
                 created_by: "system".to_owned(),
-                deleted_at_ms: Some(now_ms.saturating_add(deletion_delay_ms)),
+                deleted_at_ms: Some(now_ms.saturating_add(delay_ms)),
             })
             .await?;
 

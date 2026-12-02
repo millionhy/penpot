@@ -6031,6 +6031,22 @@ binfile 导入导出、files 写路径、thumbnails 生成、nitrate（`mgmt:nit
 
 ---
 
+### 7.389 本轮（2026-12-02，第三百八十八批：backend-rust M294 订阅保留期接入文件快照）
+
+- 目标：`restore-file-snapshot` 的自动备份与 `delete-file-snapshot` 的删除标记
+  改用套餐延迟。
+- 实现：`SnapshotCommands` 增加 `with_subscriptions(bool)`；两个处理器都经
+  `snapshot_delay` 复用 `FileStore::team_subscription`（快照存储本身是
+  `PgFileStore`，无需新增查询）。
+- 接线：server 的 `register_snapshot_commands` 收 `subscriptions`，由
+  `register_file_commands` 的同一 flag 透传。
+- 测试：files 集成新增 2 条（unlimited 30 天删除、enterprise 90 天备份），
+  159 条通过；fmt 与 clippy（rpc/pg/server，all targets，`-D warnings`）通过。
+- 已知偏差：字体删除仍用全局延迟；未跑 live PG。
+- 提交：本批提交（见 `git log -1`）。
+
+---
+
 ### 7.388 本轮（2026-12-02，第三百八十七批：backend-rust M293 订阅保留期接入 delete-project）
 
 - 目标：把 `ldel/get-deletion-delay` 的套餐规则扩到 `delete-project`。

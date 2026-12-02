@@ -1909,7 +1909,8 @@ fn app_full_with_audit(
         TENANT,
         Duration::from_millis((7 * DAY_MS) as u64),
     )
-    .with_clock(Arc::new(|| NOW));
+    .with_clock(Arc::new(|| NOW))
+    .with_subscriptions(subscriptions);
     if let Some((per_file, per_team)) = snapshot_quota {
         snapshots = snapshots.with_snapshot_quota(per_file, per_team);
     }
@@ -8282,6 +8283,42 @@ async fn restore_file_snapshot_backs_up_and_restores() {
 }
 
 #[tokio::test]
+async fn restore_file_snapshot_uses_the_team_plan_for_the_backup() {
+    let mut files = Files::editor();
+    files.bundle = Some(bundle_row(
+        FileDataBackend::Db,
+        Some(blob_value(&Value::map([]))),
+    ));
+    files.snapshot_bundle = Some(snapshot_bundle_row(Value::map([(
+        Value::kw("pages-index"),
+        Value::map([]),
+    )])));
+    files.subscription = Some(TeamSubscription {
+        kind: "enterprise".to_owned(),
+        status: "active".to_owned(),
+    });
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/restore-file-snapshot",
+            Some(&cookie),
+            snapshot_preview_params(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(body(response).await, Value::Nil));
+
+    let calls = files.calls();
+    let Call::SnapshotCreate { deleted_at_ms, .. } = &calls[0] else {
+        panic!("expected backup create, got {:?}", calls[0]);
+    };
+    assert_eq!(*deleted_at_ms, Some(NOW + 90 * DAY_MS));
+}
+
+#[tokio::test]
 async fn restore_file_snapshot_rejects_a_missing_snapshot() {
     let mut files = Files::editor();
     files.bundle = Some(bundle_row(
@@ -8444,6 +8481,38 @@ async fn delete_file_snapshot_soft_deletes_and_queues_the_task() {
             id: snapshot_id(),
             file_id: FILE_A,
             deleted_at_ms: NOW + 7 * DAY_MS,
+            queue: format!("{TENANT}:default"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn delete_file_snapshot_uses_the_team_plan_retention() {
+    let mut files = Files::editor();
+    files.snapshots = vec![snapshot_row(400, "keep", NOW - 60_000)];
+    files.subscription = Some(TeamSubscription {
+        kind: "unlimited".to_owned(),
+        status: "active".to_owned(),
+    });
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file-snapshot",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(snapshot_id()))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(body(response).await, Value::Bool(true)));
+    assert_eq!(
+        files.calls(),
+        vec![Call::SnapshotDelete {
+            id: snapshot_id(),
+            file_id: FILE_A,
+            deleted_at_ms: NOW + 30 * DAY_MS,
             queue: format!("{TENANT}:default"),
         }]
     );
