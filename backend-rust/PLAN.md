@@ -1949,7 +1949,12 @@ parent-id 找最近 frame 并重算 frame-id；`legacy-29` 清理文本节点里
 params 并补齐 curve 控制点。`file_migrations` 83 条测试通过；rpc
 全量、fmt 与 clippy 通过。已实现 71/86 条迁移。已知偏差：params 的
 points 记录只按 key/value 序列近似转换；其余 15 条变换未移植。
-下一步 M206：legacy-47/48/51/55。
+M206 补 swap-slot 与页面选项迁移：`legacy-48` 只让 subcopy head
+保留 swap-slot touched；`legacy-51` 过滤无效库颜色；`legacy-55`
+把页面 options 的 grids/background/flows/guides/comment 位置迁到
+页面级；`legacy-56` 过滤 shape 与文本节点 fills，并删除 nil
+`shape-ref`。`file_migrations` 87 条测试通过；rpc 全量、fmt 与
+clippy 通过。已实现 75/86 条迁移，剩 11 条。
 
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/

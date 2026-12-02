@@ -63,11 +63,15 @@ pub const IMPLEMENTED: &[&str] = &[
     "legacy-44",
     "legacy-45",
     "legacy-46",
+    "legacy-48",
     "legacy-49",
     "legacy-50",
+    "legacy-51",
     "legacy-52",
     "legacy-53",
     "legacy-54",
+    "legacy-55",
+    "legacy-56",
     "legacy-59",
     "legacy-65",
     "legacy-66",
@@ -287,13 +291,22 @@ fn apply_one(data: &mut Value, id: &str) -> Result<(), Cause> {
             update_objects(page, |shape| Ok(fix_missing_frame_parent(shape)))
         }),
         "legacy-46" => update_containers(data, |shape| Ok(drop_thumbnail(shape))),
+        "legacy-48" => update_pages(data, |page| {
+            update_objects(page, |shape| Ok(drop_orphan_swap_slot(shape)))
+        }),
         "legacy-49" => update_pages(data, |page| Ok(drop_hidden_interaction_shapes(page))),
         "legacy-50" => update_containers(data, |shape| Ok(normalize_path_segments(shape))),
+        "legacy-51" => {
+            filter_library_colors(data);
+            Ok(())
+        }
         "legacy-52" => update_pages(data, |page| {
             update_objects(page, |shape| Ok(rename_wrap_type(shape)))
         }),
         "legacy-53" => update_containers(data, |shape| Ok(fix_nil_transforms(shape))),
         "legacy-54" => update_containers(data, |shape| Ok(fix_legacy_shadows(shape))),
+        "legacy-55" => update_pages(data, |page| Ok(move_page_options(page))),
+        "legacy-56" => update_containers(data, |shape| Ok(fix_legacy_fills_and_refs(shape))),
         "legacy-59" => update_containers(data, |shape| Ok(keywordize_touched(shape))),
         "legacy-65" => {
             strip_plugin_data_nils_everywhere(data);
@@ -2534,6 +2547,23 @@ fn clean_library_colors(data: &mut Value) {
     set_key(data, "colors", rebuild_like(&colors, out));
 }
 
+/// legacy-51: drop library colors that no longer match the schema.
+fn filter_library_colors(data: &mut Value) {
+    let Some(colors) = data.get_kw("colors").cloned() else {
+        return;
+    };
+    let Some(map) = colors.as_map() else {
+        return;
+    };
+    let mut out = Map::new();
+    for (key, color) in map.iter() {
+        if valid_library_color(color) {
+            out.insert(key.clone(), color.clone());
+        }
+    }
+    set_key(data, "colors", rebuild_like(&colors, out));
+}
+
 fn valid_library_color(color: &Value) -> bool {
     let Some(map) = color.as_map() else {
         return false;
@@ -3786,6 +3816,124 @@ fn params_to_map(params: &Value) -> Value {
         map.insert((**key).clone(), (**value).clone());
     }
     Value::Map(map)
+}
+
+/// legacy-48: only subcopy heads keep swap-slot touched groups.
+fn drop_orphan_swap_slot(shape: &Value) -> Value {
+    if !has_valid_swap_slot(shape) || is_subcopy_head(shape) {
+        return shape.clone();
+    }
+    let Some(touched) = shape.get_kw("touched") else {
+        return shape.clone();
+    };
+    let Some(filtered) = filter_sequence(touched, |item| {
+        !item
+            .as_keyword()
+            .is_some_and(|name| name.starts_with("swap-slot-"))
+    }) else {
+        return shape.clone();
+    };
+    let mut out = shape.clone();
+    set_key(&mut out, "touched", filtered);
+    out
+}
+
+fn has_valid_swap_slot(shape: &Value) -> bool {
+    let Some(touched) = shape.get_kw("touched").and_then(Value::items) else {
+        return false;
+    };
+    touched.iter().any(|item| {
+        item.as_keyword().is_some_and(|name| {
+            name.strip_prefix("swap-slot-")
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        })
+    })
+}
+
+fn is_subcopy_head(shape: &Value) -> bool {
+    shape
+        .get_kw("component-id")
+        .is_some_and(|value| !value.is_nil())
+        && shape.get_kw("component-root").is_none_or(Value::is_nil)
+        && shape
+            .get_kw("shape-ref")
+            .is_some_and(|value| !value.is_nil())
+}
+
+/// legacy-55: page options moved to the page level.
+fn move_page_options(page: &Value) -> Value {
+    let Some(options) = page.get_kw("options").and_then(Value::as_map) else {
+        return page.clone();
+    };
+    let mut out = page.clone();
+    for (option, target) in [
+        ("saved-grids", "default-grids"),
+        ("background", "background"),
+        ("guides", "guides"),
+        ("comment-threads-position", "comment-thread-positions"),
+    ] {
+        if let Some(value) = options.get_kw(option).filter(|value| !value.is_nil()) {
+            if out.get_kw(target).is_none() {
+                set_key(&mut out, target, value.clone());
+            }
+        }
+    }
+    if let Some(flows) = options.get_kw("flows").filter(|value| !value.is_nil()) {
+        let needs_index = out.get_kw("flows").is_none_or(|value| !value.is_map());
+        if needs_index {
+            set_key(&mut out, "flows", index_by_id(flows));
+        }
+    }
+    out
+}
+
+fn index_by_id(value: &Value) -> Value {
+    let Some(items) = value.items() else {
+        return Value::Map(Map::new());
+    };
+    let mut out = Map::new();
+    for item in items {
+        if let Some(id) = item.get_kw("id") {
+            out.insert(id.clone(), (*item).clone());
+        }
+    }
+    Value::Map(out)
+}
+
+/// legacy-56: filter invalid fills and drop a nil shape-ref.
+fn fix_legacy_fills_and_refs(shape: &Value) -> Value {
+    let mut out = shape.clone();
+    if let Some(fills) = shape.get_kw("fills") {
+        let filtered =
+            filter_sequence(fills, valid_fill).unwrap_or_else(|| Value::Array(Vec::new()));
+        set_key(&mut out, "fills", filtered);
+    }
+    if shape.get_kw("shape-ref").is_some_and(Value::is_nil) {
+        remove_key(&mut out, "shape-ref");
+    }
+    if shape.get_kw("type").and_then(Value::as_keyword) == Some("text") {
+        if let Some(content) = shape.get_kw("content") {
+            let updated = postwalk(content, &mut |item| {
+                if is_text_content_node(item) {
+                    filter_node_fills(item)
+                } else {
+                    item.clone()
+                }
+            });
+            set_key(&mut out, "content", updated);
+        }
+    }
+    out
+}
+
+fn filter_node_fills(node: &Value) -> Value {
+    let Some(fills) = node.get_kw("fills") else {
+        return node.clone();
+    };
+    let mut out = node.clone();
+    let filtered = filter_sequence(fills, valid_fill).unwrap_or_else(|| Value::Array(Vec::new()));
+    set_key(&mut out, "fills", filtered);
+    out
 }
 
 /// legacy-11: a frame only names children that still exist.
@@ -8207,5 +8355,263 @@ mod tests {
             .expect("line params");
         assert_eq!(line.get_kw("x").and_then(Value::as_i64), Some(10));
         assert_eq!(line.get_kw("y").and_then(Value::as_i64), Some(20));
+    }
+
+    #[test]
+    fn legacy_48_keeps_swap_slots_only_on_subcopy_heads() {
+        let slot = Uuid::from_u128(42);
+        let swap_slot = Value::kw(format!("swap-slot-{slot}"));
+        let subcopy = Uuid::from_u128(7);
+        let orphan = Uuid::from_u128(8);
+        let mut data = page_with(object_map(vec![
+            (
+                subcopy,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(subcopy)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (Value::kw("component-id"), Value::Uuid(Uuid::from_u128(9))),
+                    (Value::kw("shape-ref"), Value::Uuid(Uuid::from_u128(10))),
+                    (
+                        Value::kw("touched"),
+                        Value::Array(vec![swap_slot.clone(), Value::kw("geometry")]),
+                    ),
+                ]),
+            ),
+            (
+                orphan,
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(orphan)),
+                    (Value::kw("type"), Value::kw("rect")),
+                    (
+                        Value::kw("touched"),
+                        Value::Array(vec![swap_slot, Value::kw("geometry")]),
+                    ),
+                ]),
+            ),
+        ]));
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-48"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let objects = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .expect("objects");
+        let subcopy_touched = objects
+            .get(&Value::Uuid(subcopy))
+            .and_then(|shape| shape.get_kw("touched"))
+            .and_then(Value::items)
+            .expect("subcopy touched");
+        assert_eq!(subcopy_touched.len(), 2);
+        let orphan_touched = objects
+            .get(&Value::Uuid(orphan))
+            .and_then(|shape| shape.get_kw("touched"))
+            .and_then(Value::items)
+            .expect("orphan touched");
+        assert_eq!(orphan_touched.len(), 1);
+        assert_eq!(
+            orphan_touched.first().and_then(|item| item.as_keyword()),
+            Some("geometry")
+        );
+    }
+
+    #[test]
+    fn legacy_51_filters_invalid_library_colors() {
+        let valid_id = Uuid::from_u128(1);
+        let invalid_id = Uuid::from_u128(2);
+        let mut data = Value::map([(
+            Value::kw("colors"),
+            Value::map([
+                (
+                    Value::Uuid(valid_id),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(valid_id)),
+                        (Value::kw("name"), Value::str("Ink")),
+                        (Value::kw("color"), Value::str("#000000")),
+                    ]),
+                ),
+                (
+                    Value::Uuid(invalid_id),
+                    Value::map([
+                        (Value::kw("id"), Value::Uuid(invalid_id)),
+                        (Value::kw("name"), Value::str("Broken")),
+                    ]),
+                ),
+            ]),
+        )]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-51"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let colors = data
+            .get_kw("colors")
+            .and_then(Value::as_map)
+            .expect("colors");
+        assert!(colors.get(&Value::Uuid(valid_id)).is_some());
+        assert!(colors.get(&Value::Uuid(invalid_id)).is_none());
+    }
+
+    #[test]
+    fn legacy_55_moves_page_options_without_overwriting_targets() {
+        let flow_id = Uuid::from_u128(3);
+        let page = Value::map([
+            (Value::kw("objects"), Value::ObjectsMap(Map::new())),
+            (Value::kw("background"), Value::str("#ffffff")),
+            (
+                Value::kw("options"),
+                Value::map([
+                    (
+                        Value::kw("saved-grids"),
+                        Value::Array(vec![Value::kw("new-grid")]),
+                    ),
+                    (Value::kw("background"), Value::str("#ff0000")),
+                    (Value::kw("guides"), Value::Array(vec![Value::Integer(12)])),
+                    (
+                        Value::kw("flows"),
+                        Value::Array(vec![Value::map([
+                            (Value::kw("id"), Value::Uuid(flow_id)),
+                            (Value::kw("name"), Value::str("Flow")),
+                        ])]),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut data = Value::map([(
+            Value::kw("pages-index"),
+            Value::map([(Value::Uuid(Uuid::nil()), page)]),
+        )]);
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-55"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let page = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .expect("page");
+        assert_eq!(
+            page.get_kw("background").and_then(Value::as_str),
+            Some("#ffffff")
+        );
+        assert_eq!(
+            page.get_kw("default-grids")
+                .and_then(Value::items)
+                .and_then(|items| items.first().copied())
+                .and_then(Value::as_keyword),
+            Some("new-grid")
+        );
+        assert_eq!(
+            page.get_kw("guides")
+                .and_then(Value::items)
+                .and_then(|items| items.first().copied())
+                .and_then(Value::as_i64),
+            Some(12)
+        );
+        assert!(page
+            .get_kw("flows")
+            .and_then(|flows| flows.get(&Value::Uuid(flow_id)))
+            .is_some());
+    }
+
+    #[test]
+    fn legacy_56_filters_shape_and_text_fills_and_drops_nil_shape_ref() {
+        let text_id = Uuid::from_u128(7);
+        let content = Value::map([
+            (Value::kw("type"), Value::str("root")),
+            (
+                Value::kw("children"),
+                Value::Array(vec![Value::map([
+                    (Value::kw("type"), Value::str("paragraph")),
+                    (
+                        Value::kw("children"),
+                        Value::Array(vec![Value::map([
+                            (Value::kw("text"), Value::str("hi")),
+                            (
+                                Value::kw("fills"),
+                                Value::Array(vec![
+                                    Value::map([
+                                        (Value::kw("fill-color"), Value::str("#000000")),
+                                        (Value::kw("fill-opacity"), Value::Integer(1)),
+                                    ]),
+                                    Value::map([(Value::kw("fill-opacity"), Value::Integer(1))]),
+                                ]),
+                            ),
+                        ])]),
+                    ),
+                ])]),
+            ),
+        ]);
+        let mut data = page_with(object_map(vec![(
+            text_id,
+            Value::map([
+                (Value::kw("id"), Value::Uuid(text_id)),
+                (Value::kw("type"), Value::kw("text")),
+                (Value::kw("shape-ref"), Value::Nil),
+                (
+                    Value::kw("fills"),
+                    Value::Array(vec![
+                        Value::map([
+                            (Value::kw("fill-color"), Value::str("#111111")),
+                            (Value::kw("fill-opacity"), Value::Integer(1)),
+                        ]),
+                        Value::map([(Value::kw("fill-opacity"), Value::Integer(1))]),
+                    ]),
+                ),
+                (Value::kw("content"), content),
+            ]),
+        )]));
+
+        migrate_file(
+            Some(FILE_VERSION),
+            &all_but("legacy-56"),
+            Uuid::nil(),
+            &mut data,
+        )
+        .expect("migrate");
+
+        let shape = data
+            .get_kw("pages-index")
+            .and_then(|pages| pages.get(&Value::Uuid(Uuid::nil())))
+            .and_then(|page| page.get_kw("objects"))
+            .and_then(|objects| objects.get(&Value::Uuid(text_id)))
+            .expect("shape");
+        assert!(shape.get_kw("shape-ref").is_none());
+        assert_eq!(
+            shape
+                .get_kw("fills")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(1)
+        );
+        let leaf = shape
+            .get_kw("content")
+            .and_then(|content| content.get_kw("children"))
+            .and_then(Value::items)
+            .and_then(|items| items.first().copied())
+            .and_then(|paragraph| paragraph.get_kw("children"))
+            .and_then(Value::items)
+            .and_then(|items| items.first().copied())
+            .expect("leaf");
+        assert_eq!(
+            leaf.get_kw("fills")
+                .and_then(Value::items)
+                .map(|items| items.len()),
+            Some(1)
+        );
     }
 }

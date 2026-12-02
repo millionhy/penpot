@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M205 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M206 见下方逐项条目。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -837,6 +837,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `file_migrations` 83 条测试通过；rpc 全量、fmt 与 clippy 通过。
   已实现 71/86 条迁移。已知偏差：params 的 points 记录只按
   key/value 序列近似转换；其余 15 条变换未移植。
+- M206 已有：swap-slot 与页面选项迁移。`legacy-48` 只让 subcopy
+  head 保留 swap-slot touched；`legacy-51` 过滤无效库颜色；
+  `legacy-55` 把页面 options 的 grids/background/flows/guides/comment
+  位置迁到页面级；`legacy-56` 过滤 shape 与文本节点 fills，并删除
+  nil `shape-ref`。`file_migrations` 87 条测试通过；rpc 全量、fmt
+  与 clippy 通过。已实现 75/86 条迁移，剩 11 条。
 - M26 已有：访问令牌与 MCP key。`get-access-tokens` 按
   `expires_at, created_at` 返回当前 profile 的行，去掉 `perms`；普通
   令牌隐藏 `token`，`type = "mcp"` 的行保留明文供页面拼服务器 URL。
