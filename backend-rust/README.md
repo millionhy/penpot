@@ -1230,6 +1230,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `Personal Projects` 前检查 `teams-per-profile`；server 复用同一个
   quote checker。rpc management 新增配额拒绝用例，31 条通过。已知
   偏差：未跑真实 PG/Redis 配额检查。
+- M341 已有：binfile 上传会话消费。`FileStore` 新增
+  `consume_upload_session`，PG 用 `UPDATE upload_session SET
+  deleted_at = now()` 原子消费；`import-binfile` 在分片读完并拼接
+  成功后调用。会话消失或已被并发消费回 `object-not-found`。rpc
+  binfile 20 条、rpc lib 347 条、rpc files 161 条、pg lib 76 条通过。
+  已知偏差：未跑 live PG，分片与会话行的清理由 `objects-gc` 继续处理。
 - M340 已有：组织团队照片。`add-team-to-organization` 接到
   `public-uri`，Nitrate 回包先经 `add_organization_photo`，在
   `organization` 下写 `custom-photo = <public-uri>/assets/by-id/<logo-id>`；

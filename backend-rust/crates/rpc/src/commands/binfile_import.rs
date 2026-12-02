@@ -295,7 +295,11 @@ async fn read_import_bytes(
             ));
         };
         let chunks = ready_chunks(sessions.session_chunks(upload_id, profile_id).await?)?;
-        return read_upload_chunks(blobs, chunks).await;
+        let bytes = read_upload_chunks(blobs, chunks).await?;
+        if !sessions.consume_session(upload_id, profile_id).await? {
+            return Err(not_found());
+        }
+        return Ok(bytes);
     }
 
     let Some(Value::Map(upload)) = ctx.param("file") else {

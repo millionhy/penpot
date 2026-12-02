@@ -781,6 +781,8 @@ impl BinfileImportStorage for ImportStorage {
 
 struct ImportSessions {
     calls: std::sync::atomic::AtomicUsize,
+    consume_calls: std::sync::atomic::AtomicUsize,
+    consume_ok: std::sync::atomic::AtomicBool,
     chunks: Option<Vec<(Uuid, i64)>>,
 }
 
@@ -788,12 +790,23 @@ impl ImportSessions {
     fn new(chunks: Option<Vec<(Uuid, i64)>>) -> Self {
         Self {
             calls: std::sync::atomic::AtomicUsize::new(0),
+            consume_calls: std::sync::atomic::AtomicUsize::new(0),
+            consume_ok: std::sync::atomic::AtomicBool::new(true),
             chunks,
         }
     }
 
     fn calls(&self) -> usize {
         self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn consume_calls(&self) -> usize {
+        self.consume_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn reject_consume(&self) {
+        self.consume_ok
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -812,6 +825,12 @@ impl BinfileImportSessions for ImportSessions {
             },
             None => UploadSessionChunks::NotFound,
         })
+    }
+
+    async fn consume_session(&self, _session_id: Uuid, _profile_id: Uuid) -> Result<bool, Cause> {
+        self.consume_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(self.consume_ok.load(std::sync::atomic::Ordering::SeqCst))
     }
 }
 
@@ -1312,7 +1331,25 @@ async fn import_binfile_reads_a_chunked_upload() {
     let response = send(&harness.router, import_request(&cookie, &fields, None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(harness.sessions.calls(), 1);
+    assert_eq!(harness.sessions.consume_calls(), 1);
     assert_eq!(harness.store.writes.lock().expect("writes").len(), 1);
+}
+
+#[tokio::test]
+async fn import_binfile_rejects_a_consumed_chunked_upload() {
+    let zip = import_zip("design-tokens/v1");
+    let chunks = vec![(IMPORT_CHUNK, i64::try_from(zip.len()).expect("size"))];
+    let blobs = BTreeMap::from([(IMPORT_CHUNK, zip)]);
+    let harness = import_app(Some(EDIT), Some(chunks), blobs);
+    harness.sessions.reject_consume();
+    let cookie = login_cookie(&harness.router).await;
+    let mut fields = import_fields();
+    fields.push(("upload-id", Uuid::from_u128(500).to_string()));
+    let response = send(&harness.router, import_request(&cookie, &fields, None)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.sessions.consume_calls(), 1);
+    assert!(harness.store.writes.lock().expect("writes").is_empty());
+    assert!(harness.storage.puts.lock().expect("puts").is_empty());
 }
 
 #[tokio::test]

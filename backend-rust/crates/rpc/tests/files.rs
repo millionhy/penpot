@@ -761,6 +761,14 @@ impl FileStore for Files {
         Ok(self.subscription.clone())
     }
 
+    async fn consume_upload_session(
+        &self,
+        _session_id: Uuid,
+        _profile_id: Uuid,
+    ) -> Result<bool, Cause> {
+        Ok(true)
+    }
+
     async fn file_projects(&self, ids: &[Uuid]) -> Result<Vec<FileProjectRow>, Cause> {
         Ok(self
             .rows

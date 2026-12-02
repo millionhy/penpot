@@ -44,6 +44,9 @@ pub trait BinfileImportSessions: Send + Sync {
         session_id: Uuid,
         profile_id: Uuid,
     ) -> Result<UploadSessionChunks, Cause>;
+
+    /// Mark a live session consumed after its chunks were assembled.
+    async fn consume_session(&self, session_id: Uuid, profile_id: Uuid) -> Result<bool, Cause>;
 }
 
 #[async_trait]
@@ -54,5 +57,9 @@ impl<T: FileStore + ?Sized> BinfileImportSessions for T {
         profile_id: Uuid,
     ) -> Result<UploadSessionChunks, Cause> {
         FileStore::upload_session_chunks(self, session_id, profile_id).await
+    }
+
+    async fn consume_session(&self, session_id: Uuid, profile_id: Uuid) -> Result<bool, Cause> {
+        FileStore::consume_upload_session(self, session_id, profile_id).await
     }
 }

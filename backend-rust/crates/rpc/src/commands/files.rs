@@ -609,6 +609,14 @@ pub trait FileStore: Send + Sync {
         profile_id: Uuid,
     ) -> Result<UploadSessionChunks, Cause>;
 
+    /// Mark one live upload session consumed after its chunks were read.
+    /// `false` when the session is gone or another request consumed it.
+    async fn consume_upload_session(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<bool, Cause>;
+
     /// Insert one media object, refresh the file metadata and mark the upload
     /// session consumed in the same transaction. `None` when the file is gone
     /// or the session was consumed concurrently.

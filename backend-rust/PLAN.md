@@ -2771,6 +2771,14 @@ public-uri，Nitrate 回包先经 add_organization_photo，在 organization
 条、rpc lib 347 条通过；fmt 与 clippy 通过。已知偏差：未跑真实
 Nitrate，只认 UUID 形状的 logo id。
 
+M341 让 import-binfile 消费上传会话：FileStore 新增
+consume_upload_session，PG 用 UPDATE upload_session SET deleted_at
+原子消费；BinfileImportSessions 新增 consume_session。命令在分片
+读完并拼接成功后调用，会话消失或并发消费回 object-not-found。rpc
+binfile 20 条、rpc lib 347 条、rpc files 161 条、pg lib 76 条通过；
+fmt 与 clippy 通过。已知偏差：未跑 live PG，分片清理仍由
+objects-gc 处理。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

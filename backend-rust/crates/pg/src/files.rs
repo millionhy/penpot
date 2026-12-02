@@ -1343,6 +1343,20 @@ impl FileStore for PgFileStore {
         })
     }
 
+    async fn consume_upload_session(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+    ) -> Result<bool, Cause> {
+        let row = sqlx::query(SQL_CONSUME_UPLOAD_SESSION)
+            .bind(session_id)
+            .bind(profile_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(db::map_sqlx)?;
+        Ok(row.is_some())
+    }
+
     #[allow(clippy::too_many_arguments, reason = "one row, one call")]
     async fn insert_file_media_object_from_session(
         &self,
