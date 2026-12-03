@@ -19,8 +19,8 @@ use rpc::commands::file_create::{
     CreateFileCommands, FileCreateStore, NewFile, AVAILABLE_MIGRATIONS, FILE_VERSION,
 };
 use rpc::commands::files::{
-    ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands, FileCopy,
-    FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts,
+    ChunkReservation, DeletedFileAudit, DeletedFileRow, FileBlobStore, FileBundleRow, FileCommands,
+    FileCopy, FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts,
     FileLibraryRelation, FileMediaObjectRow, FileMediaStore, FileProjectRow, FileSharedRow,
     FileStore, LibraryRow, ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome,
     UploadSessionChunks, FILE_NAME_MAX,
@@ -839,6 +839,7 @@ impl FileStore for Files {
         });
         Ok(self.file_alive.then_some(RenamedFile {
             id: file_id,
+            project_id: SOURCE_PROJECT,
             name: name.to_owned(),
             created_at_ms: NOW - 1_000,
             modified_at_ms: now_ms,
@@ -851,14 +852,19 @@ impl FileStore for Files {
         deleted_at_ms: i64,
         now_ms: i64,
         queue: &str,
-    ) -> Result<bool, Cause> {
+    ) -> Result<Option<DeletedFileAudit>, Cause> {
         self.calls.lock().expect("calls").push(Call::Delete {
             file_id,
             deleted_at_ms,
             now_ms,
             queue: queue.to_owned(),
         });
-        Ok(self.file_alive)
+        Ok(self.file_alive.then_some(DeletedFileAudit {
+            project_id: SOURCE_PROJECT,
+            name: "Board".to_owned(),
+            created_at_ms: NOW - 1_000,
+            modified_at_ms: NOW,
+        }))
     }
 
     async fn move_files(
@@ -893,6 +899,7 @@ impl FileStore for Files {
         }
         let row = FileSharedRow {
             id: file_id,
+            project_id: SOURCE_PROJECT,
             name: "Board".to_owned(),
             is_shared,
         };
@@ -2200,6 +2207,43 @@ async fn rename_file_answers_the_simplified_row_and_touches_the_file() {
 }
 
 #[tokio::test]
+async fn rename_file_records_the_project_times_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_files_audit(Files::editor(), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/rename-file",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("id"), Value::Uuid(FILE_A)),
+                (Value::kw("name"), Value::str("Renamed")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "rename-file")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].props,
+        Value::map([
+            (Value::kw("id"), Value::Uuid(FILE_A)),
+            (Value::kw("name"), Value::str("Renamed")),
+            (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+            (Value::kw("created-at"), Value::Instant(NOW - 1_000)),
+            (Value::kw("modified-at"), Value::Instant(NOW)),
+        ])
+    );
+}
+
+#[tokio::test]
 async fn rename_file_hides_the_file_from_a_read_only_member() {
     let mut files = Files::editor();
     files.permissions = Some(RoleFlags::default());
@@ -2291,6 +2335,40 @@ async fn delete_file_schedules_the_object_task_and_answers_empty() {
             now_ms: NOW,
             queue: format!("{TENANT}:default"),
         }]
+    );
+}
+
+#[tokio::test]
+async fn delete_file_records_the_row_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_files_audit(Files::editor(), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-file",
+            Some(&cookie),
+            Value::map([(Value::kw("id"), Value::Uuid(FILE_A))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "delete-file")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].props,
+        Value::map([
+            (Value::kw("id"), Value::Uuid(FILE_A)),
+            (Value::kw("name"), Value::str("Board")),
+            (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+            (Value::kw("created-at"), Value::Instant(NOW - 1_000)),
+            (Value::kw("modified-at"), Value::Instant(NOW)),
+        ])
     );
 }
 
@@ -4848,6 +4926,39 @@ fn app_with_update_audit(
         None,
         (false, false, false, false),
     )
+}
+
+fn app_with_files_audit(files: Files, audit: Arc<dyn AuditStore>) -> Router {
+    let mut registry = Registry::new();
+    let token = session::Token::new(SECRET).expect("token");
+    AuthCommands {
+        profiles: Arc::new(Profiles),
+        sessions: Arc::new(NewSessions),
+        token: token.clone(),
+        cookie: session::CookiePolicy::default(),
+        admins: BTreeSet::new(),
+        login_enabled: true,
+        lockout: None,
+    }
+    .register(&mut registry);
+    let projects: Arc<dyn ProjectStore> = Arc::new(Projects::same_team());
+    let file_store: Arc<dyn FileStore> = Arc::new(files);
+    FileCommands::new(
+        file_store,
+        projects,
+        TENANT,
+        Duration::from_millis((7 * DAY_MS) as u64),
+    )
+    .with_clock(Arc::new(|| NOW))
+    .register(&mut registry);
+
+    let resolver = TokenResolver::new(token, Arc::new(SessionRows))
+        .with_options(AuthOptions::default())
+        .with_clock(Arc::new(|| NOW));
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(resolver))
+        .with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    build_router(state)
 }
 
 fn app_with_update_webhooks(
@@ -8420,6 +8531,39 @@ async fn set_file_shared_toggles_the_flag_and_answers_the_row() {
             is_shared: true,
             now_ms: NOW,
         }]
+    );
+}
+
+#[tokio::test]
+async fn set_file_shared_records_the_file_row_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_files_audit(Files::editor(), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/set-file-shared",
+            Some(&cookie),
+            shared_params(true),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "set-file-shared")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].props,
+        Value::map([
+            (Value::kw("id"), Value::Uuid(FILE_A)),
+            (Value::kw("is-shared"), Value::Bool(true)),
+            (Value::kw("name"), Value::str("Board")),
+            (Value::kw("project-id"), Value::Uuid(SOURCE_PROJECT)),
+        ])
     );
 }
 

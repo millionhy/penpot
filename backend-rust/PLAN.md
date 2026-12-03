@@ -2967,6 +2967,14 @@ id/team/字族/profile，`delete-font-variant` 先读变体行再带
 projects 24 条、fonts 25 条、rpc lib 357 条通过；fmt 与 clippy 通过。
 已知偏差：字体两条未单测审计行，未跑 live PG。
 
+M367 补文件的审计属性：`rename-file` 带 `project-id`/`created-at`/
+`modified-at`，`set-file-shared` 带 `name`/`project-id`/`is-shared`，
+`delete-file` 带 `project-id`/`name`/两个时间。`FileStore::delete_file`
+改为返回 `Option<DeletedFileAudit>`，PG 用 `RETURNING` 在软删同一条
+语句里取回字段。rpc files 新增 3 条审计行用例，files 177 条、pg lib
+76 条、rpc lib 357 条通过；fmt 与 clippy 通过。已知偏差：未跑
+live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

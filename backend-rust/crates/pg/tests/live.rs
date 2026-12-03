@@ -1206,10 +1206,11 @@ async fn file_writes_round_trip_and_enqueue_the_delete_task() {
     assert!(store.file_info(file).await.expect("file info").is_some());
 
     let deleted_at_ms = now_ms + 7 * 24 * 3600 * 1000;
-    assert!(store
+    store
         .delete_file(library, deleted_at_ms, now_ms, &queue)
         .await
-        .expect("delete file"));
+        .expect("delete file")
+        .expect("live row");
     let deleted: i64 = sqlx::query_scalar(
         "SELECT (extract(epoch FROM deleted_at) * 1000)::bigint FROM file WHERE id = $1",
     )
@@ -1242,10 +1243,11 @@ async fn file_writes_round_trip_and_enqueue_the_delete_task() {
         "a soft-deleted file is not renamed"
     );
     assert!(
-        !store
+        store
             .delete_file(library, deleted_at_ms, now_ms, &queue)
             .await
-            .expect("second delete"),
+            .expect("second delete")
+            .is_none(),
         "a soft-deleted file is not deleted twice"
     );
 

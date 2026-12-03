@@ -344,6 +344,7 @@ pub struct FileProjectRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenamedFile {
     pub id: Uuid,
+    pub project_id: Uuid,
     pub name: String,
     pub created_at_ms: i64,
     pub modified_at_ms: i64,
@@ -353,6 +354,7 @@ pub struct RenamedFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSharedRow {
     pub id: Uuid,
+    pub project_id: Uuid,
     pub name: String,
     pub is_shared: bool,
 }
@@ -364,6 +366,15 @@ pub enum SetFileSharedOutcome {
     Updated(FileSharedRow),
     /// The row already had the requested value; nothing was written.
     Unchanged(FileSharedRow),
+}
+
+/// The row `delete-file` keeps for its `::audit/props`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedFileAudit {
+    pub project_id: Uuid,
+    pub name: String,
+    pub created_at_ms: i64,
+    pub modified_at_ms: i64,
 }
 
 /// The row `get-file-info` exposes.
@@ -458,14 +469,14 @@ pub trait FileStore: Send + Sync {
     ) -> Result<Option<RenamedFile>, Cause>;
 
     /// Soft delete the file, drop its library links and enqueue
-    /// `delete-object` in one transaction. `false` means the row vanished.
+    /// `delete-object` in one transaction. `None` means the row vanished.
     async fn delete_file(
         &self,
         file_id: Uuid,
         deleted_at_ms: i64,
         now_ms: i64,
         queue: &str,
-    ) -> Result<bool, Cause>;
+    ) -> Result<Option<DeletedFileAudit>, Cause>;
 
     /// Repoint the files and touch every affected project in one transaction.
     async fn move_files(
@@ -1397,6 +1408,11 @@ fn rename_file(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext) -> 
             (Value::kw("name"), Value::str(row.name)),
             (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
             (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
+        ]))
+        .with_props(Value::map([
+            (Value::kw("project-id"), Value::Uuid(row.project_id)),
+            (Value::kw("created-at"), Value::Instant(row.created_at_ms)),
+            (Value::kw("modified-at"), Value::Instant(row.modified_at_ms)),
         ])))
     })
 }
@@ -1430,12 +1446,12 @@ fn delete_file(
             deletion_delay_ms
         };
         let deleted_at_ms = now_ms.saturating_add(delay_ms);
-        if !store
+        let Some(deleted) = store
             .delete_file(file_id, deleted_at_ms, now_ms, &queue)
             .await?
-        {
+        else {
             return Err(not_found());
-        }
+        };
         notifier
             .publish(
                 file_id,
@@ -1446,7 +1462,18 @@ fn delete_file(
                 ]),
             )
             .await;
-        Ok(CommandResult::empty())
+        Ok(CommandResult::empty().with_props(Value::map([
+            (Value::kw("project-id"), Value::Uuid(deleted.project_id)),
+            (Value::kw("name"), Value::str(deleted.name)),
+            (
+                Value::kw("created-at"),
+                Value::Instant(deleted.created_at_ms),
+            ),
+            (
+                Value::kw("modified-at"),
+                Value::Instant(deleted.modified_at_ms),
+            ),
+        ])))
     })
 }
 
@@ -1700,7 +1727,12 @@ fn set_file_shared(store: Arc<dyn FileStore>, clock: Clock, ctx: CommandContext)
         };
         Ok(CommandResult::ok(Value::map([
             (Value::kw("id"), Value::Uuid(row.id)),
+            (Value::kw("name"), Value::str(row.name.clone())),
+            (Value::kw("is-shared"), Value::Bool(row.is_shared)),
+        ]))
+        .with_props(Value::map([
             (Value::kw("name"), Value::str(row.name)),
+            (Value::kw("project-id"), Value::Uuid(row.project_id)),
             (Value::kw("is-shared"), Value::Bool(row.is_shared)),
         ])))
     })

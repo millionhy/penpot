@@ -352,6 +352,7 @@ async fn set_file_shared_round_trip() {
         Some(SetFileSharedOutcome::Updated(
             rpc::commands::files::FileSharedRow {
                 id: user,
+                project_id: project,
                 name: "User".to_owned(),
                 is_shared: true,
             }

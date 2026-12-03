@@ -1254,6 +1254,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   带 id/team/字族/profile，`delete-font-variant` 带字族与字体 id。
   rpc projects 新增 2 条审计行用例、projects 24 条与 fonts 25 条
   通过；fmt 与 clippy 通过。已知偏差：字体两条未单测审计行。
+- M367 已有：文件审计属性。`rename-file` 带 `project-id` 与时间，
+  `set-file-shared` 带 `name`/`project-id`/`is-shared`，`delete-file`
+  带 `project-id`/`name`/两个时间；PG 软删改 `RETURNING` 一次取回。
+  rpc files 新增 3 条审计行用例、files 177 条、pg lib 76 条与 rpc lib
+  357 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
 - M365 已有：复制项目的库关系重映射。`FileCopy` 带 `libraries`，
   准备副本时按共享索引改 `library_file_id` 并保留 `synced_at`；PG
   按行插入关系与同步行。rpc files 新增 1 条两文件依赖用例、files

@@ -24,10 +24,10 @@ use async_trait::async_trait;
 use db::Database;
 use errors::Cause;
 use rpc::commands::files::{
-    ChunkReservation, DeletedFileRow, FileBlobStore, FileBundleRow, FileCopy, FileDataBackend,
-    FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts, FileLibraryRelation,
-    FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore, ObjectThumbnailRow, RenamedFile,
-    SetFileSharedOutcome, UploadSessionChunks,
+    ChunkReservation, DeletedFileAudit, DeletedFileRow, FileBlobStore, FileBundleRow, FileCopy,
+    FileDataBackend, FileEtagRow, FileFragmentRow, FileInfoRow, FileLibraryCounts,
+    FileLibraryRelation, FileMediaObjectRow, FileProjectRow, FileSharedRow, FileStore,
+    ObjectThumbnailRow, RenamedFile, SetFileSharedOutcome, UploadSessionChunks,
 };
 use rpc::commands::projects::RoleFlags;
 use rpc::commands::shares::ShareStore;
@@ -448,7 +448,7 @@ const SQL_FILE_STATS_LIBRARY_COUNTS: &str = "SELECT \
 const SQL_MOVE_FILES: &str = "UPDATE file SET project_id = $1 WHERE id = ANY($2)";
 
 /// Row lock used by `set-file-shared`.
-const SQL_FILE_SHARED_STATE: &str = "SELECT id, name, is_shared \
+const SQL_FILE_SHARED_STATE: &str = "SELECT id, project_id, name, is_shared \
    FROM file \
   WHERE id = $1 \
     AND deleted_at IS NULL \
@@ -765,7 +765,7 @@ impl FileStore for PgFileStore {
                     modified_at = to_timestamp($3::bigint::double precision / 1000.0) \
               WHERE id = $1 \
                 AND deleted_at IS NULL \
-          RETURNING id, name, \
+          RETURNING id, project_id, name, \
                     (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
                     (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms",
         )
@@ -778,6 +778,7 @@ impl FileStore for PgFileStore {
         row.map(|row| {
             Ok(RenamedFile {
                 id: row.try_get("id").map_err(db::map_sqlx)?,
+                project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
                 name: row.try_get("name").map_err(db::map_sqlx)?,
                 created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
                 modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
@@ -802,6 +803,7 @@ impl FileStore for PgFileStore {
             return Ok(None);
         };
         let id: Uuid = row.try_get("id").map_err(db::map_sqlx)?;
+        let project_id: Uuid = row.try_get("project_id").map_err(db::map_sqlx)?;
         let name: String = row.try_get("name").map_err(db::map_sqlx)?;
         let current: bool = row.try_get("is_shared").map_err(db::map_sqlx)?;
 
@@ -809,6 +811,7 @@ impl FileStore for PgFileStore {
             tx.commit().await.map_err(db::map_sqlx)?;
             return Ok(Some(SetFileSharedOutcome::Unchanged(FileSharedRow {
                 id,
+                project_id,
                 name,
                 is_shared: current,
             })));
@@ -846,6 +849,7 @@ impl FileStore for PgFileStore {
         tx.commit().await.map_err(db::map_sqlx)?;
         Ok(Some(SetFileSharedOutcome::Updated(FileSharedRow {
             id,
+            project_id,
             name,
             is_shared,
         })))
@@ -857,7 +861,7 @@ impl FileStore for PgFileStore {
         deleted_at_ms: i64,
         now_ms: i64,
         queue: &str,
-    ) -> Result<bool, Cause> {
+    ) -> Result<Option<DeletedFileAudit>, Cause> {
         let mut tx = self.database.begin().await?;
         let Some(row) = sqlx::query(SQL_LOCK_FILE_FOR_DELETE)
             .bind(file_id)
@@ -865,7 +869,7 @@ impl FileStore for PgFileStore {
             .await
             .map_err(db::map_sqlx)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let is_shared: bool = row.try_get("is_shared").map_err(db::map_sqlx)?;
         if is_shared && library::has_consumers(&mut tx, file_id).await? {
@@ -881,14 +885,17 @@ impl FileStore for PgFileStore {
             )
             .await?;
         }
-        sqlx::query(
+        let row = sqlx::query(
             "UPDATE file \
                 SET deleted_at = to_timestamp($2::bigint::double precision / 1000.0) \
-              WHERE id = $1",
+              WHERE id = $1 \
+          RETURNING project_id, name, \
+                    (extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, \
+                    (extract(epoch FROM modified_at) * 1000)::bigint AS modified_at_ms",
         )
         .bind(file_id)
         .bind(deleted_at_ms)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db::map_sqlx)?;
 
@@ -903,7 +910,12 @@ impl FileStore for PgFileStore {
             .map_err(db::map_sqlx)?;
 
         tx.commit().await.map_err(db::map_sqlx)?;
-        Ok(true)
+        Ok(Some(DeletedFileAudit {
+            project_id: row.try_get("project_id").map_err(db::map_sqlx)?,
+            name: row.try_get("name").map_err(db::map_sqlx)?,
+            created_at_ms: row.try_get("created_at_ms").map_err(db::map_sqlx)?,
+            modified_at_ms: row.try_get("modified_at_ms").map_err(db::map_sqlx)?,
+        }))
     }
 
     async fn move_files(
