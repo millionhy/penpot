@@ -1268,6 +1268,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   取九个 profile 字段并合并自带 props，密码登录、LDAP 登录与
   `update-profile` 共用。rpc login 9 条、profile 17 条与 rpc lib 357
   条通过；fmt 与 clippy 通过。已知偏差：`verify-token` 等未接。
+- M370 已有：邀请删除与访问申请审计属性。`delete-team-invitation`
+  让 `TeamStore::delete_invitation` 返回被删行 id，PG 用
+  `RETURNING id` 一次取回，审计 props 带 `invitation-id`；
+  `create-team-access-request` 带 `request: 1`。rpc teams 39 条、
+  invitations 37 条、rpc lib 357 条与 pg lib 76 条通过；fmt 与
+  clippy 通过。已知偏差：未跑 live PG。
 - M365 已有：复制项目的库关系重映射。`FileCopy` 带 `libraries`，
   准备副本时按共享索引改 `library_file_id` 并保留 `synced_at`；PG
   按行插入关系与同步行。rpc files 新增 1 条两文件依赖用例、files

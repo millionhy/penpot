@@ -793,18 +793,19 @@ impl TeamStore for PgTeamStore {
         Ok(())
     }
 
-    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<(), Cause> {
-        sqlx::query(
+    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<Option<Uuid>, Cause> {
+        let row = sqlx::query(
             "DELETE FROM team_invitation \
               WHERE team_id = $1 \
-                AND email_to = $2",
+                AND email_to = $2 \
+          RETURNING id",
         )
         .bind(team_id)
         .bind(email)
-        .execute(self.database.pool())
+        .fetch_optional(self.database.pool())
         .await
         .map_err(db::map_sqlx)?;
-        Ok(())
+        Ok(row.map(|row| row.get("id")))
     }
 }
 

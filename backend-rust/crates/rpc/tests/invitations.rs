@@ -1405,7 +1405,19 @@ fn app_with_access(access: Arc<AccessStore>) -> Router {
     app_with_access_quotes(access, None)
 }
 
+fn app_with_access_audit(access: Arc<AccessStore>, audit: Arc<dyn AuditStore>) -> Router {
+    build_access(access, None, Some(audit))
+}
+
 fn app_with_access_quotes(access: Arc<AccessStore>, quotes: Option<Arc<QuoteChecker>>) -> Router {
+    build_access(access, quotes, None)
+}
+
+fn build_access(
+    access: Arc<AccessStore>,
+    quotes: Option<Arc<QuoteChecker>>,
+    audit: Option<Arc<dyn AuditStore>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -1434,7 +1446,11 @@ fn app_with_access_quotes(access: Arc<AccessStore>, quotes: Option<Arc<QuoteChec
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    build_router(state)
 }
 
 fn access_request_params(team_id: Option<Uuid>, file_id: Option<Uuid>, is_viewer: bool) -> Value {
@@ -1492,6 +1508,31 @@ async fn team_access_request_upserts_and_mails_the_owner() {
         .expect("text");
     assert!(text.contains("invite-email=ana%40example.com"));
     assert!(text.contains("team-id=00000000-0000-0000-0000-000000000003"));
+}
+
+#[tokio::test]
+async fn team_access_request_records_the_request_flag_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_access_audit(Arc::new(AccessStore::team_request()), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-access-request",
+            &cookie,
+            access_request_params(Some(TEAM), None, false),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "create-team-access-request")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].props.get_kw("request"), Some(&Value::Integer(1)));
 }
 
 #[tokio::test]

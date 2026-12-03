@@ -39,6 +39,7 @@ const TEAM: Uuid = Uuid::from_u128(3);
 const MEMBER: Uuid = Uuid::from_u128(4);
 const FILE: Uuid = Uuid::from_u128(5);
 const NEW_TEAM: Uuid = Uuid::from_u128(6);
+const INVITATION: Uuid = Uuid::from_u128(7);
 const NEW_PROJECT: Uuid = Uuid::from_u128(7);
 const PHOTO: Uuid = Uuid::from_u128(8);
 
@@ -420,7 +421,7 @@ impl TeamStore for Store {
         Ok(())
     }
 
-    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<(), Cause> {
+    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<Option<Uuid>, Cause> {
         self.calls
             .lock()
             .expect("calls")
@@ -428,7 +429,7 @@ impl TeamStore for Store {
                 team_id,
                 email: email.to_owned(),
             });
-        Ok(())
+        Ok(Some(INVITATION))
     }
 }
 
@@ -1669,6 +1670,37 @@ async fn invitation_writes_clean_the_email_and_check_admin() {
         "insufficient-permissions",
     )
     .await;
+}
+
+#[tokio::test]
+async fn delete_team_invitation_records_the_invitation_id_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(Store::owner(), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/delete-team-invitation",
+            Some(&cookie),
+            Value::map([
+                (Value::kw("team-id"), Value::Uuid(TEAM)),
+                (Value::kw("email"), Value::str("invitee@example.com")),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "delete-team-invitation")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].props.get_kw("invitation-id"),
+        Some(&Value::Uuid(INVITATION))
+    );
 }
 
 #[tokio::test]

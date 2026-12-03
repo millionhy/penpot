@@ -1122,7 +1122,8 @@ fn create_team_access_request(
                     Value::Instant(request.auto_join_until_ms),
                 ),
             ]),
-        )])))
+        )]))
+        .with_props(Value::map([(Value::kw("request"), Value::Integer(1))])))
     })
 }
 

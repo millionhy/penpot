@@ -233,10 +233,11 @@ async fn teams_round_trip() {
             .expect("invitation role");
     assert_eq!(role, "admin");
 
-    store
+    let deleted = store
         .delete_invitation(created.id, "expired@example.com")
         .await
         .expect("delete invitation");
+    assert!(deleted.is_some(), "the deleted invitation id is returned");
     let remaining: i64 =
         sqlx::query_scalar("SELECT count(*) FROM team_invitation WHERE team_id = $1")
             .bind(created.id)

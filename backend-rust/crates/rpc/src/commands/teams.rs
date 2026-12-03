@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use errors::Cause;
-use transit::{Set, Value};
+use transit::{Map, Set, Value};
 use uuid::Uuid;
 
 use crate::auth::Clock;
@@ -307,7 +307,8 @@ pub trait TeamStore: Send + Sync {
         role: TeamRole,
     ) -> Result<(), Cause>;
 
-    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<(), Cause>;
+    /// Delete one invitation and return its id, when a row matched.
+    async fn delete_invitation(&self, team_id: Uuid, email: &str) -> Result<Option<Uuid>, Cause>;
 }
 
 /// Registers the M28 commands.
@@ -1042,8 +1043,12 @@ fn delete_team_invitation(store: Arc<dyn TeamStore>, ctx: CommandContext) -> Han
         if !(flags.is_owner || flags.is_admin) {
             return Err(validation("insufficient-permissions"));
         }
-        store.delete_invitation(team_id, &email).await?;
-        Ok(CommandResult::empty())
+        let invitation_id = store.delete_invitation(team_id, &email).await?;
+        let mut props = Map::new();
+        if let Some(invitation_id) = invitation_id {
+            props.insert(Value::kw("invitation-id"), Value::Uuid(invitation_id));
+        }
+        Ok(CommandResult::empty().with_props(Value::Map(props)))
     })
 }
 
