@@ -23,7 +23,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M349 见下方逐项条目。**
+上传解析完成（2026-11-30）；M60–M373 见下方逐项条目（M373 注册重试
+审计完成，2026-12-03）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1280,6 +1281,15 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   profile id。rpc verify_token 24 条、rpc lib 358 条与 audit 5 条
   通过；fmt 与 clippy 通过。已知偏差：webhook 的 profile-id 未用
   actor 覆盖，未跑 live PG。
+- M373 已有：注册重试审计。`CommandResult` 新增 `replace-props` 与
+  `audit/context`，审计、telemetry 与 router 一并透传；有
+  `replace-props` 时整体替换请求参数，context 先放命令值再由请求
+  字段覆盖。`register-profile` 的 blocked 分支带 `from-invitation`
+  与 `ignore-because-blocked`，普通重试按报告和阈值选
+  `ignore-because-complaints`、`resend-email-verification` 或
+  `ignore`。rpc registration 19 条、rpc lib 360 条与 audit 5 条
+  通过；fmt 与 clippy 通过。已知偏差：`create` 分支未接，未跑
+  live PG。
 - M372 已有：`import-binfile` 审计属性。结果带
   `{file nil, generated-by, referer}`，`file` 置 nil 盖住上传描述
   参数；v3 取 manifest 字段，v1 为空。rpc binfile 32 条与 rpc lib

@@ -3009,6 +3009,17 @@ v1 没有 manifest 所以两键为空。rpc binfile 新增 1 条审计行用例�
 条通过）、rpc lib 358 条通过；fmt 与 clippy 通过。已知偏差：未跑
 live PG。
 
+M373 补 `register-profile` 重试分支的审计元数据：
+`CommandResult` 新增 `replace-props` 与 `audit/context`，审计、telemetry
+与 router 透传；有 `replace-props` 时整体替换请求参数，否则沿用参数
+合并，context 先放命令值再由请求字段覆盖同名键。blocked 分支带
+`register-profile-retry`、`profile->props`、`from-invitation` 与
+`ignore-because-blocked`；普通重试按报告与 15 分钟阈值选
+`ignore-because-complaints`、`resend-email-verification` 或 `ignore`。
+rpc registration 新增 3 条审计行用例（19 条通过）、rpc lib 360 条与
+audit 5 条通过；fmt 与 clippy 通过。已知偏差：`create` 分支未接，
+未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -82,16 +82,34 @@ impl AuditRecorder {
         &self,
         ctx: &CommandContext,
         props: Option<&Value>,
+        replace_props: Option<&Value>,
         actor: Option<Uuid>,
         audit_name: Option<&str>,
+        audit_context: Option<&Value>,
     ) -> Result<(), Cause> {
         let now_ms = (self.clock)();
         let mut rows = Vec::with_capacity(2);
         if self.audit {
-            rows.push(build_row(now_ms, ctx, props, actor, audit_name));
+            rows.push(build_row(
+                now_ms,
+                ctx,
+                props,
+                replace_props,
+                actor,
+                audit_name,
+                audit_context,
+            ));
         }
         if self.telemetry {
-            rows.push(build_telemetry_row(now_ms, ctx, props, actor, audit_name));
+            rows.push(build_telemetry_row(
+                now_ms,
+                ctx,
+                props,
+                replace_props,
+                actor,
+                audit_name,
+                audit_context,
+            ));
         }
         if rows.is_empty() {
             return Ok(());
@@ -114,8 +132,10 @@ pub fn build_row(
     now_ms: i64,
     ctx: &CommandContext,
     props: Option<&Value>,
+    replace_props: Option<&Value>,
     actor: Option<Uuid>,
     audit_name: Option<&str>,
+    audit_context: Option<&Value>,
 ) -> AuditRow {
     let name = audit_name.map_or_else(
         || {
@@ -127,7 +147,12 @@ pub fn build_row(
         },
         str::to_owned,
     );
-    let props = merge_props(&ctx.params, props);
+    // `::audit/replace-props` drops the request params entirely; otherwise the
+    // result props are merged over them.
+    let props = match replace_props {
+        Some(replace) => replace.clone(),
+        None => merge_props(&ctx.params, props),
+    };
     AuditRow {
         id: Uuid::new_v4(),
         name,
@@ -141,8 +166,19 @@ pub fn build_row(
             .clone()
             .unwrap_or_else(|| "0.0.0.0".to_owned()),
         props: clean_props(&props),
-        context: context_map(ctx),
+        context: merge_context(audit_context, &context_map(ctx)),
     }
+}
+
+/// `(merge result-context request-context)`: request fields win on conflict.
+fn merge_context(extra: Option<&Value>, request: &Value) -> Value {
+    let mut out = extra.and_then(Value::as_map).cloned().unwrap_or_default();
+    if let Some(map) = request.as_map() {
+        for (key, value) in map.iter() {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Map(out)
 }
 
 /// `(merge params result-props)`: the command's extra props win.
@@ -184,10 +220,20 @@ pub fn build_telemetry_row(
     now_ms: i64,
     ctx: &CommandContext,
     props: Option<&Value>,
+    replace_props: Option<&Value>,
     actor: Option<Uuid>,
     audit_name: Option<&str>,
+    audit_context: Option<&Value>,
 ) -> AuditRow {
-    let base = build_row(now_ms, ctx, props, actor, audit_name);
+    let base = build_row(
+        now_ms,
+        ctx,
+        props,
+        replace_props,
+        actor,
+        audit_name,
+        audit_context,
+    );
     AuditRow {
         id: Uuid::new_v4(),
         name: base.name,
@@ -339,7 +385,7 @@ mod tests {
 
     #[test]
     fn a_main_row_carries_identity_and_request_context() {
-        let row = build_row(1000, &context(Value::map([])), None, None, None);
+        let row = build_row(1000, &context(Value::map([])), None, None, None, None, None);
         assert_eq!(row.name, "update-file");
         assert_eq!(row.source, "backend");
         assert_eq!(row.kind, "action");
@@ -363,7 +409,7 @@ mod tests {
             (Value::kw("team-id"), Value::Uuid(Uuid::from_u128(3))),
             (Value::kw("name"), Value::str("Override")),
         ]);
-        let row = build_row(0, &ctx, Some(&extra), None, None);
+        let row = build_row(0, &ctx, Some(&extra), None, None, None, None);
         let props = row.props.as_map().expect("props");
         assert_eq!(
             props.get(&Value::kw("team-id")).and_then(Value::as_uuid),
@@ -377,11 +423,43 @@ mod tests {
     }
 
     #[test]
+    fn replace_props_drop_the_request_params() {
+        let ctx = context(Value::map([(Value::kw("password"), Value::str("secret"))]));
+        let replace = Value::map([(Value::kw("email"), Value::str("ana@example.com"))]);
+        let row = build_row(0, &ctx, None, Some(&replace), None, None, None);
+        let props = row.props.as_map().expect("props");
+        assert_eq!(props.len(), 1);
+        assert_eq!(
+            props.get_kw("email").and_then(Value::as_str),
+            Some("ana@example.com")
+        );
+        assert!(props.get_kw("password").is_none());
+    }
+
+    #[test]
+    fn audit_context_is_merged_under_the_request_context() {
+        let ctx = context(Value::map([]));
+        let extra = Value::map([
+            (Value::kw("action"), Value::str("ignore")),
+            (Value::kw("request-id"), Value::str("overridden")),
+        ]);
+        let row = build_row(0, &ctx, None, None, None, None, Some(&extra));
+        assert_eq!(
+            row.context.get_kw("action").and_then(Value::as_str),
+            Some("ignore")
+        );
+        assert_eq!(
+            row.context.get_kw("request-id").and_then(Value::as_uuid),
+            Some(Uuid::from_u128(7))
+        );
+    }
+
+    #[test]
     fn management_commands_get_a_module_prefix() {
         let mut ctx = context(Value::map([]));
         ctx.module = crate::context::Module::Management;
         assert_eq!(
-            build_row(0, &ctx, None, None, None).name,
+            build_row(0, &ctx, None, None, None, None, None).name,
             "management-update-file"
         );
     }
@@ -391,7 +469,16 @@ mod tests {
         let mut ctx = context(Value::map([]));
         ctx.module = crate::context::Module::Management;
         assert_eq!(
-            build_row(0, &ctx, None, None, Some("verify-profile-email")).name,
+            build_row(
+                0,
+                &ctx,
+                None,
+                None,
+                None,
+                Some("verify-profile-email"),
+                None,
+            )
+            .name,
             "verify-profile-email"
         );
     }
@@ -401,7 +488,7 @@ mod tests {
         let mut ctx = context(Value::map([]));
         ctx.identity = Identity::default();
         ctx.client_ip = None;
-        let row = build_row(0, &ctx, None, None, None);
+        let row = build_row(0, &ctx, None, None, None, None, None);
         assert_eq!(row.profile_id, Uuid::nil());
         assert_eq!(row.ip_addr, "0.0.0.0");
     }
@@ -417,7 +504,7 @@ mod tests {
             "user-agent",
             axum::http::HeaderValue::from_static("penpot-test"),
         );
-        let row = build_row(0, &ctx, None, None, None);
+        let row = build_row(0, &ctx, None, None, None, None, None);
         assert_eq!(
             row.context.get_kw("client-version").and_then(Value::as_str),
             Some("1.2.3")
@@ -451,7 +538,7 @@ mod tests {
             axum::http::HeaderValue::from_static("1.2.3"),
         );
         recorder
-            .record(&ctx, None, None, None)
+            .record(&ctx, None, None, None, None, None)
             .await
             .expect("record");
         let rows = store.rows.lock().expect("lock");

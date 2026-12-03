@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -348,6 +349,14 @@ fn options() -> RegistrationOptions {
 }
 
 fn app(store: Store, options: RegistrationOptions) -> Router {
+    app_with_audit(store, options, None)
+}
+
+fn app_with_audit(
+    store: Store,
+    options: RegistrationOptions,
+    audit: Option<Arc<dyn AuditStore>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     let cookie = session::CookiePolicy::default();
@@ -387,7 +396,33 @@ fn app(store: Store, options: RegistrationOptions) -> Router {
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    build_router(state)
+}
+
+struct AuditRows(Mutex<Vec<AuditRow>>);
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+impl Default for AuditRows {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
 }
 
 fn invite_claims(exp_ms: i64, email: &str) -> Value {
@@ -741,6 +776,70 @@ async fn a_second_registration_resends_after_the_threshold() {
 }
 
 #[tokio::test]
+async fn a_retry_past_the_threshold_records_the_resend_action() {
+    let store = Store::new();
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(store.clone(), options(), Some(audit.clone()));
+    let token = prepare(&router, EMAIL, None).await;
+    let _ = register(&router, &token).await;
+    store.set_modified_at(EMAIL, NOW - 20 * 60 * 1000);
+
+    let response = register(&router, &token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "register-profile-retry")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    let profile_id = store.created()[0].0.id;
+    assert_eq!(row.profile_id, profile_id);
+    assert_eq!(
+        row.context.get_kw("action").and_then(Value::as_str),
+        Some("resend-email-verification")
+    );
+    assert_eq!(
+        row.props.get_kw("id").and_then(Value::as_uuid),
+        Some(profile_id)
+    );
+    assert_eq!(
+        row.props.get_kw("email").and_then(Value::as_str),
+        Some(EMAIL)
+    );
+    assert!(row.props.get_kw("token").is_none());
+    assert!(row.props.get_kw("password").is_none());
+    assert!(row.props.get_kw("from-invitation").is_none());
+}
+
+#[tokio::test]
+async fn complaints_win_over_the_resend_window() {
+    let store = Store::new();
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(store.clone(), options(), Some(audit.clone()));
+    let token = prepare(&router, EMAIL, None).await;
+    let _ = register(&router, &token).await;
+    store.set_reports(EMAIL, true, false);
+    store.set_modified_at(EMAIL, NOW - 20 * 60 * 1000);
+
+    let response = register(&router, &token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(store.resends().is_empty());
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "register-profile-retry")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].context.get_kw("action").and_then(Value::as_str),
+        Some("ignore-because-complaints")
+    );
+}
+
+#[tokio::test]
 async fn a_blocked_profile_gets_only_the_identity() {
     // An active profile never reaches `register-profile` (prepare refuses it),
     // so this models an account blocked between the two calls.
@@ -760,6 +859,51 @@ async fn a_blocked_profile_gets_only_the_identity() {
     );
     assert_eq!(value.get_kw("email").and_then(Value::as_str), Some(EMAIL));
     assert_eq!(store.session_count(), 0);
+}
+
+#[tokio::test]
+async fn a_blocked_retry_records_profile_props_and_context() {
+    let mut blocked = profile(false);
+    blocked.is_blocked = true;
+    blocked.props = Value::map([(Value::kw("newsletter-updates"), Value::Bool(true))]);
+    let store = Store::with_profile(blocked.clone());
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(store.clone(), options(), Some(audit.clone()));
+    let token = prepare(&router, EMAIL, None).await;
+
+    let response = register(&router, &token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "register-profile-retry")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.profile_id, blocked.id);
+    assert_eq!(
+        row.context.get_kw("action").and_then(Value::as_str),
+        Some("ignore-because-blocked")
+    );
+    assert_eq!(
+        row.props.get_kw("id").and_then(Value::as_uuid),
+        Some(blocked.id)
+    );
+    assert_eq!(
+        row.props.get_kw("email").and_then(Value::as_str),
+        Some(EMAIL)
+    );
+    assert_eq!(
+        row.props.get_kw("from-invitation"),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(
+        row.props.get_kw("newsletter-updates"),
+        Some(&Value::Bool(true))
+    );
+    assert!(row.props.get_kw("token").is_none());
+    assert!(row.props.get_kw("password").is_none());
 }
 
 #[tokio::test]

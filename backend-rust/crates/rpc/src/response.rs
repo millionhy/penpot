@@ -42,12 +42,16 @@ pub struct CommandResult {
     /// `::audit/props` metadata: merged over the request params when the
     /// audit and webhook stages build their event.
     props: Option<Value>,
+    /// `::audit/replace-props`: replaces the request params entirely.
+    replace_props: Option<Value>,
     /// `::audit/profile-id` metadata: overrides the request identity when
     /// the command authenticates someone (login, token verification).
     actor: Option<Uuid>,
     /// `::audit/name` metadata: overrides the command name in audit and
     /// webhook events.
     audit_name: Option<String>,
+    /// `::audit/context`: extra context merged under the request context.
+    audit_context: Option<Value>,
     body: CommandBody,
 }
 
@@ -58,8 +62,10 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            replace_props: None,
             actor: None,
             audit_name: None,
+            audit_context: None,
             body: CommandBody::Transit(value),
         }
     }
@@ -71,8 +77,10 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            replace_props: None,
             actor: None,
             audit_name: None,
+            audit_context: None,
             body: CommandBody::None,
         }
     }
@@ -84,8 +92,10 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            replace_props: None,
             actor: None,
             audit_name: None,
+            audit_context: None,
             body: CommandBody::Text(body.into()),
         }
     }
@@ -96,8 +106,10 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            replace_props: None,
             actor: None,
             audit_name: None,
+            audit_context: None,
             body: CommandBody::Sse(events.into_iter().collect()),
         }
     }
@@ -128,6 +140,18 @@ impl CommandResult {
         self.props.as_ref()
     }
 
+    /// `::audit/replace-props`: the whole props map, ignoring params.
+    #[must_use]
+    pub fn with_replace_props(mut self, props: Value) -> Self {
+        self.replace_props = Some(props);
+        self
+    }
+
+    #[must_use]
+    pub fn replace_props(&self) -> Option<&Value> {
+        self.replace_props.as_ref()
+    }
+
     /// `::audit/profile-id`: the profile the event belongs to.
     #[must_use]
     pub fn with_actor(mut self, profile_id: Uuid) -> Self {
@@ -150,6 +174,18 @@ impl CommandResult {
     #[must_use]
     pub fn audit_name(&self) -> Option<&str> {
         self.audit_name.as_deref()
+    }
+
+    /// `::audit/context`: extra fields for the event context.
+    #[must_use]
+    pub fn with_audit_context(mut self, context: Value) -> Self {
+        self.audit_context = Some(context);
+        self
+    }
+
+    #[must_use]
+    pub fn audit_context(&self) -> Option<&Value> {
+        self.audit_context.as_ref()
     }
 
     #[must_use]

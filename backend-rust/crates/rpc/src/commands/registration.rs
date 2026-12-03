@@ -25,8 +25,8 @@
 //!   still pending config keys);
 //! * the per-profile bounce/complaint thresholds; only the global
 //!   `global_complaint_report` rows are checked, like M29;
-//! * the audit events and the `audit/extract-utm-params` metadata; the UTM
-//!   props themselves are kept.
+//! * the `audit/extract-utm-params` metadata; the UTM props themselves are
+//!   kept.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -39,7 +39,9 @@ use uuid::Uuid;
 
 use crate::auth::Clock;
 use crate::climit::command_limits;
-use crate::commands::auth::{clean_email, profile_map, AuthProfile, SessionCreator};
+use crate::commands::auth::{
+    clean_email, profile_audit_props, profile_map, AuthProfile, SessionCreator,
+};
 use crate::commands::invitations::EmailReports;
 use crate::commands::profile::validate_new_password;
 use crate::context::CommandContext;
@@ -403,8 +405,9 @@ impl RegistrationCommands {
             }
         }
 
+        let has_invitation = invitation.is_some();
         match self.store.profile_by_email(&prepared.email).await? {
-            Some(profile) => self.repeated(profile, now_ms).await,
+            Some(profile) => self.repeated(profile, has_invitation, now_ms).await,
             None => self.create(prepared, invitation, now_ms, ctx).await,
         }
     }
@@ -485,19 +488,35 @@ impl RegistrationCommands {
 
     /// A live profile already exists for the address. This path never opens a
     /// session: an anonymous caller must not take over an account.
-    async fn repeated(&self, profile: AuthProfile, now_ms: i64) -> Result<CommandResult, Cause> {
+    async fn repeated(
+        &self,
+        profile: AuthProfile,
+        has_invitation: bool,
+        now_ms: i64,
+    ) -> Result<CommandResult, Cause> {
         if profile.is_blocked {
-            return Ok(plain_identity(&profile));
+            return Ok(plain_identity(&profile)
+                .with_replace_props(blocked_retry_props(&profile, has_invitation))
+                .with_audit_context(retry_context("ignore-because-blocked"))
+                .with_actor(profile.id)
+                .with_audit_name("register-profile-retry"));
         }
         if !self.options.email_verification {
             return Err(email_already_exists());
         }
 
         let reports = self.store.email_reports(&profile.email).await?;
-        if !(reports.bounce || reports.complaint)
-            && now_ms.saturating_sub(profile.modified_at_ms)
-                > self.options.email_verify_threshold_ms
-        {
+        let reported = reports.bounce || reports.complaint;
+        let elapsed =
+            now_ms.saturating_sub(profile.modified_at_ms) > self.options.email_verify_threshold_ms;
+        let action = if reported {
+            "ignore-because-complaints"
+        } else if elapsed {
+            "resend-email-verification"
+        } else {
+            "ignore"
+        };
+        if action == "resend-email-verification" {
             let verify = self.verify_email_token(profile.id, &profile.email, None, now_ms)?;
             let mail = self.mail_value(
                 profile.id,
@@ -510,7 +529,11 @@ impl RegistrationCommands {
                 .resend_verification(profile.id, mail, &self.queue, now_ms)
                 .await?;
         }
-        Ok(plain_identity(&profile))
+        Ok(plain_identity(&profile)
+            .with_replace_props(profile_audit_props(&profile))
+            .with_audit_context(retry_context(action))
+            .with_actor(profile.id)
+            .with_audit_name("register-profile-retry"))
     }
 
     fn verify_email_token(
@@ -859,6 +882,21 @@ fn plain_identity(profile: &AuthProfile) -> CommandResult {
         (Value::kw("id"), Value::Uuid(profile.id)),
         (Value::kw("email"), Value::str(profile.email.clone())),
     ]))
+}
+
+/// Blocked retries keep `from-invitation` even when it is false, mirroring
+/// `(assoc (audit/profile->props profile) :from-invitation (some? invitation))`.
+fn blocked_retry_props(profile: &AuthProfile, has_invitation: bool) -> Value {
+    let mut props = profile_audit_props(profile)
+        .as_map()
+        .cloned()
+        .unwrap_or_default();
+    props.insert(Value::kw("from-invitation"), Value::Bool(has_invitation));
+    Value::Map(props)
+}
+
+fn retry_context(action: &str) -> Value {
+    Value::map([(Value::kw("action"), Value::str(action))])
 }
 
 fn registration_disabled() -> Cause {
