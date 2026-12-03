@@ -3020,6 +3020,14 @@ rpc registration 新增 3 条审计行用例（19 条通过）、rpc lib 360 条
 audit 5 条通过；fmt 与 clippy 通过。已知偏差：`create` 分支未接，
 未跑 live PG。
 
+M374 补 `register-profile` 新建分支的审计元数据：新建 profile 的
+props 取 `profile->props` 并补 `from-invitation`；未激活分支 context
+为 `email-verification`，邀请激活为 `accept-invitation`，普通激活为
+`login`。三个分支 actor 都取新 profile id，审计名保持
+`register-profile`。rpc registration 新增 3 条审计行用例（22 条
+通过）、rpc lib 360 条通过；fmt 与 clippy 通过。已知偏差：未跑
+live PG，webhook 仍未用 actor 覆盖。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

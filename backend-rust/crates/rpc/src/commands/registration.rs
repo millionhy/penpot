@@ -419,6 +419,7 @@ impl RegistrationCommands {
         now_ms: i64,
         ctx: &CommandContext,
     ) -> Result<CommandResult, Cause> {
+        let has_invitation = invitation.is_some();
         let is_active = prepared.claim_active || !self.options.email_verification;
         let id = Uuid::new_v4();
         let hash = password::derive(&prepared.password).map_err(|error| {
@@ -461,12 +462,16 @@ impl RegistrationCommands {
                 now_ms,
             )
             .await?;
+        let replace_props = register_audit_props(&profile, has_invitation);
 
         if !is_active {
             return Ok(CommandResult::ok(Value::map([
                 (Value::kw("id"), Value::Uuid(profile.id)),
                 (Value::kw("email"), Value::str(profile.email)),
-            ])));
+            ]))
+            .with_replace_props(replace_props)
+            .with_audit_context(audit_action_context("email-verification"))
+            .with_actor(profile.id));
         }
 
         let set_cookie = self.open_session(profile.id, ctx).await?;
@@ -479,11 +484,17 @@ impl RegistrationCommands {
                 (Value::kw("email"), Value::str(profile.email)),
                 (Value::kw("invitation-token"), Value::str(invitation_token)),
             ]))
-            .with_header("set-cookie", set_cookie));
+            .with_header("set-cookie", set_cookie)
+            .with_replace_props(replace_props)
+            .with_audit_context(audit_action_context("accept-invitation"))
+            .with_actor(profile.id));
         }
 
         Ok(CommandResult::ok(Value::Map(profile_map(&profile)))
-            .with_header("set-cookie", set_cookie))
+            .with_header("set-cookie", set_cookie)
+            .with_replace_props(replace_props)
+            .with_audit_context(audit_action_context("login"))
+            .with_actor(profile.id))
     }
 
     /// A live profile already exists for the address. This path never opens a
@@ -496,8 +507,8 @@ impl RegistrationCommands {
     ) -> Result<CommandResult, Cause> {
         if profile.is_blocked {
             return Ok(plain_identity(&profile)
-                .with_replace_props(blocked_retry_props(&profile, has_invitation))
-                .with_audit_context(retry_context("ignore-because-blocked"))
+                .with_replace_props(register_audit_props(&profile, has_invitation))
+                .with_audit_context(audit_action_context("ignore-because-blocked"))
                 .with_actor(profile.id)
                 .with_audit_name("register-profile-retry"));
         }
@@ -531,7 +542,7 @@ impl RegistrationCommands {
         }
         Ok(plain_identity(&profile)
             .with_replace_props(profile_audit_props(&profile))
-            .with_audit_context(retry_context(action))
+            .with_audit_context(audit_action_context(action))
             .with_actor(profile.id)
             .with_audit_name("register-profile-retry"))
     }
@@ -884,9 +895,9 @@ fn plain_identity(profile: &AuthProfile) -> CommandResult {
     ]))
 }
 
-/// Blocked retries keep `from-invitation` even when it is false, mirroring
-/// `(assoc (audit/profile->props profile) :from-invitation (some? invitation))`.
-fn blocked_retry_props(profile: &AuthProfile, has_invitation: bool) -> Value {
+/// `::audit/replace-props` for a created profile or a blocked retry: the
+/// profile props plus `from-invitation`, which Clojure always keeps.
+fn register_audit_props(profile: &AuthProfile, has_invitation: bool) -> Value {
     let mut props = profile_audit_props(profile)
         .as_map()
         .cloned()
@@ -895,7 +906,7 @@ fn blocked_retry_props(profile: &AuthProfile, has_invitation: bool) -> Value {
     Value::Map(props)
 }
 
-fn retry_context(action: &str) -> Value {
+fn audit_action_context(action: &str) -> Value {
     Value::map([(Value::kw("action"), Value::str(action))])
 }
 

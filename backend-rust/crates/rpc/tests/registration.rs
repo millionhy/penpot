@@ -758,6 +758,112 @@ async fn a_second_registration_does_not_resend_before_the_threshold() {
 }
 
 #[tokio::test]
+async fn a_new_inactive_profile_records_the_verification_action() {
+    let store = Store::new();
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(store.clone(), options(), Some(audit.clone()));
+    let token = prepare(&router, EMAIL, None).await;
+
+    let response = register(&router, &token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "register-profile")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    let profile_id = store.created()[0].0.id;
+    assert_eq!(row.profile_id, profile_id);
+    assert_eq!(
+        row.context.get_kw("action").and_then(Value::as_str),
+        Some("email-verification")
+    );
+    assert_eq!(
+        row.props.get_kw("id").and_then(Value::as_uuid),
+        Some(profile_id)
+    );
+    assert_eq!(row.props.get_kw("is-active"), Some(&Value::Bool(false)));
+    assert_eq!(
+        row.props.get_kw("from-invitation"),
+        Some(&Value::Bool(false))
+    );
+    assert!(row.props.get_kw("token").is_none());
+    assert!(row.props.get_kw("password").is_none());
+}
+
+#[tokio::test]
+async fn an_active_registration_records_the_login_action() {
+    let store = Store::new();
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(
+        store.clone(),
+        RegistrationOptions {
+            email_verification: false,
+            ..options()
+        },
+        Some(audit.clone()),
+    );
+    let token = prepare(&router, EMAIL, None).await;
+
+    let response = register(&router, &token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "register-profile")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].context.get_kw("action").and_then(Value::as_str),
+        Some("login")
+    );
+    assert_eq!(rows[0].props.get_kw("is-active"), Some(&Value::Bool(true)));
+    assert_eq!(
+        rows[0].props.get_kw("from-invitation"),
+        Some(&Value::Bool(false))
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_registration_records_the_accept_action() {
+    let store = Store::new();
+    store.add_live_invitation(TEAM, EMAIL);
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(
+        store.clone(),
+        RegistrationOptions {
+            email_verification: false,
+            ..options()
+        },
+        Some(audit.clone()),
+    );
+    let invitation = invite_token(EMAIL);
+    let token = prepare(&router, EMAIL, Some(&invitation)).await;
+
+    let response = register(&router, &token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "register-profile")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].context.get_kw("action").and_then(Value::as_str),
+        Some("accept-invitation")
+    );
+    assert_eq!(
+        rows[0].props.get_kw("from-invitation"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(rows[0].props.get_kw("is-active"), Some(&Value::Bool(true)));
+}
+
+#[tokio::test]
 async fn a_second_registration_resends_after_the_threshold() {
     let store = Store::new();
     let router = app(store.clone(), options());

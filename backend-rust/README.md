@@ -23,7 +23,7 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M373 见下方逐项条目（M373 注册重试
+上传解析完成（2026-11-30）；M60–M374 见下方逐项条目（M374 注册新建
 审计完成，2026-12-03）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
@@ -1281,6 +1281,13 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   profile id。rpc verify_token 24 条、rpc lib 358 条与 audit 5 条
   通过；fmt 与 clippy 通过。已知偏差：webhook 的 profile-id 未用
   actor 覆盖，未跑 live PG。
+- M374 已有：注册新建审计。三个新建分支复用 M373 的
+  `replace-props` / context 通道：未激活为 `email-verification`，
+  邀请激活为 `accept-invitation`，普通激活为 `login`；props 取
+  `profile->props` 并补 `from-invitation`，actor 取新 profile id，
+  审计名保持 `register-profile`。rpc registration 22 条与 rpc lib
+  360 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG，webhook
+  仍未用 actor 覆盖。
 - M373 已有：注册重试审计。`CommandResult` 新增 `replace-props` 与
   `audit/context`，审计、telemetry 与 router 一并透传；有
   `replace-props` 时整体替换请求参数，context 先放命令值再由请求
