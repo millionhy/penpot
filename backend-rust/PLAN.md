@@ -2975,6 +2975,11 @@ M367 补文件的审计属性：`rename-file` 带 `project-id`/`created-at`/
 76 条、rpc lib 357 条通过；fmt 与 clippy 通过。已知偏差：未跑
 live PG。
 
+M368 补团队与邀请的审计属性：`create-team` 带 `id`，两条邀请命令
+带实际创建的 `invitations` 数量。rpc teams 新增 1 条、invitations
+新增 2 条审计行用例，teams 38 条、invitations 36 条、rpc lib 357 条
+通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

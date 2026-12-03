@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -299,10 +300,41 @@ fn app_with_teams(store: Store, teams: Arc<NewTeams>) -> Router {
     app_with_quotes(store, teams, None)
 }
 
+struct AuditRows(Mutex<Vec<AuditRow>>);
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+impl Default for AuditRows {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
+}
+
 fn app_with_quotes(
     store: Store,
     teams: Arc<NewTeams>,
     quotes: Option<Arc<QuoteChecker>>,
+) -> Router {
+    app_with_quotes_audit(store, teams, quotes, None)
+}
+
+fn app_with_quotes_audit(
+    store: Store,
+    teams: Arc<NewTeams>,
+    quotes: Option<Arc<QuoteChecker>>,
+    audit: Option<Arc<dyn AuditStore>>,
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -331,7 +363,11 @@ fn app_with_quotes(
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    build_router(state)
 }
 
 fn login_request() -> Request<Body> {
@@ -469,6 +505,39 @@ async fn duplicate_emails_do_not_reach_the_batch_limit() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(store.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn create_team_invitations_records_the_created_count_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_quotes_audit(
+        Store::owner(),
+        Arc::new(NewTeams::default()),
+        None,
+        Some(audit.clone()),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-invitations",
+            &cookie,
+            emails_request(&["one@example.com", "two@example.com"], "editor"),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "create-team-invitations")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].props.get_kw("invitations"),
+        Some(&Value::Integer(2))
+    );
 }
 
 #[derive(Default)]
@@ -1062,6 +1131,39 @@ async fn create_team_with_invitations_creates_the_team_and_rows() {
     assert_eq!(calls[0].name, "Studio");
     assert_eq!(calls[0].features, vec!["design".to_owned()]);
     assert_eq!(calls[0].now_ms, NOW);
+}
+
+#[tokio::test]
+async fn create_team_with_invitations_records_the_count_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_quotes_audit(
+        Store::owner(),
+        Arc::new(NewTeams::default()),
+        None,
+        Some(audit.clone()),
+    );
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team-with-invitations",
+            &cookie,
+            new_team_request(&["a@example.com", "b@example.com"], "editor"),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "create-team-with-invitations")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].props.get_kw("invitations"),
+        Some(&Value::Integer(2))
+    );
 }
 
 #[tokio::test]

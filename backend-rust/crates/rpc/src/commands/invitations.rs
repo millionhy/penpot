@@ -466,7 +466,13 @@ fn create_team_invitations(
             now_ms,
         )?;
         let tokens = store_batch(store.as_ref(), &batch, pending).await?;
-        Ok(CommandResult::ok(invitation_tokens_value(&tokens)))
+        let created = i64::try_from(tokens.len()).unwrap_or(i64::MAX);
+        Ok(
+            CommandResult::ok(invitation_tokens_value(&tokens)).with_props(Value::map([(
+                Value::kw("invitations"),
+                Value::Integer(created),
+            )])),
+        )
     })
 }
 
@@ -539,12 +545,18 @@ fn create_team_with_invitations(
             now_ms,
         )?;
         let (rows, _tokens) = prepare_batch(invitations.as_ref(), &batch, pending).await?;
+        let invitation_count = i64::try_from(rows.len()).unwrap_or(i64::MAX);
         let created = teams
             .create_team_with_invitations(
                 profile_id, team_id, &name, &features, now_ms, rows, &queue,
             )
             .await?;
-        Ok(CommandResult::ok(created_team_map(&created)))
+        Ok(
+            CommandResult::ok(created_team_map(&created)).with_props(Value::map([(
+                Value::kw("invitations"),
+                Value::Integer(invitation_count),
+            )])),
+        )
     })
 }
 

@@ -1259,6 +1259,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   带 `project-id`/`name`/两个时间；PG 软删改 `RETURNING` 一次取回。
   rpc files 新增 3 条审计行用例、files 177 条、pg lib 76 条与 rpc lib
   357 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
+- M368 已有：团队与邀请审计属性。`create-team` 带 `id`；
+  `create-team-invitations` 与 `create-team-with-invitations` 带实际
+  创建的 `invitations` 数量。rpc teams 38 条、invitations 36 条与
+  rpc lib 357 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
 - M365 已有：复制项目的库关系重映射。`FileCopy` 带 `libraries`，
   准备副本时按共享索引改 `library_file_id` 并保留 `synced_at`；PG
   按行插入关系与同步行。rpc files 新增 1 条两文件依赖用例、files

@@ -752,7 +752,8 @@ fn create_team(
         let team = store
             .create_team(profile_id, &name, &features, is_default, clock())
             .await?;
-        Ok(CommandResult::ok(created_team_map(&team)))
+        Ok(CommandResult::ok(created_team_map(&team))
+            .with_props(Value::map([(Value::kw("id"), Value::Uuid(team.id))])))
     })
 }
 

@@ -11,8 +11,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新记录 | §7.462 为 M367（文件审计属性）；§7.461 为 M366（项目与字体审计属性）；§7.460 为 M365（复制项目库关系重映射） |
-| HEAD（快照时） | 以 `git log -1` 为准；M0–M367 已提交 |
+| 最新记录 | §7.463 为 M368（团队与邀请审计属性）；§7.462 为 M367（文件审计属性）；§7.461 为 M366（项目与字体审计属性） |
+| HEAD（快照时） | 以 `git log -1` 为准；M0–M368 已提交 |
 | 工作区 | 仅保留用户已有改动；`.g2-tmp/`、`common/target/classes` 的既有删除项与 `backend-rust/.ci-*` 临时日志不要入提交 |
 | 阶段 F/G | F 已收口；G0–G5 已完成，见 `rewrite.md` §7.92–§7.96 |
 | 阶段 B（M0–M7） | **M0 ✅**；**M1 `transit` 离线部分 ✅**：103 条金样本、round-trip 1000 例、畸形输入、`TODO-ONLINE.md`；**M2 ✅（2026-11-24）**：`errors` 全分支 + verbose 应答 + `config` 18 键与源码表对齐；**M3 ✅（2026-11-24）**：`rpc` 三组路由、默认鉴权、参数/应答管线，29 条 oneshot + 3 条 `rpc.clj` 契约测试；**M4 ✅（2026-11-24）**：`session` 的 HKDF、RFC 3394 AES-KW、A256KW/A256GCM JWE、claims/verify、cookie，50 条 crate 测试 + OpenSSL 交叉向量；**M5 ✅（2026-11-24）**：`storage` 的 metadata、去重状态机、FS/S3、GC 纯逻辑与执行器，45 条 + 1 ignored，PG 仓储与 GC 见 M12/M13；**M6 🔧（2026-11-25）**：`worker` 的 cron、状态机、dispatcher、runner、五个 handler 与 Redis 队列，68 条默认测试 + 5 条 Redis live；PG 仓储已落地、混合集群待 devenv；**M7 ✅（2026-11-24）**：`ws` 的 msgbus、协议多态、心跳、axum 路由与 Redis 适配器，33 条默认测试 + 7 条 Redis live |
@@ -373,7 +373,7 @@
 | 阶段 B（M281） | **M281 ✅（2026-12-02）**：上传会话配额。`create-upload-session` 优先走配额引擎检查 `upload-sessions-per-profile`，无 checker 时回退固定上限；文件集成 154 条通过；记录见 `rewrite.md` §7.376。已知偏差：`quotes` flag 关闭时仍用固定配置，仅剩 `media-storage-bytes-per-team` 未接线 |
 | 阶段 B（M282） | **M282 ✅（2026-12-02）**：媒体存储配额。`upload-file-media-object` 检查 `media-storage-bytes-per-team`（`incr` 为原始字节数），`FileStore::file_team_id` 提供团队；文件集成 155 条通过；记录见 `rewrite.md` §7.377。15 个配额目标全部接线；已知偏差：组织初始化路径未接 |
 | 阶段 B（M283–M349） | **M283–M353 ✅（2026-12-02/03）**：组织默认团队配额、rlimit/climit、审计与 telemetry 补片、file-gc 三个补片、file schema 逐项移植、文件迁移 86/86、tokens DTCG 导入导出、库摘要 Redis 缓存、建团队邀请预检、建团队与邀请同事务、tokens-lib 普通 map 深校验、组织团队变更通知、Nitrate 团队回传、组织团队照片、binfile 上传会话消费、binfile 外部库解析、binfile v1 导入、导入时文件迁移、导入文件 schema 校验、迁移读取链接库、读取时迁移、读取时迁移写回、建文件团队特性回写等；逐条记录见 `rewrite.md` §7.378–§7.444 |
-| 阶段 B（M350–M367） | **M350–M367 ✅（2026-12-03）**：复制文件迁移与 data backend、storage 读时迁移、fragment 回包字段、统计/摘要/团队共享文件/页面读取的读时迁移、分享链接 fragment 迁移、缩略图 props、审计跳过清单、评论线程 `page-name`、命令级审计属性、评论审计属性、复制项目的共享 ID 索引与库关系重映射、项目与字体审计属性、文件审计属性；逐条记录见 `rewrite.md` §7.445–§7.462。下一个缺口：团队/邀请/登录/导入/资料类命令的 `::audit/props`，以及 `duplicate-file` 的 storage 分片与缩略图重建 |
+| 阶段 B（M350–M368） | **M350–M368 ✅（2026-12-03）**：复制文件迁移与 data backend、storage 读时迁移、fragment 回包字段、统计/摘要/团队共享文件/页面读取的读时迁移、分享链接 fragment 迁移、缩略图 props、审计跳过清单、评论线程 `page-name`、命令级审计属性、评论审计属性、复制项目的共享 ID 索引与库关系重映射、项目与字体审计属性、文件审计属性、团队与邀请审计属性；逐条记录见 `rewrite.md` §7.445–§7.463。下一个缺口：登录/导入/资料/访问申请与邀请删除命令的 `::audit/props`，以及 `duplicate-file` 的 storage 分片与缩略图重建 |
 
 ## 2. 已拍板决策（不要重议，除非用户改口）
 

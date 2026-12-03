@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -476,23 +477,70 @@ impl Notifier for Published {
 }
 
 fn app(store: Store) -> Router {
-    app_with(store, Arc::new(NoopNotifier), None, None, false)
+    app_with(store, Arc::new(NoopNotifier), None, None, false, None)
 }
 
 fn app_with_notifier(store: Store, notifier: Arc<dyn Notifier>) -> Router {
-    app_with(store, notifier, None, None, false)
+    app_with(store, notifier, None, None, false, None)
 }
 
 fn app_with_media(store: Store, media: Arc<dyn ProfileMediaStore>) -> Router {
-    app_with(store, Arc::new(NoopNotifier), Some(media), None, false)
+    app_with(
+        store,
+        Arc::new(NoopNotifier),
+        Some(media),
+        None,
+        false,
+        None,
+    )
 }
 
 fn app_with_quotes(store: Store, quotes: Arc<QuoteChecker>) -> Router {
-    app_with(store, Arc::new(NoopNotifier), None, Some(quotes), false)
+    app_with(
+        store,
+        Arc::new(NoopNotifier),
+        None,
+        Some(quotes),
+        false,
+        None,
+    )
 }
 
 fn app_with_subscriptions(store: Store) -> Router {
-    app_with(store, Arc::new(NoopNotifier), None, None, true)
+    app_with(store, Arc::new(NoopNotifier), None, None, true, None)
+}
+
+fn app_with_audit(store: Store, audit: Arc<dyn AuditStore>) -> Router {
+    app_with(
+        store,
+        Arc::new(NoopNotifier),
+        None,
+        None,
+        false,
+        Some(audit),
+    )
+}
+
+struct AuditRows(Mutex<Vec<AuditRow>>);
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+impl Default for AuditRows {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
 }
 
 fn app_with(
@@ -501,6 +549,7 @@ fn app_with(
     media: Option<Arc<dyn ProfileMediaStore>>,
     quotes: Option<Arc<QuoteChecker>>,
     subscriptions: bool,
+    audit: Option<Arc<dyn AuditStore>>,
 ) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
@@ -528,7 +577,11 @@ fn app_with(
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    build_router(state)
 }
 
 fn login_request() -> Request<Body> {
@@ -794,6 +847,32 @@ async fn create_team_trims_the_name_and_answers_the_new_team() {
             now_ms: NOW,
         }]
     );
+}
+
+#[tokio::test]
+async fn create_team_records_the_team_id_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(Store::owner(), audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/create-team",
+            Some(&cookie),
+            Value::map([(Value::kw("name"), Value::str("Studio"))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "create-team")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].props.get_kw("id"), Some(&Value::Uuid(NEW_TEAM)));
+    assert_eq!(rows[0].props.get_kw("name"), Some(&Value::str("Studio")));
 }
 
 #[derive(Default)]
