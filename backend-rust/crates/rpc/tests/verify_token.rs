@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator,
 };
@@ -274,6 +275,14 @@ fn change_email_claims(exp_ms: i64, profile_id: Uuid, email: &str) -> String {
 }
 
 fn app(store: Store) -> Router {
+    build_app(store, None)
+}
+
+fn app_with_audit(store: Store, audit: Arc<dyn AuditStore>) -> Router {
+    build_app(store, Some(audit))
+}
+
+fn build_app(store: Store, audit: Option<Arc<dyn AuditStore>>) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -299,7 +308,33 @@ fn app(store: Store) -> Router {
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    build_router(state)
+}
+
+struct AuditRows(Mutex<Vec<AuditRow>>);
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+impl Default for AuditRows {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
 }
 
 fn login_request() -> Request<Body> {
@@ -646,6 +681,35 @@ async fn verify_email_activates_the_profile_and_sets_a_cookie() {
 }
 
 #[tokio::test]
+async fn verify_email_records_the_profile_props_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let mut store = Store::empty();
+    let mut pending = profile();
+    pending.is_active = false;
+    store.email_profiles.insert(PROFILE, pending);
+    let router = app_with_audit(store, audit.clone());
+
+    let verify = verify_email_claims(NOW + 60_000, PROFILE, EMAIL, None);
+    let response = send(&router, post(&verify)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "verify-profile-email")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].profile_id, PROFILE);
+    assert_eq!(rows[0].props.get_kw("id"), Some(&Value::Uuid(PROFILE)));
+    assert_eq!(rows[0].props.get_kw("email"), Some(&Value::str(EMAIL)));
+    assert_eq!(rows[0].props.get_kw("is-active"), Some(&Value::Bool(true)));
+    assert_eq!(
+        rows[0].props.get_kw("default-team-id"),
+        Some(&Value::Uuid(TEAM))
+    );
+}
+
+#[tokio::test]
 async fn verify_email_rejects_a_mismatched_address_while_inactive() {
     let mut store = Store::empty();
     let mut pending = profile();
@@ -719,6 +783,31 @@ async fn change_email_updates_the_profile_without_a_session() {
         store.changed_emails(),
         vec![(PROFILE, "new@example.com".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn change_email_records_the_new_address_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let mut store = Store::empty();
+    store.email_profiles.insert(PROFILE, profile());
+    let router = app_with_audit(store, audit.clone());
+
+    let change = change_email_claims(NOW + 60_000, PROFILE, "new@example.com");
+    let response = send(&router, post(&change)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "update-profile-email")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].profile_id, PROFILE);
+    assert_eq!(
+        rows[0].props.get_kw("email"),
+        Some(&Value::str("new@example.com"))
+    );
+    assert!(rows[0].props.get_kw("token").is_none());
 }
 
 #[tokio::test]

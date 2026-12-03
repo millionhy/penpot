@@ -22,8 +22,8 @@
 //! * the `:auth` issuer;
 //! * organization (Nitrate) invitations: a token with `organization-id` is
 //!   rejected as invalid instead of creating an organization membership;
-//! * the `quotes` profile-per-team check, the audit events and the
-//!   admin-console membership probes.
+//! * the `quotes` profile-per-team check and the admin-console membership
+//!   probes.
 
 use std::sync::Arc;
 
@@ -34,7 +34,9 @@ use transit::Value;
 use uuid::Uuid;
 
 use crate::auth::Clock;
-use crate::commands::auth::{clean_email, profile_map, AuthProfile, SessionCreator};
+use crate::commands::auth::{
+    clean_email, profile_audit_props, profile_map, AuthProfile, SessionCreator,
+};
 use crate::commands::teams::TeamRole;
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
@@ -271,7 +273,10 @@ async fn change_email(
     if !store.change_email(profile_id, &email).await? {
         return Err(invalid_token());
     }
-    Ok(CommandResult::ok(Value::Map(claims)))
+    Ok(CommandResult::ok(Value::Map(claims))
+        .with_props(Value::map([(Value::kw("email"), Value::str(email))]))
+        .with_actor(profile_id)
+        .with_audit_name("update-profile-email"))
 }
 
 /// The team-invitation claims, checked like `valid-team-invitation-claims?`.
@@ -364,7 +369,11 @@ async fn verify_email(
         .map_err(|_| cause("internal", "cookie-rendering", None))?;
 
     claims.insert(Value::kw("profile"), Value::Map(profile_map(&profile)));
-    Ok(CommandResult::ok(Value::Map(claims)).with_header("set-cookie", set_cookie))
+    Ok(CommandResult::ok(Value::Map(claims))
+        .with_header("set-cookie", set_cookie)
+        .with_props(profile_audit_props(&profile))
+        .with_actor(profile.id)
+        .with_audit_name("verify-profile-email"))
 }
 
 /// Anonymous visitor: answer with the redirect the shell needs.

@@ -1274,6 +1274,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `create-team-access-request` 带 `request: 1`。rpc teams 39 条、
   invitations 37 条、rpc lib 357 条与 pg lib 76 条通过；fmt 与
   clippy 通过。已知偏差：未跑 live PG。
+- M371 已有：`verify-token` 审计元数据。`CommandResult` 新增
+  `audit_name`，审计与 webhook 事件先取它再回退命令名；verify-email
+  带 profile props 与 actor，change-email 带 `{email}` 与 token 内的
+  profile id。rpc verify_token 24 条、rpc lib 358 条与 audit 5 条
+  通过；fmt 与 clippy 通过。已知偏差：webhook 的 profile-id 未用
+  actor 覆盖，未跑 live PG。
 - M365 已有：复制项目的库关系重映射。`FileCopy` 带 `libraries`，
   准备副本时按共享索引改 `library_file_id` 并保留 `synced_at`；PG
   按行插入关系与同步行。rpc files 新增 1 条两文件依赖用例、files

@@ -45,6 +45,9 @@ pub struct CommandResult {
     /// `::audit/profile-id` metadata: overrides the request identity when
     /// the command authenticates someone (login, token verification).
     actor: Option<Uuid>,
+    /// `::audit/name` metadata: overrides the command name in audit and
+    /// webhook events.
+    audit_name: Option<String>,
     body: CommandBody,
 }
 
@@ -56,6 +59,7 @@ impl CommandResult {
             headers: Vec::new(),
             props: None,
             actor: None,
+            audit_name: None,
             body: CommandBody::Transit(value),
         }
     }
@@ -68,6 +72,7 @@ impl CommandResult {
             headers: Vec::new(),
             props: None,
             actor: None,
+            audit_name: None,
             body: CommandBody::None,
         }
     }
@@ -80,6 +85,7 @@ impl CommandResult {
             headers: Vec::new(),
             props: None,
             actor: None,
+            audit_name: None,
             body: CommandBody::Text(body.into()),
         }
     }
@@ -91,6 +97,7 @@ impl CommandResult {
             headers: Vec::new(),
             props: None,
             actor: None,
+            audit_name: None,
             body: CommandBody::Sse(events.into_iter().collect()),
         }
     }
@@ -131,6 +138,18 @@ impl CommandResult {
     #[must_use]
     pub fn actor(&self) -> Option<Uuid> {
         self.actor
+    }
+
+    /// `::audit/name`: the event name when it differs from the command.
+    #[must_use]
+    pub fn with_audit_name(mut self, name: impl Into<String>) -> Self {
+        self.audit_name = Some(name.into());
+        self
+    }
+
+    #[must_use]
+    pub fn audit_name(&self) -> Option<&str> {
+        self.audit_name.as_deref()
     }
 
     #[must_use]

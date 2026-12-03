@@ -2994,6 +2994,14 @@ teams 新增 1 条、invitations 新增 1 条审计行用例，teams 39 条、
 invitations 37 条、rpc lib 357 条、pg lib 76 条通过；fmt 与 clippy
 通过。已知偏差：未跑 live PG。
 
+M371 补 `verify-token` 的审计元数据：`CommandResult` 新增
+`audit_name`，审计与 webhook 事件先取它再回退命令名；verify-email
+带 `profile->props` 与 profile id，change-email 带 `{email}` 与 token
+内的 profile id，审计名分别是 `verify-profile-email` 与
+`update-profile-email`。rpc verify_token 新增 2 条审计行用例（24 条
+通过）、rpc lib 358 条、audit 5 条通过；fmt 与 clippy 通过。已知
+偏差：webhook 的 `profile-id` 未用 actor 覆盖，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

@@ -83,14 +83,15 @@ impl AuditRecorder {
         ctx: &CommandContext,
         props: Option<&Value>,
         actor: Option<Uuid>,
+        audit_name: Option<&str>,
     ) -> Result<(), Cause> {
         let now_ms = (self.clock)();
         let mut rows = Vec::with_capacity(2);
         if self.audit {
-            rows.push(build_row(now_ms, ctx, props, actor));
+            rows.push(build_row(now_ms, ctx, props, actor, audit_name));
         }
         if self.telemetry {
-            rows.push(build_telemetry_row(now_ms, ctx, props, actor));
+            rows.push(build_telemetry_row(now_ms, ctx, props, actor, audit_name));
         }
         if rows.is_empty() {
             return Ok(());
@@ -114,12 +115,18 @@ pub fn build_row(
     ctx: &CommandContext,
     props: Option<&Value>,
     actor: Option<Uuid>,
+    audit_name: Option<&str>,
 ) -> AuditRow {
-    let name = if ctx.module.as_str() == "main" {
-        ctx.name.clone()
-    } else {
-        format!("{}-{}", ctx.module.as_str(), ctx.name)
-    };
+    let name = audit_name.map_or_else(
+        || {
+            if ctx.module.as_str() == "main" {
+                ctx.name.clone()
+            } else {
+                format!("{}-{}", ctx.module.as_str(), ctx.name)
+            }
+        },
+        str::to_owned,
+    );
     let props = merge_props(&ctx.params, props);
     AuditRow {
         id: Uuid::new_v4(),
@@ -178,8 +185,9 @@ pub fn build_telemetry_row(
     ctx: &CommandContext,
     props: Option<&Value>,
     actor: Option<Uuid>,
+    audit_name: Option<&str>,
 ) -> AuditRow {
-    let base = build_row(now_ms, ctx, props, actor);
+    let base = build_row(now_ms, ctx, props, actor, audit_name);
     AuditRow {
         id: Uuid::new_v4(),
         name: base.name,
@@ -331,7 +339,7 @@ mod tests {
 
     #[test]
     fn a_main_row_carries_identity_and_request_context() {
-        let row = build_row(1000, &context(Value::map([])), None, None);
+        let row = build_row(1000, &context(Value::map([])), None, None, None);
         assert_eq!(row.name, "update-file");
         assert_eq!(row.source, "backend");
         assert_eq!(row.kind, "action");
@@ -355,7 +363,7 @@ mod tests {
             (Value::kw("team-id"), Value::Uuid(Uuid::from_u128(3))),
             (Value::kw("name"), Value::str("Override")),
         ]);
-        let row = build_row(0, &ctx, Some(&extra), None);
+        let row = build_row(0, &ctx, Some(&extra), None, None);
         let props = row.props.as_map().expect("props");
         assert_eq!(
             props.get(&Value::kw("team-id")).and_then(Value::as_uuid),
@@ -373,8 +381,18 @@ mod tests {
         let mut ctx = context(Value::map([]));
         ctx.module = crate::context::Module::Management;
         assert_eq!(
-            build_row(0, &ctx, None, None).name,
+            build_row(0, &ctx, None, None, None).name,
             "management-update-file"
+        );
+    }
+
+    #[test]
+    fn an_explicit_audit_name_wins_over_the_command_name() {
+        let mut ctx = context(Value::map([]));
+        ctx.module = crate::context::Module::Management;
+        assert_eq!(
+            build_row(0, &ctx, None, None, Some("verify-profile-email")).name,
+            "verify-profile-email"
         );
     }
 
@@ -383,7 +401,7 @@ mod tests {
         let mut ctx = context(Value::map([]));
         ctx.identity = Identity::default();
         ctx.client_ip = None;
-        let row = build_row(0, &ctx, None, None);
+        let row = build_row(0, &ctx, None, None, None);
         assert_eq!(row.profile_id, Uuid::nil());
         assert_eq!(row.ip_addr, "0.0.0.0");
     }
@@ -399,7 +417,7 @@ mod tests {
             "user-agent",
             axum::http::HeaderValue::from_static("penpot-test"),
         );
-        let row = build_row(0, &ctx, None, None);
+        let row = build_row(0, &ctx, None, None, None);
         assert_eq!(
             row.context.get_kw("client-version").and_then(Value::as_str),
             Some("1.2.3")
@@ -432,7 +450,10 @@ mod tests {
             "x-frontend-version",
             axum::http::HeaderValue::from_static("1.2.3"),
         );
-        recorder.record(&ctx, None, None).await.expect("record");
+        recorder
+            .record(&ctx, None, None, None)
+            .await
+            .expect("record");
         let rows = store.rows.lock().expect("lock");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].source, "backend");
