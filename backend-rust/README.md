@@ -1263,6 +1263,11 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   `create-team-invitations` 与 `create-team-with-invitations` 带实际
   创建的 `invitations` 数量。rpc teams 38 条、invitations 36 条与
   rpc lib 357 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
+- M369 已有：登录与资料审计属性。`CommandResult` 新增 `actor`，
+  审计用 `::audit/profile-id` 覆盖匿名登录的身份；`profile_audit_props`
+  取九个 profile 字段并合并自带 props，密码登录、LDAP 登录与
+  `update-profile` 共用。rpc login 9 条、profile 17 条与 rpc lib 357
+  条通过；fmt 与 clippy 通过。已知偏差：`verify-token` 等未接。
 - M365 已有：复制项目的库关系重映射。`FileCopy` 带 `libraries`，
   准备副本时按共享索引改 `library_file_id` 并保留 `synced_at`；PG
   按行插入关系与同步行。rpc files 新增 1 条两文件依赖用例、files

@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, ProfileStore, SessionCreator, NO_PASSWORD,
 };
@@ -320,6 +321,17 @@ fn app() -> (Router, Arc<Settings>) {
 }
 
 fn app_with(media: Option<Arc<dyn ProfileMediaStore>>) -> (Router, Arc<Settings>) {
+    build(media, None)
+}
+
+fn app_with_audit(audit: Arc<dyn AuditStore>) -> (Router, Arc<Settings>) {
+    build(None, Some(audit))
+}
+
+fn build(
+    media: Option<Arc<dyn ProfileMediaStore>>,
+    audit: Option<Arc<dyn AuditStore>>,
+) -> (Router, Arc<Settings>) {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -349,10 +361,11 @@ fn app_with(media: Option<Arc<dyn ProfileMediaStore>>) -> (Router, Arc<Settings>
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    (
-        build_router(AppState::new(registry).with_resolver(Arc::new(resolver))),
-        settings,
-    )
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    (build_router(state), settings)
 }
 
 fn post(uri: &str, cookie: Option<&str>, params: Value) -> Request<Body> {
@@ -421,6 +434,28 @@ fn code(value: &Value) -> Option<&str> {
     value.get_kw("code").and_then(Value::as_keyword)
 }
 
+struct AuditRows(Mutex<Vec<AuditRow>>);
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+impl Default for AuditRows {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn update_profile_trims_fullname_and_keeps_omitted_lang_and_theme() {
     let (router, settings) = app();
@@ -459,6 +494,46 @@ async fn update_profile_trims_fullname_and_keeps_omitted_lang_and_theme() {
         None,
         "profile responses never carry the hash"
     );
+}
+
+#[tokio::test]
+async fn update_profile_records_the_profile_props_for_audit() {
+    let audit = Arc::new(AuditRows::default());
+    let (router, _settings) = app_with_audit(audit.clone());
+    let cookie = login_cookie(&router).await;
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/update-profile",
+            Some(&cookie),
+            Value::map([(Value::kw("fullname"), Value::str("Ada Lovelace"))]),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "update-profile")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].profile_id, PROFILE);
+    assert_eq!(
+        rows[0].props.get_kw("fullname"),
+        Some(&Value::str("Ada Lovelace"))
+    );
+    assert_eq!(rows[0].props.get_kw("email"), Some(&Value::str(EMAIL)));
+    assert_eq!(rows[0].props.get_kw("lang"), Some(&Value::str("en")));
+    assert_eq!(
+        rows[0].props.get_kw("default-team-id"),
+        Some(&Value::Uuid(TEAM))
+    );
+    assert_eq!(
+        rows[0].props.get_kw("default-project-id"),
+        Some(&Value::Uuid(PROJECT))
+    );
+    assert!(rows[0].props.get_kw("theme").is_none());
 }
 
 #[tokio::test]

@@ -1,12 +1,13 @@
 //! `login-with-password` and `get-profile` through the real router.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, Response, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rpc::commands::audit::{AuditRow, AuditStore};
 use rpc::commands::auth::{
     AuthCommands, AuthProfile, CreatedSession, LockoutState, LoginLockout, ProfileStore,
     SessionCreator,
@@ -172,6 +173,19 @@ fn app_with_lockout(
     login_enabled: bool,
     lockout: Option<Arc<dyn LoginLockout>>,
 ) -> Router {
+    build(profile, login_enabled, lockout, None)
+}
+
+fn app_with_audit(profile: AuthProfile, audit: Arc<dyn AuditStore>) -> Router {
+    build(profile, true, None, Some(audit))
+}
+
+fn build(
+    profile: AuthProfile,
+    login_enabled: bool,
+    lockout: Option<Arc<dyn LoginLockout>>,
+    audit: Option<Arc<dyn AuditStore>>,
+) -> Router {
     let mut registry = Registry::new();
     let token = session::Token::new(SECRET).expect("token");
     AuthCommands {
@@ -188,7 +202,11 @@ fn app_with_lockout(
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
-    build_router(AppState::new(registry).with_resolver(Arc::new(resolver)))
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
+    build_router(state)
 }
 
 fn login_request(email: &str, password: &str) -> Request<Body> {
@@ -231,6 +249,54 @@ async fn body(response: Response<Body>) -> Value {
 
 fn code(value: &Value) -> Option<&str> {
     value.get_kw("code").and_then(Value::as_keyword)
+}
+
+struct AuditRows(Mutex<Vec<AuditRow>>);
+
+impl AuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+impl Default for AuditRows {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for AuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn login_records_the_profile_and_its_audit_props() {
+    let audit = Arc::new(AuditRows::default());
+    let router = app_with_audit(profile(), audit.clone());
+    let response = send(&router, login_request(EMAIL, PASSWORD)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "login-with-password")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].profile_id, PROFILE);
+    assert_eq!(rows[0].props.get_kw("id"), Some(&Value::Uuid(PROFILE)));
+    assert_eq!(rows[0].props.get_kw("email"), Some(&Value::str(EMAIL)));
+    assert_eq!(
+        rows[0].props.get_kw("fullname"),
+        Some(&Value::str("Test User"))
+    );
+    assert_eq!(rows[0].props.get_kw("is-active"), Some(&Value::Bool(true)));
+    assert_eq!(rows[0].props.get_kw("nudge"), Some(&Value::str("visible")));
+    assert!(rows[0].props.get_kw("private/key").is_none());
+    assert!(rows[0].props.get_kw("password").is_none());
 }
 
 #[tokio::test]

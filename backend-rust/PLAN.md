@@ -2980,6 +2980,13 @@ M368 补团队与邀请的审计属性：`create-team` 带 `id`，两条邀请�
 新增 2 条审计行用例，teams 38 条、invitations 36 条、rpc lib 357 条
 通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
 
+M369 补登录与资料的审计属性：`CommandResult` 新增 `actor`，审计用
+`::audit/profile-id` 覆盖匿名登录的身份；`profile_audit_props` 照
+`profile->props` 取九个字段再合并自带 props，密码登录、LDAP 登录与
+`update-profile` 共用。rpc login 新增 1 条、profile 新增 1 条审计行
+用例，login 9 条、profile 17 条、rpc lib 357 条通过；fmt 与 clippy
+通过。已知偏差：`verify-token` 等未接，未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

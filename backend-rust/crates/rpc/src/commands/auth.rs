@@ -363,7 +363,44 @@ pub(crate) async fn complete_login(
         }
     };
 
-    Ok(CommandResult::ok(body).with_header("set-cookie", set_cookie))
+    Ok(CommandResult::ok(body)
+        .with_header("set-cookie", set_cookie)
+        .with_props(profile_audit_props(profile))
+        .with_actor(profile.id))
+}
+
+/// `app.loggers.audit/profile->props`: the nine selected columns, then the
+/// profile's own `props` map over them. `clean-props` drops the nils later.
+#[must_use]
+pub fn profile_audit_props(profile: &AuthProfile) -> Value {
+    let mut props = Map::new();
+    props.insert(Value::kw("id"), Value::Uuid(profile.id));
+    props.insert(Value::kw("is-active"), Value::Bool(profile.is_active));
+    props.insert(Value::kw("is-muted"), Value::Bool(profile.is_muted));
+    props.insert(
+        Value::kw("auth-backend"),
+        profile.auth_backend.clone().map_or(Value::Nil, Value::str),
+    );
+    props.insert(Value::kw("email"), Value::str(profile.email.clone()));
+    props.insert(
+        Value::kw("default-team-id"),
+        profile.default_team_id.map_or(Value::Nil, Value::Uuid),
+    );
+    props.insert(
+        Value::kw("default-project-id"),
+        profile.default_project_id.map_or(Value::Nil, Value::Uuid),
+    );
+    props.insert(Value::kw("fullname"), Value::str(profile.fullname.clone()));
+    props.insert(
+        Value::kw("lang"),
+        profile.lang.clone().map_or(Value::Nil, Value::str),
+    );
+    if let Some(extra) = profile.props.as_map() {
+        for (key, value) in extra.iter() {
+            props.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Map(props)
 }
 
 /// The `invitation-token` parameter, when the caller sent one.

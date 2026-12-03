@@ -409,7 +409,8 @@ async fn dispatch_inner(
     if result.is_ok() && command.audit {
         if let Some(audit) = &state.audit {
             let props = result.as_ref().ok().and_then(CommandResult::props);
-            if let Err(error) = audit.record(&ctx, props).await {
+            let actor = result.as_ref().ok().and_then(CommandResult::actor);
+            if let Err(error) = audit.record(&ctx, props, actor).await {
                 tracing::warn!(command = %name, ?error, "audit event could not be stored");
             }
         }

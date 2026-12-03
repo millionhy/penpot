@@ -3,6 +3,7 @@
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use transit::Value;
+use uuid::Uuid;
 
 /// One SSE frame: `event: <name>` plus a verbose-transit `data:` line.
 #[derive(Debug, Clone)]
@@ -41,6 +42,9 @@ pub struct CommandResult {
     /// `::audit/props` metadata: merged over the request params when the
     /// audit and webhook stages build their event.
     props: Option<Value>,
+    /// `::audit/profile-id` metadata: overrides the request identity when
+    /// the command authenticates someone (login, token verification).
+    actor: Option<Uuid>,
     body: CommandBody,
 }
 
@@ -51,6 +55,7 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            actor: None,
             body: CommandBody::Transit(value),
         }
     }
@@ -62,6 +67,7 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            actor: None,
             body: CommandBody::None,
         }
     }
@@ -73,6 +79,7 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            actor: None,
             body: CommandBody::Text(body.into()),
         }
     }
@@ -83,6 +90,7 @@ impl CommandResult {
             status: None,
             headers: Vec::new(),
             props: None,
+            actor: None,
             body: CommandBody::Sse(events.into_iter().collect()),
         }
     }
@@ -111,6 +119,18 @@ impl CommandResult {
     #[must_use]
     pub fn props(&self) -> Option<&Value> {
         self.props.as_ref()
+    }
+
+    /// `::audit/profile-id`: the profile the event belongs to.
+    #[must_use]
+    pub fn with_actor(mut self, profile_id: Uuid) -> Self {
+        self.actor = Some(profile_id);
+        self
+    }
+
+    #[must_use]
+    pub fn actor(&self) -> Option<Uuid> {
+        self.actor
     }
 
     #[must_use]

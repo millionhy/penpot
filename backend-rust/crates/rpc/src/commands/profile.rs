@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::auth::Clock;
 use crate::climit::command_limits;
-use crate::commands::auth::{filter_props, profile_map, AuthProfile};
+use crate::commands::auth::{filter_props, profile_audit_props, profile_map, AuthProfile};
 use crate::context::CommandContext;
 use crate::params::{ParamKind, ParamSchema, ParamSpec};
 use crate::registry::{Command, HandlerFuture, Registry};
@@ -347,7 +347,7 @@ fn update_profile(store: Arc<dyn ProfileSettingsStore>, ctx: CommandContext) -> 
         let profile = store
             .update_profile(profile_id, &fullname, lang, theme)
             .await?;
-        Ok(profile_result(&profile))
+        Ok(profile_result(&profile).with_props(profile_audit_props(&profile)))
     })
 }
 

@@ -78,14 +78,19 @@ impl AuditRecorder {
     /// # Errors
     ///
     /// Returns the store error; the router logs it and keeps the response.
-    pub async fn record(&self, ctx: &CommandContext, props: Option<&Value>) -> Result<(), Cause> {
+    pub async fn record(
+        &self,
+        ctx: &CommandContext,
+        props: Option<&Value>,
+        actor: Option<Uuid>,
+    ) -> Result<(), Cause> {
         let now_ms = (self.clock)();
         let mut rows = Vec::with_capacity(2);
         if self.audit {
-            rows.push(build_row(now_ms, ctx, props));
+            rows.push(build_row(now_ms, ctx, props, actor));
         }
         if self.telemetry {
-            rows.push(build_telemetry_row(now_ms, ctx, props));
+            rows.push(build_telemetry_row(now_ms, ctx, props, actor));
         }
         if rows.is_empty() {
             return Ok(());
@@ -104,7 +109,12 @@ fn system_now_ms() -> i64 {
 
 /// Build the `audit_log` row for a command, mirroring `prepare-rpc-event`.
 #[must_use]
-pub fn build_row(now_ms: i64, ctx: &CommandContext, props: Option<&Value>) -> AuditRow {
+pub fn build_row(
+    now_ms: i64,
+    ctx: &CommandContext,
+    props: Option<&Value>,
+    actor: Option<Uuid>,
+) -> AuditRow {
     let name = if ctx.module.as_str() == "main" {
         ctx.name.clone()
     } else {
@@ -118,7 +128,7 @@ pub fn build_row(now_ms: i64, ctx: &CommandContext, props: Option<&Value>) -> Au
         kind: "action".to_owned(),
         tracked_at_ms: now_ms,
         created_at_ms: now_ms,
-        profile_id: ctx.profile_id().unwrap_or_else(Uuid::nil),
+        profile_id: actor.or_else(|| ctx.profile_id()).unwrap_or_else(Uuid::nil),
         ip_addr: ctx
             .client_ip
             .clone()
@@ -163,8 +173,13 @@ pub fn clean_props(params: &Value) -> Value {
 
 /// The `telemetry:backend` copy: safe props only, day precision, no ip.
 #[must_use]
-pub fn build_telemetry_row(now_ms: i64, ctx: &CommandContext, props: Option<&Value>) -> AuditRow {
-    let base = build_row(now_ms, ctx, props);
+pub fn build_telemetry_row(
+    now_ms: i64,
+    ctx: &CommandContext,
+    props: Option<&Value>,
+    actor: Option<Uuid>,
+) -> AuditRow {
+    let base = build_row(now_ms, ctx, props, actor);
     AuditRow {
         id: Uuid::new_v4(),
         name: base.name,
@@ -316,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_main_row_carries_identity_and_request_context() {
-        let row = build_row(1000, &context(Value::map([])), None);
+        let row = build_row(1000, &context(Value::map([])), None, None);
         assert_eq!(row.name, "update-file");
         assert_eq!(row.source, "backend");
         assert_eq!(row.kind, "action");
@@ -340,7 +355,7 @@ mod tests {
             (Value::kw("team-id"), Value::Uuid(Uuid::from_u128(3))),
             (Value::kw("name"), Value::str("Override")),
         ]);
-        let row = build_row(0, &ctx, Some(&extra));
+        let row = build_row(0, &ctx, Some(&extra), None);
         let props = row.props.as_map().expect("props");
         assert_eq!(
             props.get(&Value::kw("team-id")).and_then(Value::as_uuid),
@@ -357,7 +372,10 @@ mod tests {
     fn management_commands_get_a_module_prefix() {
         let mut ctx = context(Value::map([]));
         ctx.module = crate::context::Module::Management;
-        assert_eq!(build_row(0, &ctx, None).name, "management-update-file");
+        assert_eq!(
+            build_row(0, &ctx, None, None).name,
+            "management-update-file"
+        );
     }
 
     #[test]
@@ -365,7 +383,7 @@ mod tests {
         let mut ctx = context(Value::map([]));
         ctx.identity = Identity::default();
         ctx.client_ip = None;
-        let row = build_row(0, &ctx, None);
+        let row = build_row(0, &ctx, None, None);
         assert_eq!(row.profile_id, Uuid::nil());
         assert_eq!(row.ip_addr, "0.0.0.0");
     }
@@ -381,7 +399,7 @@ mod tests {
             "user-agent",
             axum::http::HeaderValue::from_static("penpot-test"),
         );
-        let row = build_row(0, &ctx, None);
+        let row = build_row(0, &ctx, None, None);
         assert_eq!(
             row.context.get_kw("client-version").and_then(Value::as_str),
             Some("1.2.3")
@@ -414,7 +432,7 @@ mod tests {
             "x-frontend-version",
             axum::http::HeaderValue::from_static("1.2.3"),
         );
-        recorder.record(&ctx, None).await.expect("record");
+        recorder.record(&ctx, None, None).await.expect("record");
         let rows = store.rows.lock().expect("lock");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].source, "backend");
