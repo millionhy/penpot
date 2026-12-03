@@ -1280,6 +1280,10 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   profile id。rpc verify_token 24 条、rpc lib 358 条与 audit 5 条
   通过；fmt 与 clippy 通过。已知偏差：webhook 的 profile-id 未用
   actor 覆盖，未跑 live PG。
+- M372 已有：`import-binfile` 审计属性。结果带
+  `{file nil, generated-by, referer}`，`file` 置 nil 盖住上传描述
+  参数；v3 取 manifest 字段，v1 为空。rpc binfile 32 条与 rpc lib
+  358 条通过；fmt 与 clippy 通过。已知偏差：未跑 live PG。
 - M365 已有：复制项目的库关系重映射。`FileCopy` 带 `libraries`，
   准备副本时按共享索引改 `library_file_id` 并保留 `synced_at`；PG
   按行插入关系与同步行。rpc files 新增 1 条两文件依赖用例、files

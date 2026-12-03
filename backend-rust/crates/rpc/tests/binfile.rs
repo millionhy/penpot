@@ -1004,6 +1004,27 @@ fn import_app_with_schema(
     schema_strict: bool,
     schema_soft: bool,
 ) -> ImportHarness {
+    build_import_app(flags, chunks, blobs, schema_strict, schema_soft, None)
+}
+
+fn import_app_with_audit(
+    flags: Option<RoleFlags>,
+    chunks: Option<Vec<(Uuid, i64)>>,
+    blobs: BTreeMap<Uuid, Vec<u8>>,
+) -> (ImportHarness, Arc<ImportAuditRows>) {
+    let audit = Arc::new(ImportAuditRows::default());
+    let harness = build_import_app(flags, chunks, blobs, false, false, Some(audit.clone()));
+    (harness, audit)
+}
+
+fn build_import_app(
+    flags: Option<RoleFlags>,
+    chunks: Option<Vec<(Uuid, i64)>>,
+    blobs: BTreeMap<Uuid, Vec<u8>>,
+    schema_strict: bool,
+    schema_soft: bool,
+    audit: Option<Arc<dyn AuditStore>>,
+) -> ImportHarness {
     let store = Arc::new(ImportStore::default());
     let storage = Arc::new(ImportStorage::default());
     let sessions = Arc::new(ImportSessions::new(chunks));
@@ -1033,11 +1054,32 @@ fn import_app_with_schema(
     let resolver = TokenResolver::new(token, Arc::new(SessionRows))
         .with_options(AuthOptions::default())
         .with_clock(Arc::new(|| NOW));
+    let mut state = AppState::new(registry).with_resolver(Arc::new(resolver));
+    if let Some(audit) = audit {
+        state = state.with_audit(Arc::new(rpc::AuditRecorder::new(audit)));
+    }
     ImportHarness {
-        router: build_router(AppState::new(registry).with_resolver(Arc::new(resolver))),
+        router: build_router(state),
         store,
         storage,
         sessions,
+    }
+}
+
+#[derive(Default)]
+struct ImportAuditRows(Mutex<Vec<AuditRow>>);
+
+impl ImportAuditRows {
+    fn rows(&self) -> Vec<AuditRow> {
+        self.0.lock().expect("audit rows").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for ImportAuditRows {
+    async fn insert(&self, rows: Vec<AuditRow>) -> Result<(), Cause> {
+        self.0.lock().expect("audit rows").extend(rows);
+        Ok(())
     }
 }
 
@@ -1499,6 +1541,41 @@ async fn import_binfile_writes_a_v3_archive() {
         "migrated data keeps no version key"
     );
     assert!(payload.contains(&file.file.id.to_string()), "{payload}");
+}
+
+#[tokio::test]
+async fn import_binfile_records_the_manifest_identity_for_audit() {
+    let (harness, audit) = import_app_with_audit(Some(EDIT), None, BTreeMap::new());
+    let cookie = login_cookie(&harness.router).await;
+    let zip = import_zip("design-tokens/v1");
+    let response = send(
+        &harness.router,
+        import_request(&cookie, &import_fields(), Some(&zip)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = text(response).await;
+
+    let rows: Vec<_> = audit
+        .rows()
+        .into_iter()
+        .filter(|row| row.name == "import-binfile")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].profile_id, PROFILE);
+    assert_eq!(
+        rows[0].props.get_kw("generated-by"),
+        Some(&Value::str("penpot/2.19.0"))
+    );
+    assert_eq!(
+        rows[0].props.get_kw("referer"),
+        Some(&Value::str("workspace"))
+    );
+    assert!(
+        rows[0].props.get_kw("file").is_none(),
+        "the upload descriptor is masked"
+    );
+    assert_eq!(rows[0].props.get_kw("name"), Some(&Value::str("Imported")));
 }
 
 #[tokio::test]

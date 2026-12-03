@@ -201,8 +201,28 @@ fn import_binfile(
         )
         .await?;
 
-        Ok(CommandResult::sse(import_events(&outcome)))
+        Ok(CommandResult::sse(import_events(&outcome))
+            .with_props(import_audit_props(&outcome.write)))
     })
+}
+
+/// `::audit/props` of `import-binfile`: the archive manifest identity.
+///
+/// `file` is set to nil so the uploaded descriptor never lands in the
+/// event; `clean-props` then drops every nil, matching the Clojure result.
+fn import_audit_props(write: &binfile::ImportWritePlan) -> Value {
+    let file = write.files.first().map(|entry| &entry.file);
+    let generated_by = file
+        .and_then(|file| file.generated_by.clone())
+        .map_or(Value::Nil, Value::str);
+    let referer = file
+        .and_then(|file| file.referer.clone())
+        .map_or(Value::Nil, Value::str);
+    Value::map([
+        (Value::kw("file"), Value::Nil),
+        (Value::kw("generated-by"), generated_by),
+        (Value::kw("referer"), referer),
+    ])
 }
 
 /// What one import wrote, plus the parsed archive information the progress

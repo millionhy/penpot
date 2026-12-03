@@ -3002,6 +3002,13 @@ M371 补 `verify-token` 的审计元数据：`CommandResult` 新增
 通过）、rpc lib 358 条、audit 5 条通过；fmt 与 clippy 通过。已知
 偏差：webhook 的 `profile-id` 未用 actor 覆盖，未跑 live PG。
 
+M372 补 `import-binfile` 的审计属性：结果带
+`{file nil, generated-by, referer}`，`file` 置 nil 盖住上传描述参数，
+`clean-props` 再丢 nil；v3 取 manifest 的 `generatedBy`/`referer`，
+v1 没有 manifest 所以两键为空。rpc binfile 新增 1 条审计行用例（32
+条通过）、rpc lib 358 条通过；fmt 与 clippy 通过。已知偏差：未跑
+live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个
