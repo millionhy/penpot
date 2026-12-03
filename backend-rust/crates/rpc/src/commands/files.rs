@@ -248,11 +248,20 @@ pub struct FileCopy {
     pub metadata: String,
     /// The encoded v4 main blob.
     pub data: Vec<u8>,
+    /// Pointer fragments (`fdata/pointer-map`) of the copy.
+    pub fragments: Vec<FileFragment>,
     pub media: Vec<DuplicatedMedia>,
     /// Direct library edges, already remapped through the copy index.
     pub libraries: Vec<FileLibraryRelation>,
     pub profile_id: Option<Uuid>,
     pub now_ms: i64,
+}
+
+/// One `file_data` row of `type = 'fragment'`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFragment {
+    pub id: Uuid,
+    pub data: Vec<u8>,
 }
 
 /// Outcome of reserving one `(session, index)` chunk slot.
@@ -1609,6 +1618,14 @@ pub(crate) async fn prepare_file_copy(
         .collect();
 
     let data = copy_file_data(data, new_id, index);
+    let (data, fragments) = if features
+        .iter()
+        .any(|feature| feature == "fdata/pointer-map")
+    {
+        shard_pointer_map(data, now_ms)?
+    } else {
+        (data, Vec::new())
+    };
     let encoded = fdata::encode(&data, &fdata::Limits::default()).map_err(|_| {
         cause(
             "internal",
@@ -1631,6 +1648,7 @@ pub(crate) async fn prepare_file_copy(
         comment_thread_seqn: row.comment_thread_seqn,
         metadata: strip_storage_ref(&row.metadata),
         data: encoded,
+        fragments,
         media,
         libraries,
         profile_id,
@@ -4075,6 +4093,55 @@ fn copy_file_data(data: Value, file_id: Uuid, index: &BTreeMap<Uuid, Uuid>) -> V
         }
     }
     data
+}
+
+/// `pmap/wrap` + `encode-file` + `persist-pointers!` for a duplicated file.
+/// Every `pages-index` value and the `components` value becomes a pointer
+/// stub in the main blob; its body is encoded as a `fragment` blob.
+fn shard_pointer_map(data: Value, now_ms: i64) -> Result<(Value, Vec<FileFragment>), Cause> {
+    let mut fragments = Vec::new();
+    let Value::Map(mut map) = data else {
+        return Ok((data, fragments));
+    };
+    if let Some(pages) = map.get_kw("pages-index").and_then(Value::as_map).cloned() {
+        let mut wrapped = Map::new();
+        for (key, page) in pages.iter() {
+            let (id, fragment) = encode_fragment(page)?;
+            fragments.push(fragment);
+            wrapped.insert(key.clone(), pointer_stub(id, now_ms));
+        }
+        map.insert(Value::kw("pages-index"), Value::Map(wrapped));
+    }
+    if let Some(components) = map.get_kw("components").cloned() {
+        if !matches!(&components, Value::Pointer { .. }) {
+            let (id, fragment) = encode_fragment(&components)?;
+            fragments.push(fragment);
+            map.insert(Value::kw("components"), pointer_stub(id, now_ms));
+        }
+    }
+    Ok((Value::Map(map), fragments))
+}
+
+fn encode_fragment(value: &Value) -> Result<(Uuid, FileFragment), Cause> {
+    let id = Uuid::new_v4();
+    let data = fdata::encode(value, &fdata::Limits::default()).map_err(|_| {
+        cause(
+            "internal",
+            "file-data-encode-failed",
+            Some("the duplicated fragment could not be encoded"),
+        )
+    })?;
+    Ok((id, FileFragment { id, data }))
+}
+
+fn pointer_stub(id: Uuid, now_ms: i64) -> Value {
+    Value::Pointer {
+        id: Box::new(Value::Uuid(id)),
+        meta: Some(Box::new(Value::map([(
+            Value::kw("created-at"),
+            Value::Instant(now_ms),
+        )]))),
+    }
 }
 
 fn deleted_file_map(row: &DeletedFileRow) -> Value {

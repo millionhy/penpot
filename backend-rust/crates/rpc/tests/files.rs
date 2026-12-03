@@ -143,6 +143,7 @@ enum Call {
         migrations: Vec<String>,
         metadata: String,
         data: Vec<u8>,
+        fragments: Vec<(Uuid, Vec<u8>)>,
     },
     DeletedFiles {
         team_id: Uuid,
@@ -1091,6 +1092,11 @@ impl FileStore for Files {
             migrations: copy.migrations.clone(),
             metadata: copy.metadata.clone(),
             data: copy.data.clone(),
+            fragments: copy
+                .fragments
+                .iter()
+                .map(|fragment| (fragment.id, fragment.data.clone()))
+                .collect(),
         });
         Ok(())
     }
@@ -2854,6 +2860,108 @@ async fn duplicate_file_copies_the_data_and_remaps_media() {
             .and_then(Value::as_uuid),
         Some(new_media)
     );
+}
+
+#[tokio::test]
+async fn duplicate_file_shards_pointer_maps_into_fragments() {
+    let page = Uuid::from_u128(401);
+    let component = Uuid::from_u128(402);
+    let data = Value::map([
+        (Value::kw("id"), Value::Uuid(FILE_A)),
+        (Value::kw("pages"), Value::vector([Value::Uuid(page)])),
+        (
+            Value::kw("pages-index"),
+            Value::map([(
+                Value::Uuid(page),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(page)),
+                    (Value::kw("objects"), Value::map([])),
+                ]),
+            )]),
+        ),
+        (
+            Value::kw("components"),
+            Value::map([(
+                Value::Uuid(component),
+                Value::map([
+                    (Value::kw("id"), Value::Uuid(component)),
+                    (Value::kw("marker"), Value::str("components")),
+                ]),
+            )]),
+        ),
+    ]);
+    let mut files = Files::editor();
+    let mut row = bundle_row(FileDataBackend::Db, Some(blob_value(&data)));
+    row.features.push("fdata/pointer-map".to_owned());
+    files.bundle = Some(row);
+    let router = app(files.clone(), Projects::same_team());
+    let cookie = login_cookie(&router).await;
+
+    let response = send(
+        &router,
+        post(
+            "/api/main/methods/duplicate-file",
+            Some(&cookie),
+            duplicate_file_params(None),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let calls = files.calls();
+    let Some(Call::DuplicateFile {
+        data, fragments, ..
+    }) = calls.first()
+    else {
+        panic!("expected duplicate call: {calls:?}");
+    };
+    let copied = fdata::decode(data, &fdata::Limits::default()).expect("copied blob");
+    let page_stub = copied
+        .get_kw("pages-index")
+        .and_then(Value::as_map)
+        .and_then(|pages| pages.values().next())
+        .expect("page stub");
+    let Value::Pointer {
+        id: page_pointer, ..
+    } = page_stub
+    else {
+        panic!("expected a page pointer: {page_stub:?}");
+    };
+    let page_pointer = page_pointer.as_uuid().expect("pointer uuid");
+    let component_stub = copied.get_kw("components").expect("components stub");
+    let Value::Pointer {
+        id: component_pointer,
+        ..
+    } = component_stub
+    else {
+        panic!("expected a components pointer: {component_stub:?}");
+    };
+    let component_pointer = component_pointer.as_uuid().expect("pointer uuid");
+
+    assert_eq!(fragments.len(), 2);
+    assert_ne!(page_pointer, component_pointer);
+    let mut seen_page = false;
+    let mut seen_components = false;
+    for (fragment_id, blob) in fragments {
+        let decoded = fdata::decode(blob, &fdata::Limits::default()).expect("fragment blob");
+        if *fragment_id == page_pointer {
+            assert_eq!(decoded.get_kw("id").and_then(Value::as_uuid), Some(page));
+            assert!(decoded.get_kw("objects").is_some());
+            seen_page = true;
+        }
+        if *fragment_id == component_pointer {
+            let entry = decoded
+                .as_map()
+                .and_then(|map| map.get(&Value::Uuid(component)))
+                .expect("component entry");
+            assert_eq!(
+                entry.get_kw("marker").and_then(Value::as_str),
+                Some("components")
+            );
+            seen_components = true;
+        }
+    }
+    assert!(seen_page && seen_components);
 }
 
 #[tokio::test]

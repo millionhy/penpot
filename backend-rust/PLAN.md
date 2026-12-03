@@ -3036,6 +3036,14 @@ actor，再回退请求身份。router 把审计阶段同一份元数据交给 w
 通过；fmt 与 clippy 通过。已知偏差：webhook 不带 `context`，与
 Clojure 的参数剔除规则一致；未跑 live PG。
 
+M376 补复制文件的 pointer-map 分片：`FileCopy` 新增 fragment 集，
+`prepare_file_copy` 对含 `fdata/pointer-map` 的副本把每页与
+`components` 换成指针 stub，正文编码为 fragment blob；指针 id 与
+fragment id 一致。PG 为每个 fragment 写 `file_data` 行，`storage`
+先上传 blob 再写对象 id。rpc files 新增 1 条分片用例（178 条通过）、
+rpc lib 360 条与 pg lib 76 条通过；fmt 与 clippy 通过。已知偏差：
+未跑 live PG；缩略图行不复制，与参考实现一致。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

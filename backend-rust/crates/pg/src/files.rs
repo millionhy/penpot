@@ -324,6 +324,18 @@ const SQL_INSERT_DUPLICATED_STORAGE: &str = "INSERT INTO file_data \
          to_timestamp($3::bigint::double precision / 1000.0), \
          to_timestamp($3::bigint::double precision / 1000.0))";
 
+const SQL_INSERT_DUPLICATED_FRAGMENT: &str = "INSERT INTO file_data \
+        (id, file_id, type, backend, metadata, data, created_at, modified_at) \
+ VALUES ($1, $2, 'fragment', 'db', $3::jsonb, $4, \
+         to_timestamp($5::bigint::double precision / 1000.0), \
+         to_timestamp($5::bigint::double precision / 1000.0))";
+
+const SQL_INSERT_DUPLICATED_FRAGMENT_STORAGE: &str = "INSERT INTO file_data \
+        (id, file_id, type, backend, metadata, data, created_at, modified_at) \
+ VALUES ($1, $2, 'fragment', 'storage', $3::jsonb, NULL, \
+         to_timestamp($4::bigint::double precision / 1000.0), \
+         to_timestamp($4::bigint::double precision / 1000.0))";
+
 const SQL_FILE_LIBRARY_RELATIONS: &str = "SELECT flr.library_file_id, \
         (extract(epoch FROM fls.synced_at) * 1000)::bigint AS synced_at_ms \
    FROM file_library_rel flr \
@@ -638,6 +650,7 @@ pub(crate) async fn insert_file_copy(
                 .map_err(db::map_sqlx)?;
         }
     }
+    insert_file_fragments(tx, copy, backend, writer).await?;
     if let Some(profile_id) = copy.profile_id {
         sqlx::query(SQL_INSERT_OWNER)
             .bind(copy.id)
@@ -677,6 +690,51 @@ pub(crate) async fn insert_file_copy(
             .execute(&mut **tx)
             .await
             .map_err(db::map_sqlx)?;
+    }
+    Ok(())
+}
+
+async fn insert_file_fragments(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    copy: &FileCopy,
+    backend: FileDataBackend,
+    writer: Option<&dyn FileDataWriter>,
+) -> Result<(), Cause> {
+    for fragment in &copy.fragments {
+        match backend {
+            FileDataBackend::Storage => {
+                let Some(writer) = writer else {
+                    return Err(Cause::other(
+                        "storage-backed file data has no configured writer",
+                    ));
+                };
+                let object_id = writer
+                    .put_file_data(fragment.id, fragment.data.clone())
+                    .await
+                    .map_err(Cause::other)?;
+                sqlx::query(SQL_INSERT_DUPLICATED_FRAGMENT_STORAGE)
+                    .bind(fragment.id)
+                    .bind(copy.id)
+                    .bind(crate::file_update::metadata_with_storage_ref(
+                        "{}", object_id,
+                    ))
+                    .bind(copy.now_ms)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(db::map_sqlx)?;
+            }
+            FileDataBackend::Db | FileDataBackend::LegacyDb => {
+                sqlx::query(SQL_INSERT_DUPLICATED_FRAGMENT)
+                    .bind(fragment.id)
+                    .bind(copy.id)
+                    .bind("{}")
+                    .bind(&fragment.data)
+                    .bind(copy.now_ms)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(db::map_sqlx)?;
+            }
+        }
     }
     Ok(())
 }

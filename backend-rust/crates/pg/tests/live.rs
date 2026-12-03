@@ -1794,6 +1794,7 @@ async fn duplicated_files_follow_the_storage_backend() {
             comment_thread_seqn: 0,
             metadata: r#"{"generated-by":"rust"}"#.to_owned(),
             data,
+            fragments: Vec::new(),
             media: Vec::new(),
             libraries: Vec::new(),
             profile_id: None,

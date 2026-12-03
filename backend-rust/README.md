@@ -23,8 +23,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M375 见下方逐项条目（M375 webhook
-事件身份对齐完成，2026-12-03）。**
+上传解析完成（2026-11-30）；M60–M376 见下方逐项条目（M376 复制文件
+pointer 分片完成，2026-12-03）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1281,6 +1281,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   profile id。rpc verify_token 24 条、rpc lib 358 条与 audit 5 条
   通过；fmt 与 clippy 通过。已知偏差：webhook 的 profile-id 未用
   actor 覆盖，未跑 live PG。
+- M376 已有：复制文件 pointer 分片。`FileCopy` 新增 fragment 集；
+  `prepare_file_copy` 对 `fdata/pointer-map` 文件把每页与
+  `components` 换成指针 stub，正文编码为 fragment blob；PG 为每个
+  fragment 写 `file_data` 行，`storage` 先上传再写对象 id。rpc files
+  178 条、rpc lib 360 条与 pg lib 76 条通过；fmt 与 clippy 通过。
+  已知偏差：未跑 live PG；缩略图行不复制，与参考实现一致。
 - M375 已有：webhook 事件身份与属性。`event_payload` 接收
   replace-props 与 actor，有 replace-props 时整体替换请求参数，
   否则结果属性覆盖参数，最后统一 `clean-props`；`profile-id` 先取
