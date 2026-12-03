@@ -3028,6 +3028,14 @@ props 取 `profile->props` 并补 `from-invitation`；未激活分支 context
 通过）、rpc lib 360 条通过；fmt 与 clippy 通过。已知偏差：未跑
 live PG，webhook 仍未用 actor 覆盖。
 
+M375 补 webhook 事件的身份与属性：`event_payload` 接收
+replace-props 与 actor，有 replace-props 时整体替换请求参数，否则
+结果属性覆盖参数，最后统一走 `clean-props`；`profile-id` 先取结果
+actor，再回退请求身份。router 把审计阶段同一份元数据交给 webhook
+阶段。rpc router 新增 1 条事件用例（37 条通过）、rpc lib 360 条
+通过；fmt 与 clippy 通过。已知偏差：webhook 不带 `context`，与
+Clojure 的参数剔除规则一致；未跑 live PG。
+
 `export-binfile` 的切法（M144 预备，分析自 `v3.clj`）：输出一个 store
 方法的 zip，含 `manifest.json`（camelCase，`type/version/generated-by/
 referer/files[]`）、`files/<id>.json`、每页 `pages/<page>.json`、每个

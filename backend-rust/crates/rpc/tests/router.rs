@@ -934,6 +934,59 @@ async fn an_unmarked_command_queues_no_webhook_event() {
 }
 
 #[tokio::test]
+async fn a_webhook_event_uses_the_result_actor_and_replace_props() {
+    let hooks = Arc::new(RecordingWebhooks(std::sync::Mutex::new(Vec::new())));
+    let mut registry = Registry::new();
+    registry.register(
+        Command::new("rename-file", |_ctx| {
+            Box::pin(async move {
+                Ok(
+                    CommandResult::ok(Value::map([(Value::kw("ok"), Value::Bool(true))]))
+                        .with_actor(Uuid::from_u128(77))
+                        .with_replace_props(Value::map([
+                            (Value::kw("file-id"), Value::Uuid(Uuid::from_u128(88))),
+                            (Value::kw("name"), Value::str("renamed")),
+                        ])),
+                )
+            })
+        })
+        .public(),
+    );
+    let state = AppState::new(registry)
+        .with_resolver(Arc::new(TestResolver))
+        .with_webhooks(Arc::clone(&hooks) as Arc<dyn WebhookEvents>);
+    let (status, _, _) = send(
+        &build_router(state),
+        post(
+            "/api/rpc/command/rename-file",
+            r#"{"name":"x","token":"secret"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let calls = hooks.0.lock().expect("lock");
+    assert_eq!(calls.len(), 1);
+    let payload = &calls[0].0;
+    assert_eq!(
+        payload.get_kw("profile-id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(77))
+    );
+    let props = payload
+        .get_kw("props")
+        .and_then(Value::as_map)
+        .expect("props");
+    assert_eq!(
+        props.get_kw("file-id").and_then(Value::as_uuid),
+        Some(Uuid::from_u128(88))
+    );
+    assert_eq!(
+        props.get_kw("name").and_then(Value::as_str),
+        Some("renamed")
+    );
+    assert!(props.get_kw("token").is_none());
+}
+
+#[tokio::test]
 async fn update_project_pin_batches_by_profile_and_project() {
     let hooks = Arc::new(RecordingWebhooks(std::sync::Mutex::new(Vec::new())));
     let mut registry = Registry::new();

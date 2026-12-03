@@ -424,12 +424,21 @@ async fn dispatch_inner(
     if result.is_ok() && command.webhook {
         if let Some(webhooks) = &state.webhooks {
             let props = result.as_ref().ok().and_then(CommandResult::props);
+            let replace_props = result.as_ref().ok().and_then(CommandResult::replace_props);
+            let actor = result.as_ref().ok().and_then(CommandResult::actor);
             let event_name = result
                 .as_ref()
                 .ok()
                 .and_then(CommandResult::audit_name)
                 .unwrap_or(&command.name);
-            let payload = webhook_events::event_payload(now_ms(), event_name, &ctx, props);
+            let payload = webhook_events::event_payload(
+                now_ms(),
+                event_name,
+                &ctx,
+                props,
+                replace_props,
+                actor,
+            );
             let (label, delay_ms, dedupe) = webhook_batch(&command.name, &ctx);
             if let Err(error) = webhooks.submit(payload, label, delay_ms, dedupe).await {
                 tracing::warn!(command = %name, ?error, "webhook event could not be queued");

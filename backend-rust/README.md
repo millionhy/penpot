@@ -23,8 +23,8 @@ M17 `mailer`、M18 登录纵切、M19 仪表盘只读命令、M20 内置模板�
 （2026-11-30），M50 库同步静默期、M51 文件快照列表、M52 快照元数据写、
 M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪表盘
 缩略图数据、M57 对象缩略图列表、M58 对象缩略图删除、M59 multipart
-上传解析完成（2026-11-30）；M60–M374 见下方逐项条目（M374 注册新建
-审计完成，2026-12-03）。**
+上传解析完成（2026-11-30）；M60–M375 见下方逐项条目（M375 webhook
+事件身份对齐完成，2026-12-03）。**
 
 - 工作区：`Cargo.toml`（resolver 3、成员 `crates/*`）、`Cargo.lock`、`rust-toolchain.toml`（stable）、
   `.gitignore`（`target/`、`fixtures/online/`）与本地 `Makefile` 已就位。
@@ -1281,6 +1281,12 @@ M53 快照预览、M54 团队列表、M55 团队统计与 SSO 探针、M56 仪�
   profile id。rpc verify_token 24 条、rpc lib 358 条与 audit 5 条
   通过；fmt 与 clippy 通过。已知偏差：webhook 的 profile-id 未用
   actor 覆盖，未跑 live PG。
+- M375 已有：webhook 事件身份与属性。`event_payload` 接收
+  replace-props 与 actor，有 replace-props 时整体替换请求参数，
+  否则结果属性覆盖参数，最后统一 `clean-props`；`profile-id` 先取
+  结果 actor，再回退请求身份。rpc router 37 条与 rpc lib 360 条
+  通过；fmt 与 clippy 通过。已知偏差：webhook 不带 `context`，与
+  Clojure 的参数剔除规则一致；未跑 live PG。
 - M374 已有：注册新建审计。三个新建分支复用 M373 的
   `replace-props` / context 通道：未激活为 `email-verification`，
   邀请激活为 `accept-invitation`，普通激活为 `login`；props 取
